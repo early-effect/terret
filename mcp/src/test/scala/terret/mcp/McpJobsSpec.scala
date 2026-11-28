@@ -39,7 +39,8 @@ import terret.find.{
   ToolRef,
   Withheld,
 }
-import terret.github.{Gh, GhAccess, GhCommand, GhGrant, GhOp}
+import terret.github.{Gh, GhAccess, GhCommand, GhGrant, GhOp, PushGit, PushResult}
+import terret.session.SessionId
 import terret.permission.{Permission, PermissionPolicy}
 import terret.workspace.Workspace
 import zio.json.*
@@ -70,6 +71,7 @@ object McpJobsSpec extends ZIOSpecDefault:
     "gh_pr_merge",
     "gh_issue_create",
     "gh_issue_comment",
+    "gh_push",
   )
 
   private type Env = Milestones & Events.Env
@@ -493,7 +495,7 @@ object McpJobsSpec extends ZIOSpecDefault:
             )
           }
         yield result
-      program.provide(stubbed[GhCommand] >>> Gh.layer)
+      program.provide((stubbed[GhCommand] ++ stubbed[PushGit]) >+> Gh.layer)
     },
     test("gh_pr_view runs against the session workspace") {
       val program =
@@ -511,6 +513,26 @@ object McpJobsSpec extends ZIOSpecDefault:
             yield assertTrue(
               structured(viewed.result).flatMap(_.as[GhText]) == Right(GhText("[]")),
               path.contains("/work"),
+            )
+          }
+        yield result
+      program.provide(stubbed[Gh])
+    },
+    test("gh_push records the branch and sha") {
+      val sha     = "a" * 40
+      val program =
+        for
+          _      <- stub[Gh](_.push(any[Workspace], any[GhAccess]))(ZIO.succeed(PushResult("feature", sha)))
+          gh     <- ZIO.service[Gh]
+          result <- hosted(Script.echo, gh = gh, access = GhAccess(Set(GhGrant.Write))) { (memory, host) =>
+            for
+              opened <- host.open
+              pushed <- host.call("gh_push", GhPushJob(opened.session))
+              id     <- ZIO.fromEither(SessionId.from(opened.session)).mapError(error => Fail.Decode(error.message))
+              log    <- memory.transcript(id).mapError(error => Fail.Decode(error.toString))
+            yield assertTrue(
+              structured(pushed.result).flatMap(_.as[GhText]) == Right(GhText(s"feature $sha")),
+              log.events.contains(Event.Pushed("feature", sha)),
             )
           }
         yield result
@@ -643,11 +665,11 @@ object McpJobsSpec extends ZIOSpecDefault:
 
   private def wireKind(event: WireEvent): String =
     event match
-      case _: WireEvent.Assistant    => "Assistant"
-      case _: WireEvent.Thought      => "Thought"
-      case _: WireEvent.ToolStarted  => "ToolStarted"
-      case _: WireEvent.ToolUpdated  => "ToolUpdated"
-      case _: WireEvent.Plan         => "Plan"
+      case _: WireEvent.Assistant      => "Assistant"
+      case _: WireEvent.Thought        => "Thought"
+      case _: WireEvent.ToolStarted    => "ToolStarted"
+      case _: WireEvent.ToolUpdated    => "ToolUpdated"
+      case _: WireEvent.Plan           => "Plan"
       case _: WireEvent.Refused        => "Refused"
       case _: WireEvent.TurnFinished   => "TurnFinished"
       case _: WireEvent.SteerQueued    => "SteerQueued"
@@ -655,6 +677,7 @@ object McpJobsSpec extends ZIOSpecDefault:
       case _: WireEvent.TurnCancelled  => "TurnCancelled"
       case _: WireEvent.SessionResumed => "SessionResumed"
       case _: WireEvent.SessionOpened  => "SessionOpened"
+      case _: WireEvent.Pushed         => "Pushed"
       case _: WireEvent.Activity       => "Activity"
 
   private def awaitEvent(queue: Queue[Message], id: String, kind: String): UIO[Unit] =

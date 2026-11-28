@@ -15,7 +15,7 @@ import terret.grok.{
   NetworkGrantError,
   NetworkPolicy,
 }
-import terret.github.{GhAccess, GhGrantError}
+import terret.github.{GhAccess, GhCoordinates, GhGrantError}
 import terret.mcp.{EventPolicy, EventPolicyError}
 import terret.permission.{Ceiling, Permission, PermissionPolicy}
 import terret.transcript.{JournalBound, JournalBoundError}
@@ -45,6 +45,7 @@ final case class ProcessConfig(
     subscriptions: Path = Subscriptions.file,
     journal: JournalBound = JournalBound.default,
     access: Option[AccessConfig] = None,
+    github: Option[GhCoordinates] = None,
 )
 
 object ProcessConfig:
@@ -110,13 +111,17 @@ object ProcessConfig:
       mcp: Option[String],
       network: Option[String],
       gh: Option[String],
+      githubRepo: Option[String],
   )
 
   private val optInRaw: Config[OptInRaw] =
-    (Config.string("mcp").optional ++ Config
-      .string("network")
-      .optional ++ Config.string("gh").optional).map { (mcp, network, gh) =>
-      OptInRaw(mcp, network, gh)
+    (
+      Config.string("mcp").optional ++ Config.string("network").optional ++ Config.string("gh").optional ++ Config
+        .string("repo")
+        .optional
+        .nested("github")
+    ).map { (mcp, network, gh, githubRepo) =>
+      OptInRaw(mcp, network, gh, githubRepo)
     }
 
   private final case class RootsRaw(read: Option[String], write: Option[String])
@@ -204,6 +209,7 @@ object ProcessConfig:
           optIn.mcp,
           optIn.network,
           optIn.gh,
+          optIn.githubRepo,
           events.verification,
           events.floor,
           events.default,
@@ -232,6 +238,7 @@ object ProcessConfig:
       grants     <- grantsOf(raw.mcp)
       network    <- hostsOf(raw.network)
       gh         <- ghOf(raw.gh)
+      github     <- repoOf(raw.githubRepo)
       events     <- eventsOf(raw)
       grokConfig <- grokConfigOf(raw.grokConfig)
       journal    <- journalOf(raw.journalLimit)
@@ -259,6 +266,7 @@ object ProcessConfig:
       grokConfig,
       journal = journal,
       access = access,
+      github = github,
     )
 
   private def listenOf(raw: Raw): Either[ProcessError, Listen] =
@@ -443,6 +451,7 @@ object ProcessConfig:
       mcp: Option[String] = None,
       network: Option[String] = None,
       gh: Option[String] = None,
+      githubRepo: Option[String] = None,
       eventVerification: String = EventPolicy.name(EventPolicy.terret.verification),
       eventFloor: Duration = EventPolicy.terret.floor,
       eventDefault: Duration = EventPolicy.terret.default,
@@ -467,6 +476,14 @@ object ProcessConfig:
     raw match
       case None       => Right(GhAccess.empty)
       case Some(text) => GhAccess.parse(text).left.map(ProcessError.GhGrant(_))
+
+  private def repoOf(raw: Option[String]): Either[ProcessError, Option[GhCoordinates]] =
+    present(raw) match
+      case None       => Right(None)
+      case Some(text) =>
+        GhCoordinates.from(text) match
+          case Right(coords) => Right(Some(coords))
+          case Left(_)       => Left(ProcessError.GhRepo)
 
   private def hostsOf(raw: Option[String]): Either[ProcessError, NetworkPolicy] =
     raw match
@@ -540,6 +557,7 @@ enum ProcessError:
   case Mcp(error: terret.mcp.TerretMcpError)
   case McpGrant(error: McpGrantError)
   case GhGrant(error: GhGrantError)
+  case GhRepo
   case Events(error: EventPolicyError)
   case Journal(error: JournalBoundError)
   case Access(error: AccessConfigError)
@@ -578,6 +596,7 @@ enum ProcessError:
     case Mcp(error)           => s"mcp ${error.toString}"
     case McpGrant(error)      => error.render
     case GhGrant(error)       => error.render
+    case GhRepo               => "terret.github.repo must be owner/name"
     case Events(error)        => error.render
     case Journal(error)       => journalMessage(error)
     case Access(error)        => accessMessage(error)

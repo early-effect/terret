@@ -100,6 +100,7 @@ enum WireEvent derives Schema, JsonCodec:
   case TurnCancelled(actor: String, at: String)
   case SessionResumed(actor: String, at: String)
   case SessionOpened(actor: String, workspace: String, model: Option[String], at: String)
+  case Pushed(branch: String, sha: String)
   case Activity(
       id: String,
       parent: String,
@@ -131,6 +132,7 @@ object WireEvent:
       case Event.SessionResumed(actor, at)                  => SessionResumed(actor, at.toString)
       case Event.SessionOpened(actor, workspace, model, at) =>
         SessionOpened(actor, workspace, model, at.toString)
+      case Event.Pushed(branch, sha) => Pushed(Redact.text(branch), Redact.text(sha))
 
   def activity(event: terret.activity.ActivityEvent): WireEvent =
     Activity(
@@ -154,6 +156,14 @@ enum WireGhProblem derives Schema, JsonCodec:
   case Branch(raw: String)
   case Detached
   case GitDir
+  case Main
+  case DefaultBranch
+  case Protected
+  case NotFastForward
+  case Force
+  case Lookup
+  case Repo
+  case Sha
 
 enum JobFailure derives Schema, JsonCodec:
   case WorkspaceDenied(workspace: String, root: String)
@@ -176,7 +186,7 @@ enum JobFailure derives Schema, JsonCodec:
   case BadTool
   case ToolUnavailable(detail: String)
   case GhDenied(grant: String, op: String, message: String)
-  case GhRejected(problem: WireGhProblem)
+  case GhRejected(problem: WireGhProblem, message: String)
   case GhFailed(code: Int, detail: String)
   case GhUnavailable
   case GhTooLarge
@@ -215,21 +225,29 @@ object JobFailure:
     error match
       case GhError.NotGranted(grant, op) =>
         GhDenied(grant.name, op, s"$op needs a gh ${grant.name} grant in terret.gh")
-      case GhError.BadRequest(problem)  => GhRejected(wireProblem(problem))
+      case GhError.BadRequest(problem)  => GhRejected(wireProblem(problem), problem.message)
       case GhError.Failed(code, detail) => GhFailed(code, detail)
       case GhError.Unavailable          => GhUnavailable
       case GhError.TooLarge             => GhTooLarge
 
   private def wireProblem(problem: GhProblem): WireGhProblem =
     problem match
-      case GhProblem.Limit(value)  => WireGhProblem.Limit(value)
-      case GhProblem.Number(value) => WireGhProblem.Number(value)
-      case GhProblem.Run(value)    => WireGhProblem.Run(value)
-      case GhProblem.Title         => WireGhProblem.Title
-      case GhProblem.Body          => WireGhProblem.Body
-      case GhProblem.Branch(raw)   => WireGhProblem.Branch(raw)
-      case GhProblem.Detached      => WireGhProblem.Detached
-      case GhProblem.GitDir        => WireGhProblem.GitDir
+      case GhProblem.Limit(value)   => WireGhProblem.Limit(value)
+      case GhProblem.Number(value)  => WireGhProblem.Number(value)
+      case GhProblem.Run(value)     => WireGhProblem.Run(value)
+      case GhProblem.Title          => WireGhProblem.Title
+      case GhProblem.Body           => WireGhProblem.Body
+      case GhProblem.Branch(raw)    => WireGhProblem.Branch(raw)
+      case GhProblem.Detached       => WireGhProblem.Detached
+      case GhProblem.GitDir         => WireGhProblem.GitDir
+      case GhProblem.Main           => WireGhProblem.Main
+      case GhProblem.DefaultBranch  => WireGhProblem.DefaultBranch
+      case GhProblem.Protected      => WireGhProblem.Protected
+      case GhProblem.NotFastForward => WireGhProblem.NotFastForward
+      case GhProblem.Force          => WireGhProblem.Force
+      case GhProblem.Lookup         => WireGhProblem.Lookup
+      case GhProblem.Repo           => WireGhProblem.Repo
+      case GhProblem.Sha            => WireGhProblem.Sha
 
   /** Diagnostic text. Callers do not branch on it. */
   private def detail(error: FindError): String =

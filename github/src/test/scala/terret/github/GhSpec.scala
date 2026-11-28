@@ -61,7 +61,7 @@ object GhSpec extends ZIOSpecDefault:
           val program =
             for failed <- ZIO.serviceWithZIO[Gh](_.perform(GhOp.PrList(10, PrState.Open), root, GhAccess.empty)).either
             yield assertTrue(failed == Left(GhError.NotGranted(GhGrant.Read, "pr list")))
-          program.provide(stubbed[GhCommand] >+> Gh.layer)
+          program.provide((stubbed[GhCommand] ++ stubbed[PushGit]) >+> Gh.layer)
     },
     test("read does not grant merge and write does not grant list") {
       parsed match
@@ -77,7 +77,7 @@ object GhSpec extends ZIOSpecDefault:
               merge == Left(GhError.NotGranted(GhGrant.Write, "pr merge")),
               list == Left(GhError.NotGranted(GhGrant.Read, "pr list")),
             )
-          program.provide(stubbed[GhCommand] >+> Gh.layer)
+          program.provide((stubbed[GhCommand] ++ stubbed[PushGit]) >+> Gh.layer)
     },
     test("a read runs in the session workspace and redacts tokens") {
       parsed match
@@ -111,7 +111,7 @@ object GhSpec extends ZIOSpecDefault:
                 ) && cwd == root && stdin.isEmpty && clean(argv)
               },
             )
-          program.provide(stubbed[GhCommand] >+> Gh.layer)
+          program.provide((stubbed[GhCommand] ++ stubbed[PushGit]) >+> Gh.layer)
     },
     test("failed checks are a read and a pending exit is too") {
       parsed match
@@ -134,7 +134,7 @@ object GhSpec extends ZIOSpecDefault:
               pending == "[]",
               other == Left(GhError.Failed(2, "[redacted]")),
             )
-          program.provide(stubbed[GhCommand] >+> Gh.layer)
+          program.provide((stubbed[GhCommand] ++ stubbed[PushGit]) >+> Gh.layer)
     },
     test("create discovers the branch and does not call gh when detached") {
       parsed match
@@ -169,7 +169,7 @@ object GhSpec extends ZIOSpecDefault:
               detached == Left(GhError.BadRequest(GhProblem.Detached)),
               after.isEmpty,
             )
-          program.provide(stubbed[GhCommand] >+> Gh.layer)
+          program.provide((stubbed[GhCommand] ++ stubbed[PushGit]) >+> Gh.layer)
     },
     test("the jdk runner passes arguments as a list") {
       parsed match

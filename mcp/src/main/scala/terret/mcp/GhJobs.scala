@@ -2,6 +2,7 @@ package terret.mcp
 
 import heddle.*
 import terret.Terret
+import terret.event.Event
 import terret.github.*
 import terret.milestone.Milestones
 import terret.redact.Redact
@@ -12,15 +13,12 @@ final case class GhText(text: String) derives Schema, JsonCodec
 
 enum GhPrState derives Schema, JsonCodec:
   case Open, Closed, Merged, All
-end GhPrState
 
 enum GhIssueState derives Schema, JsonCodec:
   case Open, Closed, All
-end GhIssueState
 
 enum GhMerge derives Schema, JsonCodec:
   case Merge, Squash, Rebase
-end GhMerge
 
 final case class GhPrListJob(session: String, limit: Int, state: GhPrState) derives Schema, JsonCodec
 
@@ -51,6 +49,8 @@ final case class GhIssueCreateJob(session: String, title: String, body: String) 
 
 final case class GhIssueCommentJob(session: String, number: Int, body: String) derives Schema, JsonCodec
 
+final case class GhPushJob(session: String) derives Schema, JsonCodec
+
 private[mcp] object GhJobs:
   def attach(api: Api[Milestones], terret: Terret, gh: Gh, access: GhAccess): Api[Milestones] =
     api
@@ -67,6 +67,7 @@ private[mcp] object GhJobs:
       .job(prMerge)(job => invoke(terret, gh, access, job.session, GhOp.PrMerge(job.number, method(job.method))))
       .job(issueCreate)(job => invoke(terret, gh, access, job.session, GhOp.IssueCreate(job.title, job.body)))
       .job(issueComment)(job => invoke(terret, gh, access, job.session, GhOp.IssueComment(job.number, job.body)))
+      .job(push)(job => pushed(terret, gh, access, job.session))
 
   private val read =
     "Needs a gh read grant in terret.gh. The command runs in the session workspace."
@@ -161,6 +162,17 @@ private[mcp] object GhJobs:
       .summary(s"Comment on an issue. $write")
       .mcp("gh_issue_comment")
 
+  private val push =
+    Jobs
+      .fallible(Endpoint.post("gh" / "push").in[GhPushJob].out[GhText])
+      .name("gh_push")
+      .summary(
+        s"Push the current branch to the same branch on origin over HTTPS. $write " +
+          "Refuses detached HEAD, main, the default branch, a protected branch, and a non-fast-forward update. " +
+          "The repository is terret.github.repo, not the workspace origin. The gh token stays outside the sandbox."
+      )
+      .mcp("gh_push")
+
   private def invoke(
       terret: Terret,
       gh: Gh,
@@ -173,6 +185,14 @@ private[mcp] object GhJobs:
       held <- terret.status(id).mapError(JobFailure.from)
       text <- gh.perform(op, held.workspace, access).mapError(JobFailure.fromGh)
     yield GhText(Redact.text(text))
+
+  private def pushed(terret: Terret, gh: Gh, access: GhAccess, session: String): IO[JobFailure, GhText] =
+    for
+      id   <- Jobs.sessionOf(session)
+      held <- terret.status(id).mapError(JobFailure.from)
+      done <- gh.push(held.workspace, access).mapError(JobFailure.fromGh)
+      _    <- terret.note(id, Event.Pushed(done.branch, done.sha)).mapError(JobFailure.from)
+    yield GhText(Redact.text(s"${done.branch} ${done.sha}"))
 
   private def pull(state: GhPrState): PrState =
     state match

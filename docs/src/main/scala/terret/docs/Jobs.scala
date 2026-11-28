@@ -38,7 +38,12 @@ worktree's admin directory and `GIT_COMMON_DIR` to the shared git directory, so 
 repository. A git directory outside the project root is refused. `terret.gh` is empty unless set. `read` and `write`
 are separate grants. `write` does not grant read. A missing grant is `GhDenied` and names that
 grant, for example `pr list needs a gh read grant in terret.gh`. Merge requires a method. It is
-not the default, and it does not enable auto-merge.
+not the default, and it does not enable auto-merge. `gh_push` pushes the session's current branch
+to the same branch on origin over HTTPS. It refuses a detached HEAD, `main`, the default branch,
+a protected branch, and a non-fast-forward update. A failed protection lookup is a refusal. There
+is no force push. The push URL is `https://github.com/<owner>/<repo>.git` from `terret.github.repo`.
+A workspace `origin` URL is not read. An unset repository refuses the push. A successful push
+records a Push milestone with the branch and the resulting sha.
 
 | Tool | Grant | Role |
 | --- | --- | --- |
@@ -53,6 +58,7 @@ not the default, and it does not enable auto-merge.
 | `gh_pr_merge` | `write` | Merge a pull request. Merge needs `write` and is never the default. |
 | `gh_issue_create` | `write` | Create an issue. |
 | `gh_issue_comment` | `write` | Comment on an issue. |
+| `gh_push` | `write` | Push the current branch to the same branch on origin. |
 
 `follow` is a subscription, not a job. The [Events](events.html) page covers milestones, activity,
 cursors, and webhook TTL.
@@ -98,6 +104,7 @@ An empty server version is rejected before the catalog is built.
               "gh_pr_merge",
               "gh_issue_create",
               "gh_issue_comment",
+              "gh_push",
             ),
             Set("follow"),
           )

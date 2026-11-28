@@ -47,6 +47,18 @@ Point cloudflared at the tunnel port, not 8080.
 `GET /watch` reads the feed. Steering is POST on the tunnel listener: `POST /watch/{id}/run`,
 `/cancel`, `/resume`, and `POST /watch/open`. The local listener does not serve them.
 
+`gh_push` needs the gh write grant. It pushes only the session's current branch to the same branch
+on origin, over HTTPS, and terret runs that git process itself. The gh token stays in the credential
+helper terret already holds. It is not placed in the sandbox, the command arguments, the child
+environment, a workspace file, git config, or a milestone. The push URL is built as
+`https://github.com/<owner>/<repo>.git` from `terret.github.repo`, not from the workspace remote.
+A tampered `origin` cannot choose another repository. An unset `terret.github.repo` refuses the
+push. `remote.pushurl`, `url.*.insteadOf`, hooks, and `core.sshCommand` in the workspace are not
+used for that process.
+The tool refuses a detached HEAD, `main`, the default branch, a protected branch, and any update
+that is not a fast-forward. If the protection lookup fails, the push is refused. There is no force
+push.
+
 Tokens, secret-shaped keys, and email addresses are replaced with `[redacted]` before an event
 leaves the process.
 """,

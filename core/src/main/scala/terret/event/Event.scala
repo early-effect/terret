@@ -17,4 +17,4 @@ enum Event:
   case TurnCancelled(actor: String, at: Instant)
   case SessionResumed(actor: String, at: Instant)
   case SessionOpened(actor: String, workspace: String, model: Option[String], at: Instant)
-end Event
+  case Pushed(branch: String, sha: String)
