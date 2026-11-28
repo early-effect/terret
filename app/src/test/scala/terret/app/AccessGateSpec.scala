@@ -105,6 +105,31 @@ object AccessGateSpec extends ZIOSpecDefault:
         )
       }
     },
+    test("an exp, nbf, or iat outside Instant is malformed") {
+      material.map { keys =>
+        val exp  = when.plusSeconds(3600).getEpochSecond
+        val huge = Instant.MAX.getEpochSecond + 1
+        assertTrue(
+          timed(keys, huge) == Left(AccessError.Malformed),
+          timed(keys, exp, nbf = Some(seconds(huge))) == Left(AccessError.Malformed),
+          timed(keys, exp, iat = Some(seconds(huge))) == Left(AccessError.Malformed),
+          timed(keys, exp) == Right(()),
+        )
+      }
+    },
+    test("a protected header crit member is rejected") {
+      material.map { keys =>
+        val exp    = when.plusSeconds(60).getEpochSecond
+        val listed = jwt(keys.signing, Some(Kid), Json.Str(Aud), exp, crit = Some(Json.Arr(Json.Str("b64"))))
+        val empty  = jwt(keys.signing, Some(Kid), Json.Str(Aud), exp, crit = Some(Json.Arr()))
+        val plain  = jwt(keys.signing, Some(Kid), Json.Str(Aud), exp)
+        assertTrue(
+          check(listed, keys.loaded, Aud, when) == Left(AccessError.Rejected),
+          check(empty, keys.loaded, Aud, when) == Left(AccessError.Rejected),
+          check(plain, keys.loaded, Aud, when) == Right(()),
+        )
+      }
+    },
     test("the owner email matches when only the case differs") {
       material.map { keys =>
         val exp        = when.plusSeconds(60).getEpochSecond
@@ -419,12 +444,15 @@ object AccessGateSpec extends ZIOSpecDefault:
       commonName: Option[String] = None,
       nbf: Option[Json] = None,
       iat: Option[Json] = None,
+      crit: Option[Json] = None,
   ): Either[String, String] =
     Try {
-      val header = kid match
+      val base = kid match
         case Some(id) =>
-          Json.Obj("alg" -> Json.Str("RS256"), "kid" -> Json.Str(id))
-        case None => Json.Obj("alg" -> Json.Str("RS256"))
+          Chunk("alg" -> Json.Str("RS256"), "kid" -> Json.Str(id))
+        case None => Chunk("alg" -> Json.Str("RS256"))
+      val fields  = crit.fold(base)(value => base :+ ("crit" -> value))
+      val header  = Json.Obj(fields*)
       val payload = claims(aud, exp, iss, email, commonName, nbf, iat)
       val encoded = s"${url(header.toJson)}.${url(payload.toJson)}"
       val signer  = Signature.getInstance("SHA256withRSA")
