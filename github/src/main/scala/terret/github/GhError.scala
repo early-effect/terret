@@ -17,6 +17,35 @@ enum GhProblem:
   case Branch(raw: String)
   case Detached
   case GitDir
+  case Main
+  case DefaultBranch
+  case Protected
+  case NotFastForward
+  case Force
+  case Lookup
+  case Repo
+  case Sha
+
+  /** Text returned to the caller. It does not include a credential. */
+  def message: String = this match
+    case Limit(value)   => s"limit $value is outside 1..30"
+    case Number(value)  => s"number $value is not positive"
+    case Run(value)     => s"run $value is not positive"
+    case Title          => "title is empty or too long"
+    case Body           => "body is empty or too long"
+    case Branch(_)      => "branch name is not allowed"
+    case Detached       => "HEAD is detached"
+    case GitDir         => "git dir is outside the project"
+    case Main           => "refusing to push main"
+    case DefaultBranch  => "refusing to push the default branch"
+    case Protected      => "refusing to push a protected branch"
+    case NotFastForward => "refusing a non-fast-forward push"
+    case Force          => "refusing a force push"
+    case Lookup         => "refusing to push because branch protection could not be checked"
+    case Repo           =>
+      "refusing to push because the GitHub repository is not configured or could not be resolved"
+    case Sha => "commit sha is not valid"
+end GhProblem
 
 enum GhGrant:
   case Read, Write

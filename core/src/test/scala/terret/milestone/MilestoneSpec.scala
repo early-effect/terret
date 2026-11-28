@@ -216,6 +216,14 @@ object MilestoneSpec extends ZIOSpecDefault:
         page.events.isEmpty,
       )
     },
+    test("a push milestone names the branch and the sha") {
+      val sha   = "a" * 40
+      val notes = Milestones.classify(Event.Pushed("feature", sha))
+      assertTrue(
+        notes == Chunk(Notice(MilestoneKind.Push, s"feature $sha", s"push:feature:$sha")),
+        notes.forall(note => !note.summary.contains("ghp_")),
+      )
+    },
   )
 
   private def marked(name: ToolName, json: String, started: Boolean = false): Either[String, Chunk[Notice]] =

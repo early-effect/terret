@@ -6,12 +6,25 @@ import zio.{Chunk, IO, ZIO, ZLayer}
 
 import java.nio.charset.StandardCharsets
 import java.nio.file.Path
+import scala.jdk.CollectionConverters.*
 
 final case class GhOutput(code: Int, stdout: String, stderr: String)
 
 /** Runs one argument vector in a workspace. A non-zero exit is data. Failure to start is `Unavailable`. */
 trait GhCommand:
   def execute(argv: Chunk[String], cwd: Workspace, stdin: Option[String]): IO[GhError, GhOutput]
+
+  /** `gh` against github.com. Git config stays so the repository can be named. Token env does not. */
+  def executePinned(argv: Chunk[String], cwd: Workspace, stdin: Option[String]): IO[GhError, GhOutput]
+
+  /** Git with workspace config, global config, and credential env removed. `extra` may set `GIT_DIR`. */
+  def executeIsolated(
+      argv: Chunk[String],
+      cwd: Workspace,
+      stdin: Option[String],
+      extra: Map[String, String],
+  ): IO[GhError, GhOutput]
+end GhCommand
 
 object GhCommand:
   def make(project: Option[Path]): GhCommand = Jdk(project)
@@ -24,17 +37,42 @@ object GhCommand:
   private val Cap: Int = 1000000
 
   /** Clears inherited git location variables, then points a linked worktree at its own admin and common dirs. */
+  private enum Mode:
+    case Plain
+    case Pinned
+    case Isolated(extra: Map[String, String])
+
   private final class Jdk(project: Option[Path]) extends GhCommand:
     def execute(argv: Chunk[String], cwd: Workspace, stdin: Option[String]): IO[GhError, GhOutput] =
+      spawn(argv, cwd, stdin, Mode.Plain)
+
+    def executePinned(argv: Chunk[String], cwd: Workspace, stdin: Option[String]): IO[GhError, GhOutput] =
+      spawn(argv, cwd, stdin, Mode.Pinned)
+
+    def executeIsolated(
+        argv: Chunk[String],
+        cwd: Workspace,
+        stdin: Option[String],
+        extra: Map[String, String],
+    ): IO[GhError, GhOutput] =
+      spawn(argv, cwd, stdin, Mode.Isolated(extra))
+
+    private def spawn(
+        argv: Chunk[String],
+        cwd: Workspace,
+        stdin: Option[String],
+        mode: Mode,
+    ): IO[GhError, GhOutput] =
       GitLayout.locate(cwd.path, project).mapError(_ => GhError.BadRequest(GhProblem.GitDir)).flatMap { place =>
         ZIO.scoped:
-          ZIO.acquireRelease(start(argv, cwd, place))(stop).flatMap(run(_, stdin))
+          ZIO.acquireRelease(start(argv, cwd, place, mode))(stop).flatMap(run(_, stdin))
       }
 
     private def start(
         argv: Chunk[String],
         cwd: Workspace,
         place: Option[WorktreeGit],
+        mode: Mode,
     ): IO[GhError, Process] =
       ZIO
         .attemptBlockingInterrupt {
@@ -55,6 +93,16 @@ object GhCommand:
           env.put("GH_PAGER", "")
           env.put("PAGER", "")
           env.put("GH_NO_UPDATE_NOTIFIER", "1")
+          mode match
+            case Mode.Plain  => ()
+            case Mode.Pinned =>
+              val pinned = PushEnv.pinGh(Map.from(env.asScala))
+              env.clear()
+              pinned.foreach((key, value) => env.put(key, value))
+            case Mode.Isolated(extra) =>
+              val isolated = PushEnv.isolate(Map.from(env.asScala), extra)
+              env.clear()
+              isolated.foreach((key, value) => env.put(key, value))
           builder.start()
         }
         .refineToOrDie[java.io.IOException]

@@ -1,0 +1,211 @@
+package terret.github
+
+import terret.git.GitLayout
+import terret.redact.Redact
+import terret.workspace.Workspace
+import zio.{IO, ZIO}
+
+import java.io.IOException
+import java.nio.charset.StandardCharsets
+import java.nio.file.{Files, Path}
+import java.nio.file.attribute.PosixFilePermission
+import scala.jdk.CollectionConverters.*
+
+/** The git and gh calls a push needs. Tests substitute a fake. The live value never reads `remote.pushurl`. */
+trait PushGit:
+  def inspect(workspace: Workspace): IO[GhError, PushHead]
+  def repository(workspace: Workspace): IO[GhError, PushRepo]
+  def remote(workspace: Workspace, repo: PushRepo, branch: String): IO[GhError, GhJson.RemoteBranch]
+  def isAncestor(
+      workspace: Workspace,
+      repo: PushRepo,
+      branch: String,
+      ancestor: String,
+      descendant: String,
+  ): IO[GhError, Boolean]
+  def send(workspace: Workspace, branch: String, sha: String, invoke: PushInvoke): IO[GhError, Unit]
+
+object PushGit:
+  def jdk(command: GhCommand, project: Option[Path], repo: Option[GhCoordinates]): PushGit =
+    Jdk(command, project, repo)
+
+  private final class Jdk(command: GhCommand, project: Option[Path], configured: Option[GhCoordinates]) extends PushGit:
+    def inspect(workspace: Workspace): IO[GhError, PushHead] =
+      GitLayout.locate(workspace.path, project).mapError(_ => GhError.BadRequest(GhProblem.GitDir)).flatMap {
+        case Some(git) => HeadFile.load(git.admin, git.common)
+        case None      =>
+          val dot = workspace.path.resolve(".git")
+          HeadFile.load(dot, dot)
+      }
+
+    def repository(workspace: Workspace): IO[GhError, PushRepo] =
+      configured match
+        case None         => ZIO.fail(GhError.BadRequest(GhProblem.Repo))
+        case Some(coords) =>
+          val argv = PushCommand.defaultArgs(coords)
+          command.executeIsolated(argv, workspace, None, ghRepo(coords)).flatMap { output =>
+            if output.code != 0 then ZIO.fail(GhError.BadRequest(GhProblem.Repo))
+            else ZIO.fromEither(GhJson.defaultBranch(output.stdout, coords)).mapError(GhError.BadRequest(_))
+          }
+
+    def remote(workspace: Workspace, repo: PushRepo, branch: String): IO[GhError, GhJson.RemoteBranch] =
+      ZIO.fromEither(PushCommand.remoteArgs(repo, branch)).mapError(GhError.BadRequest(_)).flatMap { argv =>
+        val coords = GhCoordinates(repo.owner, repo.name)
+        command.executeIsolated(argv, workspace, None, ghRepo(coords)).flatMap { output =>
+          if output.code != 0 then ZIO.fail(GhError.BadRequest(GhProblem.Lookup))
+          else ZIO.fromEither(GhJson.remote(output.stdout)).mapError(GhError.BadRequest(_))
+        }
+      }
+
+    def isAncestor(
+        workspace: Workspace,
+        repo: PushRepo,
+        branch: String,
+        ancestor: String,
+        descendant: String,
+    ): IO[GhError, Boolean] =
+      for
+        fetch  <- ZIO.fromEither(PushCommand.fetch(repo, branch)).mapError(GhError.BadRequest(_))
+        check  <- ZIO.fromEither(PushCommand.ancestor(ancestor, descendant)).mapError(GhError.BadRequest(_))
+        store  <- objects(workspace)
+        answer <- bare(workspace, store) { repoDir =>
+          val env = Map("GIT_DIR" -> repoDir.toString)
+          command.executeIsolated(fetch, workspace, None, env).flatMap { fetched =>
+            if fetched.code != 0 then ZIO.fail(GhError.BadRequest(GhProblem.Lookup))
+            else
+              command.executeIsolated(check, workspace, None, env).flatMap { compared =>
+                compared.code match
+                  case 0 => ZIO.succeed(true)
+                  case 1 => ZIO.succeed(false)
+                  case _ => ZIO.fail(GhError.BadRequest(GhProblem.Lookup))
+              }
+          }
+        }
+      yield answer
+
+    def send(workspace: Workspace, branch: String, sha: String, invoke: PushInvoke): IO[GhError, Unit] =
+      for
+        commit <- ZIO.fromEither(Sha.check(sha)).mapError(GhError.BadRequest(_))
+        _      <- ZIO.when(!safe(invoke.url))(ZIO.fail(GhError.BadRequest(GhProblem.Repo)))
+        store  <- objects(workspace)
+        _      <- bare(workspace, store) { repoDir =>
+          writeRef(repoDir, branch, commit) *>
+            command.executeIsolated(invoke.argv, workspace, None, Map("GIT_DIR" -> repoDir.toString)).flatMap {
+              output =>
+                if output.code == 0 then ZIO.unit
+                else
+                  val detail = Redact.text(if output.stderr.nonEmpty then output.stderr else output.stdout)
+                  ZIO.fail(GhError.Failed(output.code, detail))
+            }
+        }
+      yield ()
+
+    private def objects(workspace: Workspace): IO[GhError, Path] =
+      GitLayout.locate(workspace.path, project).mapError(_ => GhError.BadRequest(GhProblem.GitDir)).flatMap {
+        case Some(git) => directory(git.common.resolve("objects"), git.project)
+        case None      => directory(workspace.path.resolve(".git").resolve("objects"), workspace.path)
+      }
+
+    private def directory(path: Path, fence: Path): IO[GhError, Path] =
+      ZIO
+        .attemptBlocking(path.toRealPath())
+        .refineToOrDie[IOException]
+        .mapError(_ => GhError.BadRequest(GhProblem.GitDir))
+        .flatMap { real =>
+          ZIO
+            .attemptBlocking(Files.isDirectory(real))
+            .refineOrDie { case _: IOException | _: java.lang.SecurityException =>
+              GhError.BadRequest(GhProblem.GitDir)
+            }
+            .flatMap { directory =>
+              if GitLayout.strictlyInside(fence, real) && directory then ZIO.succeed(real)
+              else ZIO.fail(GhError.BadRequest(GhProblem.GitDir))
+            }
+        }
+
+    private def bare[A](workspace: Workspace, store: Path)(use: Path => IO[GhError, A]): IO[GhError, A] =
+      ZIO.scoped {
+        ZIO.acquireRelease(temp)(remove).flatMap { root =>
+          val repo     = root.resolve("repo")
+          val template = root.resolve("template")
+          for
+            _       <- io(Files.createDirectories(template))
+            created <- command.executeIsolated(
+              PushCommand.init(template.toString, repo.toString),
+              workspace,
+              None,
+              Map.empty,
+            )
+            _   <- ZIO.when(created.code != 0)(ZIO.fail(GhError.BadRequest(GhProblem.GitDir)))
+            _   <- alternates(repo, store)
+            out <- use(repo)
+          yield out
+        }
+      }
+
+    private def temp: IO[GhError, Path] =
+      ZIO
+        .attemptBlocking {
+          val root = Files.createTempDirectory("terret-push")
+          Files.setPosixFilePermissions(
+            root,
+            java.util.Set.of(
+              PosixFilePermission.OWNER_READ,
+              PosixFilePermission.OWNER_WRITE,
+              PosixFilePermission.OWNER_EXECUTE,
+            ),
+          )
+          root
+        }
+        .refineToOrDie[IOException]
+        .mapError(_ => GhError.Unavailable)
+
+    private def alternates(repo: Path, store: Path): IO[GhError, Unit] =
+      if store.toString.exists(char => char == '\n' || char == '\r' || char == '\u0000') then
+        ZIO.fail(GhError.BadRequest(GhProblem.GitDir))
+      else
+        io {
+          val info = repo.resolve("objects").resolve("info")
+          Files.createDirectories(info)
+          Files.writeString(info.resolve("alternates"), store.toString + "\n", StandardCharsets.UTF_8)
+        }
+
+    private def writeRef(repo: Path, branch: String, sha: String): IO[GhError, Unit] =
+      val path = branch.split("/", -1).foldLeft(repo.resolve("refs").resolve("heads"))(_.resolve(_))
+      val real = path.normalize
+      if !GitLayout.strictlyInside(repo, real) then ZIO.fail(GhError.BadRequest(GhProblem.GitDir))
+      else
+        Option(real.getParent) match
+          case None         => ZIO.fail(GhError.BadRequest(GhProblem.GitDir))
+          case Some(parent) =>
+            io {
+              Files.createDirectories(parent)
+              Files.writeString(real, sha + "\n", StandardCharsets.UTF_8)
+            }
+
+    private def ghRepo(coords: GhCoordinates): Map[String, String] =
+      Map("GH_REPO" -> coords.slug)
+
+    private def safe(url: String): Boolean =
+      url.startsWith("https://github.com/") &&
+        url.endsWith(".git") &&
+        !url.contains("@") &&
+        !url.contains("?") &&
+        !url.contains("\\") &&
+        !url.contains(" ") &&
+        url.count(_ == '/') == 4
+
+    private def io(body: => Unit): IO[GhError, Unit] =
+      ZIO.attemptBlocking(body).refineToOrDie[IOException].mapError(_ => GhError.BadRequest(GhProblem.GitDir))
+
+    private def remove(root: Path): zio.UIO[Unit] =
+      ZIO.attemptBlocking {
+        if Files.exists(root) then
+          val stream = Files.walk(root)
+          try
+            val paths = stream.iterator().asScala.toList.sortBy(_.getNameCount).reverse
+            paths.foreach(path => Files.deleteIfExists(path))
+          finally stream.close()
+      }.ignore
+  end Jdk
+end PushGit

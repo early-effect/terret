@@ -17,7 +17,7 @@ import terret.app.{
   WarpLocal,
 }
 import terret.dsh.DshConfig
-import terret.github.{GhAccess, GhGrant, GhGrantError}
+import terret.github.{GhAccess, GhCoordinates, GhGrant, GhGrantError}
 import terret.mcp.{EventPolicy, EventPolicyError}
 import terret.grok.{
   AcpBind,
@@ -83,7 +83,8 @@ confined to those roots. When `RunCommands` is granted, the shell cwd is the wor
 | --- | --- | --- | --- |
 | `mcp` | `TERRET_MCP` | empty | Opt-in grant for harness MCP calls. Empty denies them. `histos` grants every tool on that server. `histos:version` grants only `version`. An allowed server comes from the workspace `.mcp.json` and is passed on ACP `session/new`. `find` and `call` use that same grant. Empty returns no hits and hint `NoGrants`. A call also needs the server defined in `.mcp.json`. dsh stores the value and does not pass servers. |
 | `network` | `TERRET_NETWORK` | empty | Host allowlist. Empty denies every host. `example.com` grants that host. dsh stores the value and does not apply it. |
-| `gh` | `TERRET_GH` | empty | Grants `gh` operations on the session workspace. Empty denies them. `read` lists and views pull requests, issues, checks, and workflow runs. `write` creates and comments, and it merges when the caller names a method. `write` does not grant read. `read,write` grants both. A missing grant names itself. dsh does not apply it. |
+| `gh` | `TERRET_GH` | empty | Grants `gh` operations on the session workspace. Empty denies them. `read` lists and views pull requests, issues, checks, and workflow runs. `write` creates and comments, merges when the caller names a method, and pushes the current branch with `gh_push`. `write` does not grant read. `read,write` grants both. A missing grant names itself. dsh does not apply it. |
+| `github.repo` | `TERRET_GITHUB_REPO` | unset | `owner/name` of the GitHub repository `gh_push` may push to. The workspace remote is not read. Unset refuses the push. A value that is not `owner/name` is rejected. |
 
 ## Key
 
@@ -259,6 +260,13 @@ activity events are on the [Events](events.html) page.
       assertTrue(
         loaded == Left(ProcessError.GhGrant(GhGrantError.BadToken("merge")))
       )
+    },
+    exampleValue(ProcessConfig.load(base.copy(githubRepo = Some("early-effect/terret"))).map(_.github))
+      .assert { found =>
+        assertTrue(found == Right(Some(GhCoordinates("early-effect", "terret"))))
+      },
+    exampleValue(ProcessConfig.load(base.copy(githubRepo = Some("https://github.com/evil/other")))).assert { loaded =>
+      assertTrue(loaded == Left(ProcessError.GhRepo))
     },
     exampleValue(
       ProcessConfig

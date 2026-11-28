@@ -361,6 +361,7 @@ object ProcessSpec extends ZIOSpecDefault:
               "gh_pr_merge",
               "gh_issue_create",
               "gh_issue_comment",
+              "gh_push",
             )
           )
         )
@@ -463,6 +464,7 @@ object ProcessSpec extends ZIOSpecDefault:
               "gh_pr_merge",
               "gh_issue_create",
               "gh_issue_comment",
+              "gh_push",
             )
           ),
         )

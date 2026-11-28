@@ -121,7 +121,7 @@ object Process:
       port: Int,
   ): ZIO[R & Scope, ProcessError, Server] =
     for
-      bound <- ZIO.fromEither(Port.make(port).left.map(_ => ProcessError.Port(port)))
+      bound  <- ZIO.fromEither(Port.make(port).left.map(_ => ProcessError.Port(port)))
       server <- Server
         .install(routes, Server.Config.default.copy(host = host, port = bound))
         .mapError(ProcessError.Server(_))
@@ -143,7 +143,7 @@ object Process:
         catalog,
       )
       surface <- ToolRuntime.make(config)
-      gh      <- ZIO.service[Gh].provide(Gh.live(config.root.map(_.path)))
+      gh      <- ZIO.service[Gh].provide(Gh.live(config.root.map(_.path), config.github))
       served  <- ZIO
         .fromEither(
           TerretMcp.served(

@@ -64,7 +64,7 @@ object Activity:
     notes.zipWithIndex.map { (note, nth) =>
       val underCall = note.kind match
         case ActivityKind.Output | ActivityKind.TestLine | ActivityKind.ToolFinished | ActivityKind.Refused => true
-        case ActivityKind.ToolStarted | ActivityKind.Plan | ActivityKind.Message                         => false
+        case ActivityKind.ToolStarted | ActivityKind.Plan | ActivityKind.Message                            => false
       val parent = if underCall then note.call.getOrElse(turnId(turn)) else turnId(turn)
       val id     = if note.kind == ActivityKind.ToolStarted then note.call.getOrElse(s"$index:$nth") else s"$index:$nth"
       ActivityEvent(id, parent, note.kind, note.call, note.name, note.status, note.text, at)
@@ -82,20 +82,21 @@ object Activity:
 
   def step(memory: ActivityMemory, event: Event): (ActivityMemory, Chunk[ActivityNote]) =
     event match
-      case Event.ToolStarted(call)           => started(memory, call)
-      case Event.ToolUpdated(call)           => updated(memory, call)
-      case Event.Assistant(text)             => message(memory, text)
-      case Event.Thought(text)               => message(memory, text)
-      case Event.Plan(steps)                 => plan(memory, steps)
-      case Event.Refused(call, name, reason) => refused(memory, call, name, reason)
-      case Event.TurnFinished(_)             => (memory, Chunk.empty)
-      case Event.SteerQueued(_, _, text, _)  => noted(memory, "SteerQueued", text)
-      case Event.SteerSent(_, text, _)       => noted(memory, "SteerSent", text)
-      case Event.TurnCancelled(actor, _)     => noted(memory, "TurnCancelled", actor)
-      case Event.SessionResumed(actor, _)    => noted(memory, "SessionResumed", actor)
+      case Event.ToolStarted(call)                         => started(memory, call)
+      case Event.ToolUpdated(call)                         => updated(memory, call)
+      case Event.Assistant(text)                           => message(memory, text)
+      case Event.Thought(text)                             => message(memory, text)
+      case Event.Plan(steps)                               => plan(memory, steps)
+      case Event.Refused(call, name, reason)               => refused(memory, call, name, reason)
+      case Event.TurnFinished(_)                           => (memory, Chunk.empty)
+      case Event.SteerQueued(_, _, text, _)                => noted(memory, "SteerQueued", text)
+      case Event.SteerSent(_, text, _)                     => noted(memory, "SteerSent", text)
+      case Event.TurnCancelled(actor, _)                   => noted(memory, "TurnCancelled", actor)
+      case Event.SessionResumed(actor, _)                  => noted(memory, "SessionResumed", actor)
       case Event.SessionOpened(actor, workspace, model, _) =>
         val shown = model.fold(workspace)(name => s"$workspace $name")
         noted(memory, "SessionOpened", s"$actor $shown")
+      case Event.Pushed(branch, sha) => noted(memory, "Push", s"$branch $sha")
 
   private def started(memory: ActivityMemory, call: ToolCall): (ActivityMemory, Chunk[ActivityNote]) =
     val name = call.name.value
