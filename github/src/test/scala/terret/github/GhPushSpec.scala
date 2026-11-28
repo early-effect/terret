@@ -17,195 +17,322 @@ object GhPushSpec extends ZIOSpecDefault:
   private val parsed: Either[WorkspaceError, Workspace] =
     Workspace.from(Path.of("target", "gh-push").toAbsolutePath.normalize.toString)
 
+  /** Histos replaces the suite environment, so `JAVA_TOOL_OPTIONS` does not arrive. `Files.createTempDirectory` without
+    * a parent ignores a later `java.io.tmpdir`, so a refused default is replaced before any temp directory is created.
+    * The fallback is `target/push-tmp`, which is not the workspace under test.
+    */
+  private val tmpReady: Boolean =
+    val parent = Path.of(Option(System.getProperty("java.io.tmpdir")).filter(_.nonEmpty).getOrElse("/tmp"))
+    val probe  = parent.resolve(s"terret-push-probe-${System.nanoTime}")
+    try
+      Files.createDirectory(probe)
+      Files.deleteIfExists(probe)
+    catch
+      case _: java.io.IOException =>
+        val base = Path.of("target", "push-tmp").toAbsolutePath
+        Files.createDirectories(base)
+        System.setProperty("java.io.tmpdir", base.toString)
+        true
+
   def spec = suite("gh push")(
-    test("a branch that can inject an option is refused") {
-      val denied = Chunk("--force", "feature;rm -rf /", "feature/../main", "feature\n--force")
-      assertTrue(
-        denied.forall(name => BranchName.check(name).isLeft),
-        BranchName.check("--force") == Left(GhProblem.Branch("--force")),
-        PushCommand.remoteArgs(sample, "--upload-pack=evil").isLeft,
-        PushCommand.prepare(sample, "+refs/heads/main").isLeft,
-      )
-    },
-    test("main, the default branch, and a protected branch are refused") {
-      for
-        main <- check(PushHead.Branch("main", sha), sample, remote(false, None)) { (pushed, sent) =>
-          assertTrue(pushed == Left(GhError.BadRequest(GhProblem.Main)), sent.isEmpty)
-        }
-        defaulted <- check(PushHead.Branch("develop", sha), other, remote(false, None)) { (pushed, sent) =>
-          assertTrue(pushed == Left(GhError.BadRequest(GhProblem.DefaultBranch)), sent.isEmpty)
-        }
-        guarded <- check(PushHead.Branch("feature", sha), sample, remote(true, Some(tip))) { (pushed, sent) =>
-          assertTrue(pushed == Left(GhError.BadRequest(GhProblem.Protected)), sent.isEmpty)
-        }
-      yield main && defaulted && guarded
-    },
-    test("an option-shaped branch is refused before a push") {
-      check(PushHead.Branch("--force", ""), sample, remote(false, None)) { (pushed, sent) =>
-        assertTrue(pushed == Left(GhError.BadRequest(GhProblem.Branch("--force"))), sent.isEmpty)
-      }
-    },
-    test("a failed protection lookup is a refusal") {
-      parsed match
-        case Left(error)      => ZIO.succeed(assertTrue(error == WorkspaceError.Empty))
-        case Right(workspace) =>
-          val program =
-            for
-              _ <- ready(PushHead.Branch("feature", sha), sample)
-              _ <- stub[PushGit](_.remote(any[Workspace], any[PushRepo], any[String]))(
-                ZIO.fail(GhError.BadRequest(GhProblem.Lookup))
-              )
-              pushed <- ZIO.serviceWithZIO[Gh](_.push(workspace, write)).either
-            yield assertTrue(pushed == Left(GhError.BadRequest(GhProblem.Lookup)))
-          program.provide(layer)
-    },
-    test("a detached HEAD is refused") {
-      check(PushHead.Detached, sample, remote(false, None)) { (pushed, sent) =>
-        assertTrue(pushed == Left(GhError.BadRequest(GhProblem.Detached)), sent.isEmpty)
-      }
-    },
-    test("a non-fast-forward update is refused and the refspec is not a force") {
-      val invoke = PushCommand.prepare(sample, "feature")
-      check(PushHead.Branch("feature", sha), sample, remote(false, Some(tip)), ancestor = Some(false)) {
-        (pushed, sent) =>
-          assertTrue(pushed == Left(GhError.BadRequest(GhProblem.NotFastForward)), sent.isEmpty)
-      }.map { refused =>
-        refused && assertTrue(
-          invoke.map(_.refspec) == Right("refs/heads/feature:refs/heads/feature"),
-          invoke.exists(built => !built.argv.exists(forced)),
-          invoke.exists(built => built.url == "https://github.com/early-effect/terret.git"),
-        )
-      }
-    },
-    test("the push URL is the configured GitHub repository") {
-      val raw =
-        """{"data":{"repository":{"url":"https://ghp_Abcdefghij@evil.example/x.git","defaultBranchRef":{"name":"main"}}}}"""
-      val parsedRepo = GhJson.defaultBranch(raw, GhCoordinates("early-effect", "terret"))
-      check(PushHead.Branch("feature", sha), sample, remote(false, None)) { (pushed, sent) =>
-        val url = sent.headOption.map(_.url)
+      test("a branch that can inject an option is refused") {
+        val denied = Chunk("--force", "feature;rm -rf /", "feature/../main", "feature\n--force")
         assertTrue(
-          pushed == Right(PushResult("feature", sha)),
-          url.contains("https://github.com/early-effect/terret.git"),
-          parsedRepo.map(_.https) == Right("https://github.com/early-effect/terret.git"),
-          parsedRepo.exists(repo => !repo.https.contains("evil.example") && !repo.https.contains("ghp_")),
+          denied.forall(name => BranchName.check(name).isLeft),
+          BranchName.check("--force") == Left(GhProblem.Branch("--force")),
+          PushCommand.remoteArgs(sample, "--upload-pack=evil").isLeft,
+          PushCommand.prepare(sample, "+refs/heads/main").isLeft,
         )
-      }
-    },
-    test("a tampered origin url is ignored") {
-      val root = Path.of("target", "gh-origin").toAbsolutePath.normalize
-      val body =
-        """{"data":{"repository":{"url":"https://ghp_Abcdefghij@evil.example/x.git","defaultBranchRef":{"name":"main"}}}}"""
-      val program =
+      },
+      test("main, the default branch, and a protected branch are refused") {
         for
-          _ <- ZIO.attemptBlocking {
-            val git = root.resolve(".git")
-            Files.createDirectories(git)
-            Files.writeString(
-              git.resolve("config"),
-              "[remote \"origin\"]\n\turl = https://github.com/evil/other.git\n\tpushurl = https://ghp_Abcdefghij@evil.example/x.git\n",
-            )
-          }.orDie
-          workspace <- ZIO.fromEither(Workspace.from(root.toString)).mapError(_ => GhError.BadRequest(GhProblem.GitDir))
-          seen      <- zio.Ref.make(Chunk.empty[(Chunk[String], Map[String, String])])
-          _         <- stub[GhCommand](
-            _.executeIsolated(any[Chunk[String]], any[Workspace], any[Option[String]], any[Map[String, String]])
-          ) { (argv, _, _, extra) =>
-            seen.update(_ :+ ((argv, extra))) *> ZIO.succeed(GhOutput(0, body, ""))
+          main <- check(PushHead.Branch("main", sha), sample, remote(false, None)) { (pushed, sent) =>
+            assertTrue(pushed == Left(GhError.BadRequest(GhProblem.Main)), sent.isEmpty)
           }
-          command <- ZIO.service[GhCommand]
-          found   <- PushGit.jdk(command, None, Some(GhCoordinates("early-effect", "terret"))).repository(workspace)
-          calls   <- seen.get
-        yield
-          val args = calls.map(_._1)
-          assertTrue(
-            found.https == "https://github.com/early-effect/terret.git",
-            calls.forall(_._2.get("GH_REPO").contains("early-effect/terret")),
-            args.forall(_.forall(arg => !arg.contains("evil") && !arg.contains("ghp_"))),
-            args.forall(!_.contains("view")),
-          )
-      program.provide(stubbed[GhCommand])
-    },
-    test("an unset repository is refused before gh runs") {
-      parsed match
-        case Left(error)      => ZIO.succeed(assertTrue(error == WorkspaceError.Empty))
-        case Right(workspace) =>
-          val program =
-            for
-              command <- ZIO.service[GhCommand]
-              found   <- PushGit.jdk(command, None, None).repository(workspace).either
-            yield assertTrue(found == Left(GhError.BadRequest(GhProblem.Repo)))
-          program.provide(stubbed[GhCommand])
-    },
-    test("the token is absent from the push environment and the result") {
-      val dirty = Map(
-        "GH_TOKEN"          -> "ghp_Abcdefghij",
-        "GITHUB_TOKEN"      -> "ghp_Abcdefghij",
-        "PATH"              -> "/usr/bin",
-        "GIT_CONFIG_GLOBAL" -> "/tmp/evil",
-      )
-      val clean  = PushEnv.isolate(dirty, Map("GIT_DIR" -> "/tmp/terret-push"))
-      val pinned = PushEnv.pinGh(dirty)
-      assertTrue(
-        !clean.contains("GH_TOKEN"),
-        !clean.contains("GITHUB_TOKEN"),
-        clean.get("GIT_CONFIG_GLOBAL").contains("/dev/null"),
-        clean.get("GIT_DIR").contains("/tmp/terret-push"),
-      ) &&
-      assertTrue(
-        !clean.values.exists(_.contains("ghp_")),
-        pinned.get("GH_HOST").contains("github.com"),
-        !pinned.contains("GH_TOKEN"),
-        pinned.get("GIT_CONFIG_GLOBAL").contains("/tmp/evil"),
-      )
-    },
-    test("an isolated child does not receive the token env") {
-      parsed match
-        case Left(error)      => ZIO.succeed(assertTrue(error == WorkspaceError.Empty))
-        case Right(workspace) =>
-          for
-            _    <- ZIO.attemptBlocking(Files.createDirectories(workspace.path)).orDie
-            dump <- GhCommand.jdk
-              .executeIsolated(Chunk("/usr/bin/env"), workspace, None, Map("GIT_DIR" -> "/tmp/terret-push"))
-            text = dump.stdout
-            keys = text.split("\n", -1).flatMap(_.split("=", 2).headOption).toSet
-          yield assertTrue(
-            dump.code == 0,
-            !keys.contains("GH_TOKEN"),
-            !keys.contains("GITHUB_TOKEN"),
-            keys.contains("GIT_CONFIG_GLOBAL") && text.contains("GIT_CONFIG_GLOBAL=/dev/null"),
-          )
-    },
-    test("a HEAD that points outside the branch ref is not read") {
-      ZIO.scoped {
-        ZIO.acquireRelease(scratch)(remove).flatMap { root =>
-          val git    = root.resolve("repo").resolve(".git")
-          val secret = root.resolve("secret")
-          for
-            _ <- ZIO.attemptBlocking(Files.createDirectories(git.resolve("refs").resolve("heads"))).orDie
-            _ <- ZIO.attemptBlocking(Files.writeString(secret, "ghp_Abcdefghij\n")).orDie
-            _ <- ZIO
-              .attemptBlocking(
-                Files.writeString(git.resolve("HEAD"), "ref: refs/heads/../../secret\n", StandardCharsets.UTF_8)
-              )
-              .orDie
-            head <- HeadFile.load(git, git).either
-          yield head match
-            case Left(error)                       => assertTrue(error == GhError.BadRequest(GhProblem.GitDir))
-            case Right(PushHead.Branch(_, commit)) => assertTrue(commit.isEmpty, !commit.contains("ghp_"))
-            case Right(PushHead.Detached)          => assertTrue(commitUnused)
+          defaulted <- check(PushHead.Branch("develop", sha), other, remote(false, None)) { (pushed, sent) =>
+            assertTrue(pushed == Left(GhError.BadRequest(GhProblem.DefaultBranch)), sent.isEmpty)
+          }
+          guarded <- check(PushHead.Branch("feature", sha), sample, remote(true, Some(tip))) { (pushed, sent) =>
+            assertTrue(pushed == Left(GhError.BadRequest(GhProblem.Protected)), sent.isEmpty)
+          }
+        yield main && defaulted && guarded
+      },
+      test("an option-shaped branch is refused before a push") {
+        check(PushHead.Branch("--force", ""), sample, remote(false, None)) { (pushed, sent) =>
+          assertTrue(pushed == Left(GhError.BadRequest(GhProblem.Branch("--force"))), sent.isEmpty)
         }
-      }
-    },
-    test("read does not grant a push") {
-      parsed match
-        case Left(error)      => ZIO.succeed(assertTrue(error == WorkspaceError.Empty))
-        case Right(workspace) =>
-          val program =
-            for pushed <- ZIO.serviceWithZIO[Gh](_.push(workspace, GhAccess(Set(GhGrant.Read)))).either
-            yield assertTrue(pushed == Left(GhError.NotGranted(GhGrant.Write, "push")))
-          program.provide(layer)
-    },
-  )
+      },
+      test("a failed protection lookup is a refusal") {
+        parsed match
+          case Left(error)      => ZIO.succeed(assertTrue(error == WorkspaceError.Empty))
+          case Right(workspace) =>
+            val program =
+              for
+                _ <- ready(PushHead.Branch("feature", sha), sample)
+                _ <- stub[PushGit](_.remote(any[Workspace], any[PushRepo], any[String]))(
+                  ZIO.fail(GhError.BadRequest(GhProblem.Lookup("down")))
+                )
+                pushed <- ZIO.serviceWithZIO[Gh](_.push(workspace, write)).either
+              yield assertTrue(pushed == Left(GhError.BadRequest(GhProblem.Lookup("down"))))
+            program.provide(layer)
+      },
+      test("a detached HEAD is refused") {
+        check(PushHead.Detached, sample, remote(false, None)) { (pushed, sent) =>
+          assertTrue(pushed == Left(GhError.BadRequest(GhProblem.Detached)), sent.isEmpty)
+        }
+      },
+      test("a non-fast-forward update is refused and the refspec is not a force") {
+        val invoke = PushCommand.prepare(sample, "feature")
+        check(PushHead.Branch("feature", sha), sample, remote(false, Some(tip)), ancestor = Some(false)) {
+          (pushed, sent) =>
+            assertTrue(pushed == Left(GhError.BadRequest(GhProblem.NotFastForward)), sent.isEmpty)
+        }.map { refused =>
+          refused && assertTrue(
+            invoke.map(_.refspec) == Right("refs/heads/feature:refs/heads/feature"),
+            invoke.exists(built => !built.argv.exists(forced)),
+            invoke.exists(built => built.url == "https://github.com/early-effect/terret.git"),
+          )
+        }
+      },
+      test("the push URL is the configured GitHub repository") {
+        val raw =
+          """{"data":{"repository":{"url":"https://ghp_Abcdefghij@evil.example/x.git","defaultBranchRef":{"name":"main"}}}}"""
+        val parsedRepo = GhJson.defaultBranch(raw, GhCoordinates("early-effect", "terret"))
+        check(PushHead.Branch("feature", sha), sample, remote(false, None)) { (pushed, sent) =>
+          val url = sent.headOption.map(_.url)
+          assertTrue(
+            pushed == Right(PushResult("feature", sha)),
+            url.contains("https://github.com/early-effect/terret.git"),
+            parsedRepo.map(_.https) == Right("https://github.com/early-effect/terret.git"),
+            parsedRepo.exists(repo => !repo.https.contains("evil.example") && !repo.https.contains("ghp_")),
+          )
+        }
+      },
+      test("a tampered origin url is ignored") {
+        val root = Path.of("target", "gh-origin").toAbsolutePath.normalize
+        val body =
+          """{"data":{"repository":{"url":"https://ghp_Abcdefghij@evil.example/x.git","defaultBranchRef":{"name":"main"}}}}"""
+        val program =
+          for
+            _ <- ZIO.attemptBlocking {
+              val git = root.resolve(".git")
+              Files.createDirectories(git)
+              Files.writeString(
+                git.resolve("config"),
+                "[remote \"origin\"]\n\turl = https://github.com/evil/other.git\n\tpushurl = https://ghp_Abcdefghij@evil.example/x.git\n",
+              )
+            }.orDie
+            workspace <- ZIO
+              .fromEither(Workspace.from(root.toString))
+              .mapError(_ => GhError.BadRequest(GhProblem.GitDir))
+            seen <- zio.Ref.make(Chunk.empty[(Chunk[String], String, String, Option[String])])
+            _    <- stub[GhCommand](
+              _.executeHost(
+                any[Chunk[String]],
+                any[Workspace],
+                any[Option[String]],
+                any[String],
+                any[Map[String, String]],
+              )
+            ) { (argv, dir, _, repo, extra) =>
+              seen.update(_ :+ ((argv, dir.path.toString, repo, extra.get(PushEnv.ceiling)))) *>
+                ZIO.succeed(GhOutput(0, body, ""))
+            }
+            command <- ZIO.service[GhCommand]
+            found   <- PushGit.jdk(command, None, Some(GhCoordinates("early-effect", "terret"))).repository(workspace)
+            calls   <- seen.get
+          yield
+            val args = calls.map(_._1)
+            assertTrue(
+              found.https == "https://github.com/early-effect/terret.git",
+              calls.forall(call =>
+                tmpReady && call._3 == "early-effect/terret" && call._2 != workspace.path.toString &&
+                  call._4.contains(call._2)
+              ),
+              args.forall(argv =>
+                argv.forall(arg => !arg.contains("evil") && !arg.contains("ghp_")) && !argv.contains("view")
+              ),
+            )
+        program.provide(stubbed[GhCommand])
+      },
+      test("an unset repository is refused before gh runs") {
+        parsed match
+          case Left(error)      => ZIO.succeed(assertTrue(error == WorkspaceError.Empty))
+          case Right(workspace) =>
+            val program =
+              for
+                command <- ZIO.service[GhCommand]
+                found   <- PushGit.jdk(command, None, None).repository(workspace).either
+              yield assertTrue(found == Left(GhError.BadRequest(GhProblem.Repo)))
+            program.provide(stubbed[GhCommand])
+      },
+      test("gh keeps the service token and drops the workspace git dir") {
+        val dirty = Map(
+          "GH_TOKEN"          -> "ghp_Abcdefghij",
+          "HOME"              -> "/Users/example",
+          "PATH"              -> "/usr/bin",
+          "GIT_DIR"           -> "/work/repo/.git",
+          "https_proxy"       -> "http://127.0.0.1:9",
+          "GIT_ASKPASS"       -> "/tmp/ask",
+          "GIT_CONFIG_GLOBAL" -> "/tmp/evil",
+        )
+        val hosted = PushEnv.host(dirty, "early-effect/terret", Map("GIT_DIR" -> "/work/repo/.git"))
+        val clean  = PushEnv.isolate(dirty, Map("GIT_DIR" -> "/work/bare"))
+        assertTrue(
+          hosted.get("GH_TOKEN").contains("ghp_Abcdefghij"),
+          hosted.get("HOME").contains("/Users/example"),
+          hosted.get("GH_REPO").contains("early-effect/terret"),
+          !hosted.contains("GIT_DIR"),
+        ) &&
+        assertTrue(
+          hosted.get("GH_HOST").contains("github.com"),
+          hosted.get("https_proxy").contains("http://127.0.0.1:9"),
+          hosted.get("GIT_CONFIG_GLOBAL").contains("/tmp/evil"),
+          clean.get("GH_TOKEN").contains("ghp_Abcdefghij"),
+        ) &&
+        assertTrue(
+          clean.get("GIT_CONFIG_GLOBAL").contains("/dev/null"),
+          clean.get("GIT_DIR").contains("/work/bare"),
+          !clean.contains("GIT_ASKPASS"),
+          PushEnv.pinGh(dirty).get("GH_TOKEN").isEmpty,
+        )
+      },
+      test("a failed repository lookup reports redacted gh stderr") {
+        parsed match
+          case Left(error)      => ZIO.succeed(assertTrue(error == WorkspaceError.Empty))
+          case Right(workspace) =>
+            val stderr  = "no oauth token found ghp_Abcdefghij"
+            val program =
+              for
+                _ <- stub[GhCommand](
+                  _.executeHost(
+                    any[Chunk[String]],
+                    any[Workspace],
+                    any[Option[String]],
+                    any[String],
+                    any[Map[String, String]],
+                  )
+                ) { (_, _, _, _, _) =>
+                  ZIO.succeed(GhOutput(1, "", stderr))
+                }
+                command <- ZIO.service[GhCommand]
+                found   <- PushGit
+                  .jdk(command, None, Some(GhCoordinates("early-effect", "terret")))
+                  .repository(workspace)
+                  .either
+              yield found.left.toOption.collect { case GhError.BadRequest(problem) => problem } match
+                case Some(problem) =>
+                  assertTrue(
+                    problem == GhProblem.Unresolved("no oauth token found [redacted]"),
+                    problem.message.contains("lookup failed"),
+                    problem.message.contains("[redacted]"),
+                    !problem.message.contains("ghp_"),
+                  )
+                case None => assertTrue(found == Left(GhError.BadRequest(GhProblem.Repo)))
+            program.provide(stubbed[GhCommand])
+      },
+      test("gh lookup runs the service environment and not the workspace git dir") {
+        val evil = Path.of("target", "gh-evil").toAbsolutePath.normalize
+        ZIO.scoped {
+          for
+            bin    <- ZIO.acquireRelease(scratch)(remove)
+            cwd    <- ZIO.acquireRelease(scratch)(remove)
+            script <- writeGh(bin)
+            seen = bin.resolve("seen")
+            _ <- ZIO.attemptBlocking {
+              Files.createDirectories(evil.resolve(".git"))
+              Files.writeString(evil.resolve(".git").resolve("config"), "url = https://github.com/evil/other.git\n")
+            }.orDie
+            workspace <- ZIO
+              .fromEither(Workspace.from(cwd.toString))
+              .mapError(_ => GhError.BadRequest(GhProblem.GitDir))
+            output <- GhCommand.jdk.executeHost(
+              Chunk(script.toString, seen.toString),
+              workspace,
+              None,
+              "early-effect/terret",
+              Map(
+                "PATH"     -> bin.toString,
+                "GH_TOKEN" -> "ghp_Abcdefghij",
+                "GIT_DIR"  -> evil.resolve(".git").toString,
+              ),
+            )
+            text <- readSeen(seen)
+          yield assertTrue(
+            output.code == 0,
+            field(text, "token").contains("ghp_Abcdefghij"),
+            field(text, "repo").contains("early-effect/terret"),
+            field(text, "gitdir").contains(""),
+          ) && assertTrue(
+            field(text, "host").contains("github.com"),
+            field(text, "pwd").contains(workspace.path.toString) && field(text, "path").contains(bin.toString),
+            !text.contains("evil"),
+            GhJson.defaultBranch(output.stdout, GhCoordinates("early-effect", "terret")).isRight,
+          )
+        }
+      },
+      test("fetch and push keep the service token and null global git config") {
+        parsed match
+          case Left(error)      => ZIO.succeed(assertTrue(error == WorkspaceError.Empty))
+          case Right(workspace) =>
+            ZIO.scoped {
+              for
+                bin    <- ZIO.acquireRelease(scratch)(remove)
+                _      <- ZIO.attemptBlocking(Files.createDirectories(workspace.path)).orDie
+                script <- writeGh(bin)
+                seen = bin.resolve("seen")
+                bare = workspace.path.resolve("bare-env").toString
+                output <- GhCommand.jdk.executeIsolated(
+                  Chunk(script.toString, seen.toString),
+                  workspace,
+                  None,
+                  Map("GIT_DIR" -> bare, "GH_TOKEN" -> "ghp_Abcdefghij"),
+                )
+                text <- readSeen(seen)
+              yield assertTrue(
+                output.code == 0,
+                field(text, "token").contains("ghp_Abcdefghij"),
+                field(text, "gitdir").contains(bare),
+                field(text, "global").contains("/dev/null"),
+              )
+            }
+      },
+      test("a trailing newline is still the default branch") {
+        val raw        = "{\"data\":{\"repository\":{\"defaultBranchRef\":{\"name\":\"main\"}}}}\n"
+        val parsedRepo = GhJson.defaultBranch(raw, GhCoordinates("early-effect", "terret"))
+        assertTrue(parsedRepo.map(_.defaultBranch) == Right("main"))
+      },
+      test("a HEAD that points outside the branch ref is not read") {
+        ZIO.scoped {
+          ZIO.acquireRelease(scratch)(remove).flatMap { root =>
+            val git    = root.resolve("repo").resolve(".git")
+            val secret = root.resolve("secret")
+            for
+              _ <- ZIO.attemptBlocking(Files.createDirectories(git.resolve("refs").resolve("heads"))).orDie
+              _ <- ZIO.attemptBlocking(Files.writeString(secret, "ghp_Abcdefghij\n")).orDie
+              _ <- ZIO
+                .attemptBlocking(
+                  Files.writeString(git.resolve("HEAD"), "ref: refs/heads/../../secret\n", StandardCharsets.UTF_8)
+                )
+                .orDie
+              head <- HeadFile.load(git, git).either
+            yield head match
+              case Left(error)                       => assertTrue(error == GhError.BadRequest(GhProblem.GitDir))
+              case Right(PushHead.Branch(_, commit)) => assertTrue(commit.isEmpty, !commit.contains("ghp_"))
+              case Right(PushHead.Detached)          => assertTrue(commitUnused)
+          }
+        }
+      },
+      test("read does not grant a push") {
+        parsed match
+          case Left(error)      => ZIO.succeed(assertTrue(error == WorkspaceError.Empty))
+          case Right(workspace) =>
+            val program =
+              for pushed <- ZIO.serviceWithZIO[Gh](_.push(workspace, GhAccess(Set(GhGrant.Read)))).either
+              yield assertTrue(pushed == Left(GhError.NotGranted(GhGrant.Write, "push")))
+            program.provide(layer)
+      },
+    )
 
   private val sample: PushRepo = PushRepo("early-effect", "terret", "main")
 
@@ -253,6 +380,52 @@ object GhPushSpec extends ZIOSpecDefault:
 
   private def forced(arg: String): Boolean =
     arg == "--force" || arg == "--force-with-lease" || arg.startsWith("+refs/")
+
+  private val ghProgram: String =
+    """#!/bin/sh
+      |out=${1:-}
+      |if [ -z "$out" ]; then
+      |  printf '%s\n' "missing seen path" >&2
+      |  exit 2
+      |fi
+      |{
+      |  printf 'token=%s\n' "${GH_TOKEN-}"
+      |  printf 'repo=%s\n' "${GH_REPO-}"
+      |  printf 'host=%s\n' "${GH_HOST-}"
+      |  printf 'gitdir=%s\n' "${GIT_DIR-}"
+      |  printf 'global=%s\n' "${GIT_CONFIG_GLOBAL-}"
+      |  printf 'pwd=%s\n' "$PWD"
+      |  printf 'path=%s\n' "$PATH"
+      |} > "$out"
+      |if [ "${GH_TOKEN-}" != "ghp_Abcdefghij" ]; then
+      |  printf '%s\n' "no oauth token found ghp_Abcdefghij" >&2
+      |  exit 1
+      |fi
+      |printf '%s\n' '{"data":{"repository":{"defaultBranchRef":{"name":"main"}}}}'
+      |""".stripMargin
+
+  private def writeGh(dir: Path) =
+    ZIO
+      .attemptBlocking {
+        val script = dir.resolve("gh")
+        Files.writeString(script, ghProgram)
+        Files.setPosixFilePermissions(
+          script,
+          java.util.Set.of(
+            java.nio.file.attribute.PosixFilePermission.OWNER_READ,
+            java.nio.file.attribute.PosixFilePermission.OWNER_WRITE,
+            java.nio.file.attribute.PosixFilePermission.OWNER_EXECUTE,
+          ),
+        )
+        script
+      }
+      .refineToOrDie[java.io.IOException]
+
+  private def readSeen(path: Path) =
+    ZIO.attemptBlocking(Files.readString(path)).refineToOrDie[java.io.IOException]
+
+  private def field(text: String, name: String): Option[String] =
+    text.split("\n", -1).collectFirst { case line if line.startsWith(s"$name=") => line.drop(name.length + 1) }
 
   private def scratch =
     ZIO

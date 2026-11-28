@@ -114,11 +114,12 @@ object Gh:
       tip match
         case None      => ZIO.unit
         case Some(raw) =>
-          ZIO.fromEither(Sha.check(raw)).mapError(_ => GhError.BadRequest(GhProblem.Lookup)).flatMap { ancestor =>
-            git.isAncestor(workspace, repo, branch, ancestor, commit).flatMap {
-              case true  => ZIO.unit
-              case false => ZIO.fail(GhError.BadRequest(GhProblem.NotFastForward))
-            }
+          ZIO.fromEither(Sha.check(raw)).mapError(_ => GhError.BadRequest(GhProblem.Lookup(GhProblem.BadTip))).flatMap {
+            ancestor =>
+              git.isAncestor(workspace, repo, branch, ancestor, commit).flatMap {
+                case true  => ZIO.unit
+                case false => ZIO.fail(GhError.BadRequest(GhProblem.NotFastForward))
+              }
           }
 
     private def refused(no: Boolean, problem: GhProblem): IO[GhError, Unit] =

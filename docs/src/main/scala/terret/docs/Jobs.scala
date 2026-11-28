@@ -42,7 +42,8 @@ not the default, and it does not enable auto-merge. `gh_push` pushes the session
 to the same branch on origin over HTTPS. It refuses a detached HEAD, `main`, the default branch,
 a protected branch, and a non-fast-forward update. A failed protection lookup is a refusal. There
 is no force push. The push URL is `https://github.com/<owner>/<repo>.git` from `terret.github.repo`.
-A workspace `origin` URL is not read. An unset repository refuses the push. A successful push
+A workspace `origin` URL is not read. An unset repository refuses the push because it is not
+configured. A failed lookup refuses the push and includes the redacted gh error. A successful push
 records a Push milestone with the branch and the resulting sha.
 
 | Tool | Grant | Role |
