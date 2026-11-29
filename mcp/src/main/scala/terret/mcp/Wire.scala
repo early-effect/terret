@@ -6,6 +6,7 @@ import terret.event.{Event, TurnOutcome}
 import terret.mcp.given
 import terret.redact.Redact
 import terret.error.TerretError
+import terret.git.WorktreeError
 import terret.find.{CallError, EmbeddingProblem, FetchProblem, FindError}
 import terret.github.{GhError, GhProblem}
 import terret.harness.{HarnessFailure, ProtocolFault}
@@ -197,6 +198,8 @@ enum JobFailure derives Schema, JsonCodec:
   case GhFailed(code: Int, detail: String)
   case GhUnavailable
   case GhTooLarge
+  case WorktreeRefused(problem: WireWorktree)
+  case WorktreeFailed
 
 object JobFailure:
   def from(error: TerretError): JobFailure =
@@ -212,6 +215,26 @@ object JobFailure:
         error match
           case CatalogError.Unreadable(path)      => ModelsUnreadable(path)
           case CatalogError.Malformed(path, line) => ModelsMalformed(path, line)
+      case TerretError.Worktree(error) => worktree(error)
+
+  private def worktree(error: WorktreeError): JobFailure =
+    error match
+      case WorktreeError.Failed => WorktreeFailed
+      case other                => WorktreeRefused(wireWorktree(other))
+
+  private def wireWorktree(error: WorktreeError): WireWorktree =
+    error match
+      case WorktreeError.NoRoot        => WireWorktree.NoRoot
+      case WorktreeError.NotRepository => WireWorktree.NotRepository
+      case WorktreeError.BadBranch     => WireWorktree.BadBranch
+      case WorktreeError.BadBase       => WireWorktree.BadBase
+      case WorktreeError.Protected     => WireWorktree.Protected
+      case WorktreeError.Occupied      => WireWorktree.Occupied
+      case WorktreeError.BranchTaken   => WireWorktree.BranchTaken
+      case WorktreeError.Escaped       => WireWorktree.Escaped
+      case WorktreeError.MissingBase   => WireWorktree.MissingBase
+      case WorktreeError.Detached      => WireWorktree.Detached
+      case WorktreeError.Failed        => WireWorktree.Failed
 
   def fromFind(error: FindError): JobFailure =
     error match
@@ -287,10 +310,26 @@ object JobFailure:
       case EmbeddingProblem.Runtime(text)   => text
 end JobFailure
 
+final case class OpenWorktree(branch: String, base: String) derives Schema, JsonCodec
+
+enum WireWorktree derives Schema, JsonCodec:
+  case NoRoot
+  case NotRepository
+  case BadBranch
+  case BadBase
+  case Protected
+  case Occupied
+  case BranchTaken
+  case Escaped
+  case MissingBase
+  case Detached
+  case Failed
+
 final case class OpenJob(
     workspace: String,
     allow: Chunk[Permission],
     model: Option[String] = None,
+    worktree: Option[OpenWorktree] = None,
 ) derives Schema,
       JsonCodec
 
@@ -314,6 +353,7 @@ final case class Opened(
     dropped: Chunk[Permission],
     state: WireState,
     model: Option[String] = None,
+    workspace: Option[String] = None,
 ) derives Schema,
       JsonCodec
 

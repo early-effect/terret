@@ -411,7 +411,7 @@ object McpJobsSpec extends ZIOSpecDefault:
       val job     = OpenJob("/work", Chunk.empty)
       val decoded = job.toJsonAST match
         case Right(obj: Json.Obj) =>
-          Json.Obj(obj.fields.filter((name, _) => name != "model")).toJson.fromJson[OpenJob]
+          Json.Obj(obj.fields.filter((name, _) => name != "model" && name != "worktree")).toJson.fromJson[OpenJob]
         case Right(other) => Left(other.toJson)
         case Left(error)  => Left(error)
       val opened = Opened("s", Chunk.empty, Chunk.empty, WireState.Open, Some("grok-4.7"))
@@ -420,7 +420,28 @@ object McpJobsSpec extends ZIOSpecDefault:
         opened.toJson.fromJson[Opened] == Right(opened),
         JobFailure.from(TerretError.Models(CatalogError.Malformed("/var/terret/grok.toml", 3))) ==
           JobFailure.ModelsMalformed("/var/terret/grok.toml", 3),
+        JobFailure.from(TerretError.Worktree(terret.git.WorktreeError.Protected)) ==
+          JobFailure.WorktreeRefused(WireWorktree.Protected),
+        JobFailure.from(TerretError.Worktree(terret.git.WorktreeError.Failed)) == JobFailure.WorktreeFailed,
       )
+    },
+    test("a worktree name that is not a ref is refused") {
+      hosted(Script.echo) { (_, host) =>
+        for refused <- host.call(
+            "open",
+            OpenJob("/work", Chunk(Permission.ReadWorkspace), None, Some(OpenWorktree("-rf", "main"))),
+          )
+        yield assertTrue(failure(refused) == Right(JobFailure.WorktreeRefused(WireWorktree.BadBranch)))
+      }
+    },
+    test("a worktree without a configured root is refused") {
+      hosted(Script.echo) { (_, host) =>
+        for refused <- host.call(
+            "open",
+            OpenJob("/work", Chunk(Permission.ReadWorkspace), None, Some(OpenWorktree("feature", "main"))),
+          )
+        yield assertTrue(failure(refused) == Right(JobFailure.WorktreeRefused(WireWorktree.NoRoot)))
+      }
     },
     test("call refuses a missing server, an ungranted tool, and a seed before the runner") {
       for

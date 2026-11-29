@@ -11,6 +11,7 @@ import terret.prompt.Prompt
 import terret.session.{SessionId, SessionIdError}
 import terret.event.Event
 import terret.transcript.Entry
+import terret.git.WorktreeRequest
 import terret.workspace.Workspace
 import zio.json.*
 import zio.json.ast.Json
@@ -27,17 +28,17 @@ private[mcp] object Jobs:
   ): Api[Milestones] =
     GhJobs.attach(
       Api(TerretMcp.name, version, Some(TerretMcp.summary))
-      .job(open)(openSession(terret, _))
-      // job promotes. resource keeps GET /sessions on HTTP and off tools/list.
-      .resource(list)(_ => listed(terret))
-      .job(run)(runTurn(terret, _))
-      .job(status)(reported(terret, _))
-      .job(resume)(replay(terret, _))
-      .job(exportLog)(exported(terret, _))
-      .job(cancel)(stop(terret, _))
-      .job(find)(searched(tools, _))
-      .job(call)(called(tools, _))
-      .stream(follow)(followed(terret, _)),
+        .job(open)(openSession(terret, _))
+        // job promotes. resource keeps GET /sessions on HTTP and off tools/list.
+        .resource(list)(_ => listed(terret))
+        .job(run)(runTurn(terret, _))
+        .job(status)(reported(terret, _))
+        .job(resume)(replay(terret, _))
+        .job(exportLog)(exported(terret, _))
+        .job(cancel)(stop(terret, _))
+        .job(find)(searched(tools, _))
+        .job(call)(called(tools, _))
+        .stream(follow)(followed(terret, _)),
       terret,
       gh,
       access,
@@ -69,12 +70,16 @@ private[mcp] object Jobs:
       ErrorCase[JobFailure.GhFailed](Status.BadGateway),
       ErrorCase[JobFailure.GhUnavailable.type](Status.BadGateway),
       ErrorCase[JobFailure.GhTooLarge.type](Status.BadGateway),
+      ErrorCase[JobFailure.WorktreeRefused](Status.BadRequest),
+      ErrorCase[JobFailure.WorktreeFailed.type](Status.BadGateway),
     )
 
   private val openSummary =
     "Open a session on a workspace. model is optional. When set, it must be a [model.<name>] key in the grok config, " +
       "and a grok process terret spawns is started with --model. An unknown name fails and lists the known keys. " +
-      "The result reports the chosen model. Omit model to keep grok's default."
+      "The result reports the chosen model. Omit model to keep grok's default. " +
+      "worktree is optional, with a branch and a base ref. Terret creates <repo>-<slug> beside the repository, " +
+      "under the configured root, and opens that worktree. main, master, and the default branch are refused."
 
   private val open =
     fallible(Endpoint.post("sessions").in[OpenJob].out[Opened])
@@ -206,14 +211,20 @@ private[mcp] object Jobs:
   private def openSession(terret: Terret, job: OpenJob): IO[JobFailure, Opened] =
     for
       workspace <- workspaceOf(job.workspace)
-      session   <- terret.open(workspace, Ceiling(job.allow.toSet), job.model).mapError(JobFailure.from)
+      session   <- terret
+        .open(workspace, Ceiling(job.allow.toSet), job.model, worktree = job.worktree.map(asked))
+        .mapError(JobFailure.from)
     yield Opened(
       session.id.value,
       named(session.effective.allow),
       named(session.dropped),
       WireState.from(session.state),
       session.model.map(_.value),
+      job.worktree.map(_ => session.workspace.path.toString),
     )
+
+  private def asked(request: OpenWorktree): WorktreeRequest =
+    WorktreeRequest(request.branch, request.base)
 
   private def runTurn(terret: Terret, job: RunJob): IO[JobFailure, RunAccepted] =
     for

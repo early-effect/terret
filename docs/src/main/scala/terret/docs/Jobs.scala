@@ -19,7 +19,7 @@ A host attaches to these jobs. The names are the jobs, not a harness.
 
 | Job | Role |
 | --- | --- |
-| `open` | Start a session on a workspace. Optional `model` must be a `[model.<name>]` key in the grok config. A grok process terret spawns is started with `--model`. An unknown name fails and lists the known keys. The result reports the chosen model. Omit `model` to keep grok's default. |
+| `open` | Start a session on a workspace. Optional `model` must be a `[model.<name>]` key in the grok config. A grok process terret spawns is started with `--model`. An unknown name fails and lists the known keys. The result reports the chosen model. Omit `model` to keep grok's default. Optional `worktree` is a `branch` and a `base`. Terret creates the worktree and opens that directory. |
 | `run` | Accept one prompt and return while the turn is running. The turn keeps going if that call is cancelled. |
 | `status` | The poll: it stays `Running` until the turn ends, and then it carries the outcome. |
 | `resume` | Replay the retained log. It does not send a prompt. |
@@ -31,7 +31,29 @@ A host attaches to these jobs. The names are the jobs, not a harness.
 `list` is `GET /sessions` and is not an MCP tool. It returns each session this process holds, with
 its state. `GET /watch` is served only on the tunnel listener and reads the feed. Steering is POST
 on that listener: `POST /watch/{id}/run`, `/cancel`, `/resume`, and `POST /watch/open`. The local
-listener does not serve those paths.
+listener does not serve those paths. The watch form does not take a worktree.
+
+## Worktree
+
+`open` takes an optional `worktree` object with `branch` and `base`. Terret, not the session, runs
+`git worktree add` and then confines the session to the new directory. The sibling is
+`<repo>-<slug>` under `terret.root`, next to the repository. `fix/sandbox` on a repository named
+`terret` opens `/src/early-effect/terret-fix-sandbox`.
+
+    {"workspace":"/src/early-effect/terret","allow":["ReadWorkspace","WriteWorkspace"],"worktree":{"branch":"fix/sandbox","base":"main"}}
+
+- The repository and the new path must both resolve strictly inside `terret.root`. An unset root is
+  refused. A symlink or a `..` segment that leaves the root is refused.
+- `branch` and `base` must be git ref names. A leading `-`, `..`, and control characters are refused.
+- `main`, `master`, `HEAD`, and the repository's default branch are refused as the new branch. The
+  base may be that default. Terret does not move the main checkout.
+- An existing path or branch is refused unless that path is already this repository's worktree for
+  that branch. A second open reuses it.
+- The add sets `core.hooksPath` to `/dev/null` and clears git aliases for the commands it runs, and
+  it sets `GIT_CONFIG_NOSYSTEM`, `GIT_CONFIG_GLOBAL`, and `GIT_CONFIG_SYSTEM` the same way as the
+  other git children. The session still cannot write the main checkout. Its git writes stay the
+  linked-worktree grant on the [Ceiling](ceiling.html) page.
+- When `worktree` is set, the opened session reports that path in `workspace`.
 
 ## Grants
 

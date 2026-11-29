@@ -91,6 +91,17 @@ Point cloudflared at the tunnel port, not 8080.
 `GET /watch` reads the feed. Steering is POST on the tunnel listener: `POST /watch/{id}/run`,
 `/cancel`, `/resume`, and `POST /watch/open`. The local listener does not serve them.
 
+## Worktree
+
+`open` can ask terret to add a linked worktree and confine the session to it. Terret runs
+`git worktree add` itself, outside the session sandbox, with an argument vector. The branch and the
+base are ref names. `main`, `master`, `HEAD`, and the repository default are refused, and the main
+checkout is not moved. The new directory has to resolve inside `terret.root`. A repository hook
+does not run: `core.hooksPath` is `/dev/null`, and the git aliases for the commands terret runs are
+cleared. System and global git config are `/dev/null`. The session's later git writes are the
+linked-worktree grant, so the common `HEAD`, `hooks`, and the main checkout stay out of its write
+set. The [Jobs](jobs.html) page has the request shape.
+
 ## Grants
 
 `gh_push` needs the gh write grant. `read` and `write` are separate. The [Jobs](jobs.html) page

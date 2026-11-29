@@ -3,6 +3,7 @@ package terret
 import terret.config.TerretConfig
 import terret.error.TerretError
 import terret.event.{Event, TurnOutcome}
+import terret.git.{SessionWorktree, WorktreeRequest}
 import terret.harness.{Harness, HarnessFailure, ProtocolFault}
 import terret.hooks.Hooks
 import terret.milestone.MilestoneSink
@@ -30,16 +31,19 @@ final class Terret private (
       requested: Ceiling = Ceiling.all,
       model: Option[String] = None,
       tools: SessionTools = SessionTools.Unset,
+      worktree: Option[WorktreeRequest] = None,
   ): IO[TerretError, Session] =
-    confine(workspace).flatMap { _ =>
-      resolve(model).flatMap { chosen =>
-        val (effective, dropped) = requested.clamp(config.policy.ceiling)
-        harness
-          .open(workspace, effective, config.policy, chosen, tools)
-          .mapError(TerretError.Harness(_))
-          .flatMap { id =>
-          val session = Session(id, workspace, effective, dropped, SessionState.Open, chosen)
-          sessions.update(_.updated(id, Terret.Held(session, 0L, None))).as(session)
+    checkedOut(workspace, worktree).flatMap { opened =>
+      confine(opened).flatMap { _ =>
+        resolve(model).flatMap { chosen =>
+          val (effective, dropped) = requested.clamp(config.policy.ceiling)
+          harness
+            .open(opened, effective, config.policy, chosen, tools)
+            .mapError(TerretError.Harness(_))
+            .flatMap { id =>
+              val session = Session(id, opened, effective, dropped, SessionState.Open, chosen)
+              sessions.update(_.updated(id, Terret.Held(session, 0L, None))).as(session)
+            }
         }
       }
     }
@@ -173,6 +177,7 @@ final class Terret private (
       case TerretError.WorkspaceInvalid(_)   => HarnessFailure.Protocol(ProtocolFault.Incomplete)
       case TerretError.UnknownModel(_, _)    => HarnessFailure.Protocol(ProtocolFault.Incomplete)
       case TerretError.Models(_)             => HarnessFailure.Protocol(ProtocolFault.Incomplete)
+      case TerretError.Worktree(_)           => HarnessFailure.Protocol(ProtocolFault.Incomplete)
 
   private def cursorOf(id: SessionId): UIO[Option[Long]] =
     harness.page(id, None).map(_.cursor).catchAll(_ => ZIO.succeed(None))
@@ -231,6 +236,17 @@ final class Terret private (
         case None       => rows
         case Some(held) => rows.updated(id, held.copy(session = held.session.copy(state = state)))
     }
+
+  private def checkedOut(workspace: Workspace, worktree: Option[WorktreeRequest]): IO[TerretError, Workspace] =
+    worktree match
+      case None          => ZIO.succeed(workspace)
+      case Some(request) =>
+        SessionWorktree
+          .open(config.root.map(_.path), workspace.path, request)
+          .mapError(TerretError.Worktree(_))
+          .flatMap { path =>
+            ZIO.fromEither(Workspace.from(path.toString)).mapError(TerretError.WorkspaceInvalid(_))
+          }
 
   private def confine(workspace: Workspace): IO[TerretError, Unit] =
     config.root match

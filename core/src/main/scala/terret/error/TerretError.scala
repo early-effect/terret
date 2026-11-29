@@ -1,5 +1,6 @@
 package terret.error
 
+import terret.git.WorktreeError
 import terret.harness.HarnessFailure
 import terret.model.CatalogError
 import terret.session.SessionId
@@ -14,3 +15,4 @@ enum TerretError:
   case Harness(failure: HarnessFailure)
   case UnknownModel(name: String, known: Chunk[String])
   case Models(error: CatalogError)
+  case Worktree(error: WorktreeError)
