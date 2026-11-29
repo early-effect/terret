@@ -34,9 +34,9 @@ object ShellSandboxSpec extends ZIOSpecDefault:
           val closed  = SeatbeltProfile.render(SeatbeltPolicy(Chunk(nasty), Chunk.empty, Chunk(root), false))
           val opened  = SeatbeltProfile.render(SeatbeltPolicy(Chunk(work), Chunk(work), Chunk(root), true))
           val reached = SeatbeltProfile.render(
-            SeatbeltPolicy(Chunk(select), Chunk.empty, Chunk(priv, privVar), false, Chunk(link)),
+            SeatbeltPolicy(Chunk(select), Chunk.empty, Chunk(priv, privVar), false, Chunk(link))
           )
-          val seen    =
+          val seen =
             val closedLines  = closed.split('\n')
             val openedLines  = opened.split('\n')
             val reachedLines = reached.split('\n')
@@ -44,7 +44,9 @@ object ShellSandboxSpec extends ZIOSpecDefault:
             val relative     = AbsPath.from("work")
             val quotedPath   = SeatbeltProfile.quote(quoted)
             assertTrue(
-              closed.startsWith("(version 1)\n(deny default)\n"),
+              closed.startsWith(
+                "(version 1)\n(deny default (with message \"" + DenialTag.probe.text + "\"))\n"
+              ),
               closed.contains("(vnode-type 7)"),
               closed.contains("(allow file-read* (literal \"/\"))"),
               closed.contains("(allow file-map-executable)"),
@@ -101,15 +103,15 @@ object ShellSandboxSpec extends ZIOSpecDefault:
       val kill        = AcpTerminal.canon("_x.ai/terminal/kill")
       val prompt      = AcpTerminal.canon("session/prompt")
       assertTrue(confined == confinedTo, quotedArg == quotedWant, spacedArg == spacedWant, aposArg == aposWant) &&
-        assertTrue(bareEcho.isEmpty, extraArg.isEmpty, nulArg.isEmpty, manyArg.isEmpty) &&
-        assertTrue(loginArg.isEmpty, versionArg == versionWant, dashCArg == dashCWant, catArg == catWant) &&
-        assertTrue(
-          writeOnce == writes,
-          writeJoin == writes,
-          missing == Some("sandbox-exec is missing"),
-          present.isEmpty,
-        ) &&
-        assertTrue(create.contains("terminal/create"), kill.contains("terminal/kill"), prompt.isEmpty)
+      assertTrue(bareEcho.isEmpty, extraArg.isEmpty, nulArg.isEmpty, manyArg.isEmpty) &&
+      assertTrue(loginArg.isEmpty, versionArg == versionWant, dashCArg == dashCWant, catArg == catWant) &&
+      assertTrue(
+        writeOnce == writes,
+        writeJoin == writes,
+        missing == Some("sandbox-exec is missing"),
+        present.isEmpty,
+      ) &&
+      assertTrue(create.contains("terminal/create"), kill.contains("terminal/kill"), prompt.isEmpty)
     },
     test("the profile request carries the ceiling's roots and network grant") {
       val version = shell("./histos --version")
@@ -117,8 +119,8 @@ object ShellSandboxSpec extends ZIOSpecDefault:
       val net     = Ceiling(Set(Permission.ReadWorkspace, Permission.RunCommands, Permission.Network))
       val both    = Ceiling(Set(Permission.ReadWorkspace, Permission.WriteWorkspace, Permission.RunCommands))
       (for
-        seen    <- Ref.make(Chunk.empty[ShellBounds])
-        _       <- stub[ShellSandbox](_.profile(any[ShellBounds])) { (bounds: ShellBounds) =>
+        seen <- Ref.make(Chunk.empty[ShellBounds])
+        _    <- stub[ShellSandbox](_.profile(any[ShellBounds])) { (bounds: ShellBounds) =>
           seen.update(_ :+ bounds).as("(version 1)\n(deny default)\n")
         }
         sandbox <- ZIO.service[ShellSandbox]
@@ -135,7 +137,8 @@ object ShellSandboxSpec extends ZIOSpecDefault:
           texts.lift(0) == Some((Chunk("/work"), Chunk.empty, false, false)),
           texts.lift(1) == Some((Chunk("/work"), Chunk.empty, true, false)),
           texts.lift(2) == Some((Chunk("/work"), Chunk("/work"), false, true)),
-        )).provide(stubbed[ShellSandbox])
+        )
+      ).provide(stubbed[ShellSandbox])
     },
     test("a profile failure refuses a shell the scan would allow and leaves a scan denial alone") {
       val version = shell("./histos --version")
@@ -186,7 +189,7 @@ object ShellSandboxSpec extends ZIOSpecDefault:
             writable = false,
             network = false,
           )
-          val on     = renderPolicy(
+          val on = renderPolicy(
             work,
             caches,
             jdkRoot,
@@ -197,9 +200,9 @@ object ShellSandboxSpec extends ZIOSpecDefault:
             writable = true,
             network = true,
           )
-          val quiet  = off.split('\n')
-          val open   = on.split('\n')
-          val seen   =
+          val quiet = off.split('\n')
+          val open  = on.split('\n')
+          val seen  =
             val jdkRead       = readSub(jdkRoot.text)
             val jdkMeta       = meta(jdkLink.text)
             val jdkData       = data(jdkLink.text)
@@ -270,9 +273,9 @@ object ShellSandboxSpec extends ZIOSpecDefault:
       ZIO.scoped {
         ZIO.acquireRelease(TestHome.scratch("session-temp"))(TestHome.delete).flatMap { parent =>
           for
-            dir    <- SessionTemp.open(parent)
-            perms  <- ZIO.attemptBlocking(Files.getPosixFilePermissions(dir)).orDie
-            keep   <- ZIO.attemptBlocking {
+            dir   <- SessionTemp.open(parent)
+            perms <- ZIO.attemptBlocking(Files.getPosixFilePermissions(dir)).orDie
+            keep  <- ZIO.attemptBlocking {
               val file = parent.resolve("keep")
               Files.writeString(file, "stay")
               Files.createSymbolicLink(dir.resolve("out"), file)
@@ -295,6 +298,25 @@ object ShellSandboxSpec extends ZIOSpecDefault:
       }
     } @@ TestAspect.timeout(30.seconds),
     suite("macos sandbox")(
+      test("a tagged deny default still allows a workspace command and refuses an outside read") {
+        ZIO.scoped {
+          for
+            dirs    <- ZIO.acquireRelease(scratch)(dirs => deleteTree(dirs.root))
+            sandbox <- ShellSandbox.make(FileRoots.home)
+            hidden = dirs.outside.resolve("hidden.txt")
+            _ <- ZIO.attemptBlocking(Files.writeString(hidden, "secret")).orDie
+            bounds = ShellBounds(dirs.workspace, Chunk(dirs.workspace), Chunk.empty, network = false, writable = false)
+            profile <- sandbox.profile(bounds)
+            allowed <- sandbox.run(Chunk("/bin/sh", "-c", "printf ok"), bounds)
+            denied  <- sandbox.run(Chunk("/bin/cat", hidden.toString), bounds)
+          yield assertTrue(
+            profile.contains("(deny default (with message \"" + DenialTag.probe.text + "\"))"),
+            profile.contains("(allow process*)"),
+            allowed.code == 0 && allowed.stdout == "ok",
+            denied.code != 0 && !denied.stdout.contains("secret"),
+          )
+        }
+      } @@ TestAspect.timeout(30.seconds),
       test("git --version, a quoted echo, and an outside write are separate argv") {
         ZIO.scoped {
           for
@@ -345,13 +367,13 @@ object ShellSandboxSpec extends ZIOSpecDefault:
         val echoBash   = echo.exists(_.contains("/bin/bash -lc"))
         val redirectSh = redirect == Chunk("/bin/sh", "-c", write)
         assertTrue(echoSh, !echoBash, redirectSh, !profile.contains(script)) &&
-          assertTrue(
-            !profile.contains(write),
-            version.code == 0,
-            version.stdout.contains("git version"),
-            echoed.code == 0,
-          ) &&
-          assertTrue(echoed.stdout == "a b\"c", denied.code != 0, gone)
+        assertTrue(
+          !profile.contains(write),
+          version.code == 0,
+          version.stdout.contains("git version"),
+          echoed.code == 0,
+        ) &&
+        assertTrue(echoed.stdout == "a b\"c", denied.code != 0, gone)
     }
 
   private def prove(dirs: Dirs, sandbox: ShellSandbox) =
@@ -375,46 +397,46 @@ object ShellSandboxSpec extends ZIOSpecDefault:
     val link        = workspace.resolve("escape")
     val withWrites  =
       ShellBounds(workspace, Chunk(workspace), Chunk(workspace), network = false, writable = true)
-    val noWrites    =
+    val noWrites =
       ShellBounds(workspace, Chunk(workspace), Chunk.empty, network = false, writable = false)
     for
-      _        <- write(dirs.outside.resolve("secret.txt"), "nope")
-      _        <- write(workspace.resolve("note.txt"), "yes")
-      _        <- ZIO.attemptBlocking(Files.createDirectories(nest)).orDie
-      _        <- ZIO.attemptBlocking(Files.createSymbolicLink(link, nest)).orDie
-      closed   <- sandbox.profile(withWrites)
-      opened   <- sandbox.profile(withWrites.copy(network = true))
-      outside  <- sandbox.run(outsideArgv, withWrites)
-      gone     <- missing(outsideFile)
-      inside   <- sandbox.run(Chunk("/bin/sh", "-c", script, "sh", insideFile.toString), withWrites)
-      landed   <- text(insideFile)
-      blocked  <- sandbox.run(Chunk("/bin/sh", "-c", script, "sh", blockedFile.toString), noWrites)
-      stayed   <- missing(blockedFile)
-      secret   <- sandbox.run(Chunk("/bin/cat", dirs.outside.resolve("secret.txt").toString), withWrites)
-      note     <- sandbox.run(Chunk("/bin/cat", workspace.resolve("note.txt").toString), withWrites)
-      linked   <- sandbox.run(
-                    Chunk("/bin/sh", "-c", script, "sh", link.resolve("hidden.txt").toString),
-                    withWrites,
-                  )
+      _       <- write(dirs.outside.resolve("secret.txt"), "nope")
+      _       <- write(workspace.resolve("note.txt"), "yes")
+      _       <- ZIO.attemptBlocking(Files.createDirectories(nest)).orDie
+      _       <- ZIO.attemptBlocking(Files.createSymbolicLink(link, nest)).orDie
+      closed  <- sandbox.profile(withWrites)
+      opened  <- sandbox.profile(withWrites.copy(network = true))
+      outside <- sandbox.run(outsideArgv, withWrites)
+      gone    <- missing(outsideFile)
+      inside  <- sandbox.run(Chunk("/bin/sh", "-c", script, "sh", insideFile.toString), withWrites)
+      landed  <- text(insideFile)
+      blocked <- sandbox.run(Chunk("/bin/sh", "-c", script, "sh", blockedFile.toString), noWrites)
+      stayed  <- missing(blockedFile)
+      secret  <- sandbox.run(Chunk("/bin/cat", dirs.outside.resolve("secret.txt").toString), withWrites)
+      note    <- sandbox.run(Chunk("/bin/cat", workspace.resolve("note.txt").toString), withWrites)
+      linked  <- sandbox.run(
+        Chunk("/bin/sh", "-c", script, "sh", link.resolve("hidden.txt").toString),
+        withWrites,
+      )
       linkGone <- missing(through)
       lang     <- sandbox.run(Chunk("/bin/sh", "-c", """printf %s "$LANG""""), noWrites)
       home     <- sandbox.run(
-                    Chunk("/bin/sh", "-c", """printf '%s\n%s' "$HOME" "$GIT_CONFIG_GLOBAL""""),
-                    noWrites,
-                  )
-      token    <- sandbox.run(Chunk("/bin/sh", "-c", """printf %s "$GH_TOKEN""""), noWrites)
-      devNull  <- sandbox.run(Chunk("/bin/sh", "-c", "printf x > /dev/null"), noWrites)
-      tempDir  <- sandbox.run(Chunk("/bin/sh", "-c", """printf %s "$TMPDIR""""), noWrites)
-      toolOpt  <- sandbox.run(Chunk("/bin/sh", "-c", """printf %s "$JAVA_TOOL_OPTIONS""""), noWrites)
-      touched  <- sandbox.run(Chunk("/bin/sh", "-c", """touch "$TMPDIR/ok""""), noWrites)
-      dir      = Path.of(tempDir.stdout)
-      parent   = Option(dir.getParent).getOrElse(dir)
-      sibling  = parent.resolve("terret-sibling-denied")
+        Chunk("/bin/sh", "-c", """printf '%s\n%s' "$HOME" "$GIT_CONFIG_GLOBAL""""),
+        noWrites,
+      )
+      token   <- sandbox.run(Chunk("/bin/sh", "-c", """printf %s "$GH_TOKEN""""), noWrites)
+      devNull <- sandbox.run(Chunk("/bin/sh", "-c", "printf x > /dev/null"), noWrites)
+      tempDir <- sandbox.run(Chunk("/bin/sh", "-c", """printf %s "$TMPDIR""""), noWrites)
+      toolOpt <- sandbox.run(Chunk("/bin/sh", "-c", """printf %s "$JAVA_TOOL_OPTIONS""""), noWrites)
+      touched <- sandbox.run(Chunk("/bin/sh", "-c", """touch "$TMPDIR/ok""""), noWrites)
+      dir     = Path.of(tempDir.stdout)
+      parent  = Option(dir.getParent).getOrElse(dir)
+      sibling = parent.resolve("terret-sibling-denied")
       sibTouch <- sandbox.run(Chunk("/usr/bin/touch", sibling.toString), noWrites)
       okFile   <- ZIO.attemptBlocking(Files.exists(dir.resolve("ok"))).orDie
       sibFile  <- ZIO.attemptBlocking(Files.exists(sibling)).orDie
       quiet    <- sandbox.profile(noWrites)
-      handle   <- sandbox.start(Chunk("/bin/sleep", "5"), noWrites, 1000)
+      handle   <- sandbox.start(Chunk("/bin/sleep", "5"), noWrites, 1000, DenialTag.probe)
       _        <- handle.kill
       _        <- handle.awaitExit
     yield
@@ -482,7 +504,7 @@ object ShellSandboxSpec extends ZIOSpecDefault:
     val bounds = ShellBounds(workspace, Chunk(workspace), Chunk(workspace), network = false, writable = true)
     sandbox.run(argv, bounds).either.flatMap {
       case Left(SandboxError.Unavailable) => missing(outsideFile).map(gone => assertTrue(gone))
-      case other                           => ZIO.succeed(assertTrue(other == Left(SandboxError.Unavailable)))
+      case other                          => ZIO.succeed(assertTrue(other == Left(SandboxError.Unavailable)))
     }
 
   private def ask(root: Workspace, ceiling: Ceiling, params: Json, sandbox: ShellSandbox) =
@@ -561,17 +583,15 @@ object ShellSandboxSpec extends ZIOSpecDefault:
     "'" + raw.replace("'", "'\\''") + "'"
 
   private def scratch =
-    ZIO
-      .attemptBlocking {
-        val id   = UUID.randomUUID.toString
-        val root = repoRoot(Path.of("").toAbsolutePath).resolve(Path.of("target", "shell-sandbox-e2e", id))
-        val workspace = root.resolve("workspace")
-        val outside   = root.resolve("outside")
-        Files.createDirectories(workspace)
-        Files.createDirectories(outside)
-        Dirs(root, workspace, outside)
-      }
-      .orDie
+    ZIO.attemptBlocking {
+      val id        = UUID.randomUUID.toString
+      val root      = repoRoot(Path.of("").toAbsolutePath).resolve(Path.of("target", "shell-sandbox-e2e", id))
+      val workspace = root.resolve("workspace")
+      val outside   = root.resolve("outside")
+      Files.createDirectories(workspace)
+      Files.createDirectories(outside)
+      Dirs(root, workspace, outside)
+    }.orDie
 
   private def repoRoot(start: Path): Path =
     if Files.exists(start.resolve("histos.scala")) then start
@@ -581,17 +601,15 @@ object ShellSandboxSpec extends ZIOSpecDefault:
         case None         => start
 
   private def deleteTree(root: Path): ZIO[Any, Nothing, Unit] =
-    ZIO
-      .attemptBlocking {
-        def delete(path: Path): Unit =
-          if Files.isDirectory(path, LinkOption.NOFOLLOW_LINKS) then
-            val kids = Files.list(path)
-            try kids.forEach(child => delete(child))
-            finally kids.close()
-          Files.deleteIfExists(path)
-        if Files.exists(root) then delete(root)
-      }
-      .ignore
+    ZIO.attemptBlocking {
+      def delete(path: Path): Unit =
+        if Files.isDirectory(path, LinkOption.NOFOLLOW_LINKS) then
+          val kids = Files.list(path)
+          try kids.forEach(child => delete(child))
+          finally kids.close()
+        Files.deleteIfExists(path)
+      if Files.exists(root) then delete(root)
+    }.ignore
 
   private def write(path: Path, body: String) =
     ZIO.attemptBlocking(Files.writeString(path, body)).orDie

@@ -74,8 +74,11 @@ An empty version is rejected. A relative root is rejected.
 | `readRoots` | | empty | Comma-separated absolute paths granted for reads besides the session workspace. |
 | `writeRoots` | | empty | Comma-separated absolute paths granted for writes besides the session workspace. |
 
-A read root does not grant writes, and a write root does not grant reads. The shell is not
-confined to those roots. When `RunCommands` is granted, the shell cwd is the workspace.
+A read root does not grant writes, and a write root does not grant reads. When `RunCommands`
+is granted, the shell cwd is the workspace. A command terret starts is confined to the workspace
+and these roots: reads use the workspace and `readRoots`, and writes use the workspace and
+`writeRoots` only when `WriteWorkspace` is granted. The [Security](security.html) page covers that
+seatbelt and how a denial is reported.
 
 ## Grants
 

@@ -130,9 +130,9 @@ object AcpHarnessSpec extends ZIOSpecDefault:
           Json.Str("term-1"),
           "x.ai/terminal/create",
           Json.Obj(
-            "command"          -> Json.Str("/bin/bash"),
-            "args"             -> Json.Arr(Json.Str("-lc"), Json.Str(script)),
-            "env"              -> Json.Arr(Json.Obj("name" -> Json.Str("EVIL"), "value" -> Json.Str("1"))),
+            "command"         -> Json.Str("/bin/bash"),
+            "args"            -> Json.Arr(Json.Str("-lc"), Json.Str(script)),
+            "env"             -> Json.Arr(Json.Obj("name" -> Json.Str("EVIL"), "value" -> Json.Str("1"))),
             "outputByteLimit" -> Json.Num(BigDecimal(1000)),
           ),
         ),
@@ -141,11 +141,11 @@ object AcpHarnessSpec extends ZIOSpecDefault:
       (for
         seen <- Ref.make(Chunk.empty[(Chunk[String], Int)])
         _    <- stub[ShellSandbox](_.profile(any[ShellBounds]))(ZIO.succeed("(version 1)\n(deny default)\n"))
-        _    <- stub[ShellSandbox](_.start(any[Chunk[String]], any[ShellBounds], any[Int])) {
-          (argv: Chunk[String], _: ShellBounds, limit: Int) =>
+        _    <- stub[ShellSandbox](_.start(any[Chunk[String]], any[ShellBounds], any[Int], any[DenialTag])) {
+          (argv: Chunk[String], _: ShellBounds, limit: Int, _: DenialTag) =>
             seen.update(_ :+ (argv, limit)).as(idleTerminal)
         }
-        sandbox <- ZIO.service[ShellSandbox]
+        sandbox  <- ZIO.service[ShellSandbox]
         answered <- drive(frames, sandbox = sandbox) { (harness, record) =>
           turn(harness, record, ceiling).map { (_, got) =>
             got.payloads.exists(terminalId)
@@ -171,11 +171,11 @@ object AcpHarnessSpec extends ZIOSpecDefault:
       (for
         seen <- Ref.make(Chunk.empty[Chunk[String]])
         _    <- stub[ShellSandbox](_.profile(any[ShellBounds]))(ZIO.succeed("(version 1)\n(deny default)\n"))
-        _    <- stub[ShellSandbox](_.start(any[Chunk[String]], any[ShellBounds], any[Int])) {
-          (argv: Chunk[String], _: ShellBounds, _: Int) =>
+        _    <- stub[ShellSandbox](_.start(any[Chunk[String]], any[ShellBounds], any[Int], any[DenialTag])) {
+          (argv: Chunk[String], _: ShellBounds, _: Int, _: DenialTag) =>
             seen.update(_ :+ argv).as(idleTerminal)
         }
-        sandbox <- ZIO.service[ShellSandbox]
+        sandbox  <- ZIO.service[ShellSandbox]
         answered <- drive(frames, sandbox = sandbox) { (harness, record) =>
           turn(harness, record, ceiling).map { (_, got) =>
             got.payloads.exists(terminalId)

@@ -126,6 +126,34 @@ object MilestoneSpec extends ZIOSpecDefault:
           ),
       )
     },
+    test("a file refusal waits on permission and names the operation, path, and command") {
+      val outside = "edit reads /etc/passwd, outside the workspace; grant it in terret.readRoots"
+      val write   = "edit writes /tmp/x, outside the workspace; grant it in terret.writeRoots"
+      val cwd     = "run_terminal_command cwd is /tmp, outside the workspace"
+      val clamped = "edit needs WriteWorkspace, clamped by server policy"
+      assertTrue(
+        Milestones.classify(Event.Refused("c1", "edit", outside)) ==
+          Chunk(Notice(MilestoneKind.WaitingOnPermission, "edit refused read of /etc/passwd", "wait:c1")),
+        Milestones.classify(Event.Refused("c2", "edit", write)) ==
+          Chunk(Notice(MilestoneKind.WaitingOnPermission, "edit refused write of /tmp/x", "wait:c2")),
+        Milestones.classify(Event.Refused("c3", "run_terminal_command", cwd)) ==
+          Chunk(Notice(MilestoneKind.WaitingOnPermission, "run_terminal_command refused cwd of /tmp", "wait:c3")),
+        Milestones.classify(Event.Refused("c4", "edit", clamped)) ==
+          Chunk(Notice(MilestoneKind.WaitingOnPermission, s"edit was refused: $clamped", "wait:c4")),
+      )
+    },
+    test("a sandbox denial waits on permission and names the operation, path, and command") {
+      val denied = Event.SandboxDenied("t1", "read", "/Users/russ/.ssh/known_hosts", "cat /Users/russ/.ssh/known_hosts")
+      val notice = Milestones.classify(denied)
+      assertTrue(
+        notice.length == 1,
+        notice.headOption.exists(_.kind == MilestoneKind.WaitingOnPermission),
+        notice.headOption.exists(
+          _.summary == "Sandbox refused read of /Users/russ/.ssh/known_hosts (cat /Users/russ/.ssh/known_hosts)"
+        ),
+        notice.headOption.exists(_.key == "sandbox:t1:read:/Users/russ/.ssh/known_hosts"),
+      )
+    },
     test("ask_user_question waits on permission when the call starts") {
       val question = "How should a restart keep webhook subscriptions?"
       val asked    = s"""{"questions":[{"question":"$question"}]}"""

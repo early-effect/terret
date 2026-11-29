@@ -392,13 +392,14 @@ object GrokHarness:
       readRoots: Chunk[Workspace] = Chunk.empty,
       files: FileRoots = FileRoots.live,
       sandbox: ShellSandbox,
+      denials: SandboxLog = SandboxLog.quiet,
   ): ZIO[Scope, Nothing, GrokHarness] =
     for
       scope     <- ZIO.scope
       sessions  <- Ref.make(Map.empty[SessionId, Slot])
       gates     <- Ref.make(Map.empty[SessionId, Promise[HarnessFailure, Unit]])
       journal   <- Journal.make(milestones, journalBound)
-      terminals <- ShellTerminals.make(sandbox)
+      terminals <- ShellTerminals.make(sandbox, denials)
       harness = GrokHarness(
         config,
         spawner,
@@ -436,6 +437,7 @@ object GrokHarness:
         acp     <- ZIO.service[AcpOpen]
         spawner <- ZIO.service[Spawner]
         sandbox <- ZIO.service[ShellSandbox]
+        denials <- SandboxLog.spawn
         harness <- make(
           config,
           spawner,
@@ -448,6 +450,7 @@ object GrokHarness:
           journal,
           readRoots,
           sandbox = sandbox,
+          denials = denials,
         )
       yield harness: Harness
     }

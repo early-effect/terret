@@ -53,10 +53,14 @@ object Milestones:
 
   def classify(event: Event): Chunk[Notice] =
     event match
-      case Event.Assistant(_)                                => Chunk.empty
-      case Event.Thought(_)                                  => Chunk.empty
-      case Event.Plan(_)                                     => Chunk.empty
-      case Event.Refused(_, _, _)                            => Chunk.empty
+      case Event.Assistant(_)                  => Chunk.empty
+      case Event.Thought(_)                    => Chunk.empty
+      case Event.Plan(_)                       => Chunk.empty
+      case Event.Refused(callId, name, reason) =>
+        Chunk(Notice(MilestoneKind.WaitingOnPermission, clip(refusal(name, reason)), s"wait:$callId"))
+      case Event.SandboxDenied(callId, operation, path, command) =>
+        val summary = clip(s"Sandbox refused $operation of $path ($command)")
+        Chunk(Notice(MilestoneKind.WaitingOnPermission, summary, s"sandbox:$callId:$operation:${clip(path)}"))
       case Event.ToolStarted(call) if call.name.value == Ask =>
         val summary = clip(Finished.question(call.input, call.name.value))
         Chunk(Notice(MilestoneKind.WaitingOnPermission, summary, s"wait:${call.id.value}"))
@@ -100,6 +104,32 @@ object Milestones:
 
   def clip(text: String): String =
     if text.length <= SummaryLimit then text else text.take(SummaryLimit)
+
+  private def refusal(name: String, reason: String): String =
+    pathOf(name, reason, "reads") match
+      case Some(path) => s"$name refused read of $path"
+      case None       =>
+        pathOf(name, reason, "writes") match
+          case Some(path) => s"$name refused write of $path"
+          case None       =>
+            cwdOf(name, reason) match
+              case Some(path) => s"$name refused cwd of $path"
+              case None       => s"$name was refused: $reason"
+
+  private def pathOf(name: String, reason: String, verb: String): Option[String] =
+    between(reason, s"$name $verb ", ", outside the workspace")
+
+  private def cwdOf(name: String, reason: String): Option[String] =
+    between(reason, s"$name cwd is ", ", outside the workspace")
+
+  private def between(reason: String, prefix: String, marker: String): Option[String] =
+    if !reason.startsWith(prefix) then None
+    else
+      val end = reason.indexOf(marker)
+      if end <= prefix.length then None
+      else
+        val path = reason.substring(prefix.length, end)
+        if path.isEmpty then None else Some(path)
 
   /** `latest` keeps the newest N of an already filtered selection. `None` keeps the selection. */
   def latest(entries: Chunk[Entry], n: Option[Int]): Chunk[Entry] =

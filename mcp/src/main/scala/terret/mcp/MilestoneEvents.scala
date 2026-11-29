@@ -23,6 +23,7 @@ final case class MilestoneData(
     summary: String,
     cursor: Option[Long],
     at: String,
+    requestId: Option[String] = None,
 ) derives Schema,
       JsonCodec
 
