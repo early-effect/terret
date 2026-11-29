@@ -6,8 +6,10 @@ final case class PushRepo(owner: String, name: String, defaultBranch: String):
 
 object PushRepo:
   def from(owner: String, name: String, defaultBranch: String): Either[GhProblem, PushRepo] =
-    if Slug.ok(owner) && Slug.ok(name) && BranchName.ok(defaultBranch) then Right(PushRepo(owner, name, defaultBranch))
-    else Left(GhProblem.Repo)
+    AllowedRepo.accept(owner, name).flatMap { coords =>
+      if BranchName.ok(defaultBranch) then Right(PushRepo(coords.owner, coords.name, defaultBranch))
+      else Left(GhProblem.Repo)
+    }
 
 /** One GitHub path segment. It cannot change the host or add a query. */
 object Slug:
@@ -21,7 +23,7 @@ object Slug:
       !raw.startsWith(".") &&
       raw.forall(char => char.isLetterOrDigit || char == '-' || char == '_' || char == '.')
 
-/** The GitHub repository terret is configured to push to. It is not read from a workspace remote. */
+/** `owner/name` passed to `gh --repo` and to the push URL. Constructed values are checked again at use. */
 final case class GhCoordinates(owner: String, name: String):
   def slug: String = s"$owner/$name"
 

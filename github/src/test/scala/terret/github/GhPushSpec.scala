@@ -108,7 +108,7 @@ object GhPushSpec extends ZIOSpecDefault:
           )
         }
       },
-      test("a tampered origin url is ignored") {
+      test("an origin outside early-effect is refused before gh runs") {
         val root = Path.of("target", "gh-origin").toAbsolutePath.normalize
         val body =
           """{"data":{"repository":{"url":"https://ghp_Abcdefghij@evil.example/x.git","defaultBranchRef":{"name":"main"}}}}"""
@@ -139,32 +139,30 @@ object GhPushSpec extends ZIOSpecDefault:
                 ZIO.succeed(GhOutput(0, body, ""))
             }
             command <- ZIO.service[GhCommand]
-            found   <- PushGit.jdk(command, None, Some(GhCoordinates("early-effect", "terret"))).repository(workspace)
+            found   <- PushGit.jdk(command, None).repository(workspace).either
             calls   <- seen.get
-          yield
-            val args = calls.map(_._1)
-            assertTrue(
-              found.https == "https://github.com/early-effect/terret.git",
-              calls.forall(call =>
-                tmpReady && call._3 == "early-effect/terret" && call._2 != workspace.path.toString &&
-                  call._4.contains(call._2)
-              ),
-              args.forall(argv =>
-                argv.forall(arg => !arg.contains("evil") && !arg.contains("ghp_")) && !argv.contains("view")
-              ),
-            )
+          yield assertTrue(
+            found == Left(GhError.BadRequest(GhProblem.NotAllowed)),
+            calls.isEmpty,
+            GhProblem.NotAllowed.message.contains("ghp_") == false,
+            GhProblem.NotAllowed.message.contains("evil") == false,
+          )
         program.provide(stubbed[GhCommand])
       },
-      test("an unset repository is refused before gh runs") {
-        parsed match
-          case Left(error)      => ZIO.succeed(assertTrue(error == WorkspaceError.Empty))
-          case Right(workspace) =>
+      test("a missing origin is refused before gh runs") {
+        ZIO.scoped {
+          ZIO.acquireRelease(scratch.orDie)(remove).flatMap { root =>
             val program =
               for
+                workspace <- ZIO
+                  .fromEither(Workspace.from(root.toString))
+                  .mapError(_ => GhError.BadRequest(GhProblem.GitDir))
                 command <- ZIO.service[GhCommand]
-                found   <- PushGit.jdk(command, None, None).repository(workspace).either
-              yield assertTrue(found == Left(GhError.BadRequest(GhProblem.Repo)))
+                found   <- PushGit.jdk(command, None).repository(workspace).either
+              yield assertTrue(found == Left(GhError.BadRequest(GhProblem.Origin)), tmpReady)
             program.provide(stubbed[GhCommand])
+          }
+        }
       },
       test("gh keeps the service token and drops the workspace git dir") {
         val dirty = Map(
@@ -248,10 +246,8 @@ object GhPushSpec extends ZIOSpecDefault:
                   ZIO.succeed(GhOutput(1, "", stderr))
                 }
                 command <- ZIO.service[GhCommand]
-                found   <- PushGit
-                  .jdk(command, None, Some(GhCoordinates("early-effect", "terret")))
-                  .repository(workspace)
-                  .either
+                _       <- writeOrigin(workspace, "https://github.com/early-effect/terret.git")
+                found   <- PushGit.jdk(command, None).repository(workspace).either
               yield found.left.toOption.collect { case GhError.BadRequest(problem) => problem } match
                 case Some(problem) =>
                   assertTrue(
@@ -282,10 +278,8 @@ object GhPushSpec extends ZIOSpecDefault:
                   ZIO.succeed(GhOutput(0, colored, ""))
                 }
                 command <- ZIO.service[GhCommand]
-                found   <- PushGit
-                  .jdk(command, None, Some(GhCoordinates("early-effect", "terret")))
-                  .repository(workspace)
-                  .either
+                _       <- writeOrigin(workspace, "https://github.com/early-effect/terret.git")
+                found   <- PushGit.jdk(command, None).repository(workspace).either
               yield found match
                 case Left(GhError.BadRequest(problem)) =>
                   assertTrue(
@@ -539,6 +533,16 @@ object GhPushSpec extends ZIOSpecDefault:
 
   private def field(text: String, name: String): Option[String] =
     text.split("\n", -1).collectFirst { case line if line.startsWith(s"$name=") => line.drop(name.length + 1) }
+
+  private def writeOrigin(workspace: Workspace, url: String) =
+    ZIO
+      .attemptBlocking {
+        val git = workspace.path.resolve(".git")
+        Files.createDirectories(git)
+        Files.writeString(git.resolve("config"), s"[remote \"origin\"]\n\turl = $url\n", StandardCharsets.UTF_8)
+      }
+      .refineToOrDie[java.io.IOException]
+      .mapError(_ => GhError.BadRequest(GhProblem.GitDir))
 
   private def scratch =
     ZIO

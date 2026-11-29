@@ -168,6 +168,8 @@ enum WireGhProblem derives Schema, JsonCodec:
   case Unresolved(detail: String)
   case Formatted
   case Repo
+  case Origin
+  case NotAllowed
   case Sha
 
 enum JobFailure derives Schema, JsonCodec:
@@ -254,6 +256,8 @@ object JobFailure:
       case GhProblem.Unresolved(detail) => WireGhProblem.Unresolved(detail)
       case GhProblem.Formatted          => WireGhProblem.Formatted
       case GhProblem.Repo               => WireGhProblem.Repo
+      case GhProblem.Origin             => WireGhProblem.Origin
+      case GhProblem.NotAllowed         => WireGhProblem.NotAllowed
       case GhProblem.Sha                => WireGhProblem.Sha
 
   /** Diagnostic text. Callers do not branch on it. */

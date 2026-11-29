@@ -75,24 +75,61 @@ Point cloudflared at the tunnel port, not 8080.
 `GET /watch` reads the feed. Steering is POST on the tunnel listener: `POST /watch/{id}/run`,
 `/cancel`, `/resume`, and `POST /watch/open`. The local listener does not serve them.
 
-`gh_push` needs the gh write grant. It pushes only the session's current branch to the same branch
-on origin, over HTTPS. Terret runs `gh` and `git` for that push itself, not inside the session
-sandbox. `gh` sees the service environment the other gh tools use, from a directory that is not the
-session workspace, and git is told not to search above that directory. `GH_FORCE_TTY` is removed
-from that environment, because any value makes gh write terminal formatting. `NO_COLOR` is `1` and
-`CLICOLOR` is `0`. Output that still contains terminal formatting is refused as that problem and
-is not parsed. Fetch and push set `GIT_DIR`
-to a temporary bare repository, ignore git config and askpass, and keep the service token for the
-credential helper. The token is not placed in the session sandbox, the command arguments, a workspace
-file, git config, or a milestone. The push URL is built as
-`https://github.com/<owner>/<repo>.git` from `terret.github.repo`, not from the workspace remote.
-A tampered `origin` cannot choose another repository. An unset `terret.github.repo` refuses the
-push because the repository is not configured. A failed lookup refuses the push and includes gh's
-error with secrets redacted. `remote.pushurl`, `url.*.insteadOf`, hooks, and `core.sshCommand` in
-the workspace are not used for that process.
-The tool refuses a detached HEAD, `main`, the default branch, a protected branch, and any update
-that is not a fast-forward. If the protection lookup fails, the push is refused. There is no force
-push.
+## Grants
+
+`gh_push` needs the gh write grant. `read` and `write` are separate. The [Jobs](jobs.html) page
+lists each tool.
+
+## Repository
+
+Every gh tool, including the push, reads `origin` from the workspace git config file.
+`git remote get-url` is not used, so `insteadOf` is not applied. The resolved `owner/name` is
+passed as `gh --repo`, and the push URL is `https://github.com/<owner>/<name>.git` built from that
+value. `terret.github.repo` is not consulted, so a histos worktree is not pushed to terret.
+
+Accepted:
+
+- `https` and `ssh` GitHub URLs.
+- A `pushurl` only when it names the same repository.
+
+Refused before `gh` or `git` writes:
+
+- A missing origin, or an owner other than `early-effect`.
+- A credential, a port, a query, or an extra path segment.
+- A `[url]`, `[include]`, `[includeIf]`, or `[alias]` section.
+- A `pushRemote`, a `pushDefault`, a branch remote other than `origin`, or an origin push refspec.
+- An `sshCommand`, an askpass, a proxy, or a credential helper.
+- A `.git` path that leaves the workspace, or a workspace symlink that leaves the project.
+
+## Push
+
+It pushes only the session's current branch to the same branch on that session's `origin`, over
+HTTPS. Terret runs `gh` and `git` for that push itself, not inside the session sandbox. `gh` sees
+the service environment the other gh tools use, from a directory that is not the session workspace,
+and git is told not to search above that directory. Fetch and push set `GIT_DIR` to a temporary
+bare repository. Hooks and `core.sshCommand` in the workspace are not used for that process.
+
+- A detached HEAD, `main`, the default branch, a protected branch, and any update that is not a
+  fast-forward are refused.
+- If the protection lookup fails, the push is refused.
+- There is no force push.
+- A failed lookup refuses the push and includes gh's error with secrets redacted.
+
+## Merge
+
+- `gh_pr_merge` requires the head sha and passes `--match-head-commit`.
+- A sha that is not 40 hex digits is refused.
+
+## Environment
+
+- `GH_FORCE_TTY` is removed, because any value makes gh write terminal formatting.
+- `NO_COLOR` is `1` and `CLICOLOR` is `0`.
+- Output that still contains terminal formatting is refused as that problem and is not parsed.
+- Fetch and push ignore git config and askpass, and keep the service token for the credential
+  helper.
+- The token is not placed in the session sandbox, the command arguments, a workspace file, git
+  config, or a milestone.
+- Gh children set `GIT_CONFIG_GLOBAL` and `GIT_CONFIG_SYSTEM` to `/dev/null`.
 
 Tokens, secret-shaped keys, and email addresses are replaced with `[redacted]` before an event
 leaves the process.

@@ -15,6 +15,8 @@ object GhSpec extends ZIOSpecDefault:
   private val parsed: Either[WorkspaceError, Workspace] =
     Workspace.from(java.nio.file.Path.of("target", "gh-tool").toAbsolutePath.normalize.toString)
 
+  private val repo = GhCoordinates("early-effect", "terret")
+
   private val banned = Set(
     "--auto",
     "--admin",
@@ -22,7 +24,6 @@ object GhSpec extends ZIOSpecDefault:
     "--web",
     "--watch",
     "--fill",
-    "--repo",
     "-R",
     "sh",
     "-c",
@@ -30,10 +31,10 @@ object GhSpec extends ZIOSpecDefault:
 
   def spec = suite("gh")(
     test("the vector never shells out and merge names its method") {
-      val title   = GhArgs.prepare(GhOp.PrCreate("a; rm -rf /", "secret body", None, Some("feature")))
-      val comment = GhArgs.prepare(GhOp.PrComment(7, "secret body"))
+      val title   = GhArgs.prepare(GhOp.PrCreate("a; rm -rf /", "secret body", None, Some("feature")), repo)
+      val comment = GhArgs.prepare(GhOp.PrComment(7, "secret body"), repo)
       val methods = Chunk(MergeMethod.Merge, MergeMethod.Squash, MergeMethod.Rebase)
-      val merges  = methods.map(method => GhArgs.prepare(GhOp.PrMerge(4, method)))
+      val merges  = methods.map(method => GhArgs.prepare(GhOp.PrMerge(4, method, "a" * 40), repo))
       assertTrue(
         title.map(_.stdin) == Right(Some("secret body")),
         title.map(_.argv.exists(_ == "--title=a; rm -rf /")) == Right(true),
@@ -45,13 +46,13 @@ object GhSpec extends ZIOSpecDefault:
         merges.exists(_.exists(_.argv.contains("--merge"))),
         merges.exists(_.exists(_.argv.contains("--squash"))),
         merges.exists(_.exists(_.argv.contains("--rebase"))),
-        GhArgs.prepare(GhOp.PrCreate("t", "", None, Some("owner:branch"))) ==
+        GhArgs.prepare(GhOp.PrCreate("t", "", None, Some("owner:branch")), repo) ==
           Left(GhProblem.Branch("owner:branch")),
-        GhArgs.prepare(GhOp.PrCreate("t", "", None, None)) == Left(GhProblem.Detached),
-        GhArgs.prepare(GhOp.PrComment(1, "")) == Left(GhProblem.Body),
-        GhArgs.prepare(GhOp.PrList(0, PrState.Open)) == Left(GhProblem.Limit(0)),
-        GhArgs.prepare(GhOp.PrList(31, PrState.Open)) == Left(GhProblem.Limit(31)),
-        GhArgs.prepare(GhOp.PrView(0)) == Left(GhProblem.Number(0)),
+        GhArgs.prepare(GhOp.PrCreate("t", "", None, None), repo) == Left(GhProblem.Detached),
+        GhArgs.prepare(GhOp.PrComment(1, ""), repo) == Left(GhProblem.Body),
+        GhArgs.prepare(GhOp.PrList(0, PrState.Open), repo) == Left(GhProblem.Limit(0)),
+        GhArgs.prepare(GhOp.PrList(31, PrState.Open), repo) == Left(GhProblem.Limit(31)),
+        GhArgs.prepare(GhOp.PrView(0), repo) == Left(GhProblem.Number(0)),
       )
     },
     test("an empty grant never starts gh") {
@@ -71,7 +72,7 @@ object GhSpec extends ZIOSpecDefault:
           val write   = GhAccess(Set(GhGrant.Write))
           val program =
             for
-              merge <- ZIO.serviceWithZIO[Gh](_.perform(GhOp.PrMerge(1, MergeMethod.Squash), root, read)).either
+              merge <- ZIO.serviceWithZIO[Gh](_.perform(GhOp.PrMerge(1, MergeMethod.Squash, "a" * 40), root, read)).either
               list  <- ZIO.serviceWithZIO[Gh](_.perform(GhOp.PrList(10, PrState.Open), root, write)).either
             yield assertTrue(
               merge == Left(GhError.NotGranted(GhGrant.Write, "pr merge")),
@@ -86,6 +87,7 @@ object GhSpec extends ZIOSpecDefault:
           val program =
             for
               seen <- Ref.make(Chunk.empty[(Chunk[String], Workspace, Option[String])])
+              _    <- stub[PushGit](_.origin(any[Workspace]))(ZIO.succeed(repo))
               _    <- stub[GhCommand](_.execute(any[Chunk[String]], any[Workspace], any[Option[String]])) {
                 (argv, cwd, stdin) =>
                   seen.update(_ :+ (argv, cwd, stdin)) *> ZIO.succeed(GhOutput(0, "ghp_Abcdefghij\n", ""))
@@ -100,6 +102,8 @@ object GhSpec extends ZIOSpecDefault:
               calls.exists { (argv, cwd, stdin) =>
                 argv == Chunk(
                   "gh",
+                  "--repo",
+                  "early-effect/terret",
                   "pr",
                   "list",
                   "--json",
@@ -121,6 +125,7 @@ object GhSpec extends ZIOSpecDefault:
           val program =
             for
               code <- Ref.make(1)
+              _    <- stub[PushGit](_.origin(any[Workspace]))(ZIO.succeed(repo))
               _    <- stub[GhCommand](_.execute(any[Chunk[String]], any[Workspace], any[Option[String]])) { (_, _, _) =>
                 code.get.map(current => GhOutput(current, "[]", "ghp_Abcdefghij"))
               }
@@ -145,6 +150,7 @@ object GhSpec extends ZIOSpecDefault:
             for
               mode <- Ref.make("feature")
               seen <- Ref.make(Chunk.empty[Chunk[String]])
+              _    <- stub[PushGit](_.origin(any[Workspace]))(ZIO.succeed(repo))
               _ <- stub[GhCommand](_.execute(any[Chunk[String]], any[Workspace], any[Option[String]])) { (argv, _, _) =>
                 argv.headOption match
                   case Some("git") => mode.get.map(name => GhOutput(0, s"$name\n", ""))
@@ -226,7 +232,12 @@ object GhSpec extends ZIOSpecDefault:
   )
 
   private def clean(argv: Chunk[String]): Boolean =
-    argv.headOption.contains("gh") && argv.forall(arg => !banned.contains(arg) && !arg.startsWith("--repo="))
+    argv.headOption.contains("gh") &&
+      argv.lift(1).contains("--repo") &&
+      argv.lift(2).contains(repo.slug) &&
+      argv.zipWithIndex.forall { (arg, index) =>
+        !banned.contains(arg) && !arg.startsWith("--repo=") && (arg != "--repo" || index == 1)
+      }
 
   private def withLinked[A](use: Linked => ZIO[Any, Any, A]): ZIO[Any, Any, A] =
     ZIO.scoped(ZIO.acquireRelease(scratch)(remove).flatMap(root => linked(root).flatMap(use)))
@@ -295,6 +306,10 @@ object GhSpec extends ZIOSpecDefault:
     ZIO
       .attemptBlockingInterrupt {
         val builder = new ProcessBuilder((Chunk("git", "-C", cwd.toString) ++ args).toList*)
+        val env     = builder.environment()
+        env.put("GIT_CONFIG_NOSYSTEM", "1")
+        env.put("GIT_CONFIG_SYSTEM", "/dev/null")
+        env.put("GIT_CONFIG_GLOBAL", "/dev/null")
         builder.redirectError(ProcessBuilder.Redirect.DISCARD)
         val process = builder.start()
         try

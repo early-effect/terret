@@ -155,6 +155,10 @@ object GitLayoutSpec extends ZIOSpecDefault:
     ZIO
       .attemptBlockingInterrupt {
         val builder = new ProcessBuilder((Chunk("git", "-C", cwd.toString) ++ args).toList*)
+        val env     = builder.environment()
+        env.put("GIT_CONFIG_NOSYSTEM", "1")
+        env.put("GIT_CONFIG_SYSTEM", "/dev/null")
+        env.put("GIT_CONFIG_GLOBAL", "/dev/null")
         builder.redirectError(ProcessBuilder.Redirect.DISCARD)
         val process = builder.start()
         try

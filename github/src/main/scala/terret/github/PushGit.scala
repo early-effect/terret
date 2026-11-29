@@ -11,8 +11,9 @@ import java.nio.file.{Files, Path}
 import java.nio.file.attribute.PosixFilePermission
 import scala.jdk.CollectionConverters.*
 
-/** The git and gh calls a push needs. Tests substitute a fake. The live value never reads `remote.pushurl`. */
+/** The git and gh calls a push needs. Tests substitute a fake. The live value reads `origin` from the workspace. */
 trait PushGit:
+  def origin(workspace: Workspace): IO[GhError, GhCoordinates]
   def inspect(workspace: Workspace): IO[GhError, PushHead]
   def repository(workspace: Workspace): IO[GhError, PushRepo]
   def remote(workspace: Workspace, repo: PushRepo, branch: String): IO[GhError, GhJson.RemoteBranch]
@@ -26,10 +27,13 @@ trait PushGit:
   def send(workspace: Workspace, branch: String, sha: String, invoke: PushInvoke): IO[GhError, Unit]
 
 object PushGit:
-  def jdk(command: GhCommand, project: Option[Path], repo: Option[GhCoordinates]): PushGit =
-    Jdk(command, project, repo)
+  def jdk(command: GhCommand, project: Option[Path]): PushGit =
+    Jdk(command, project)
 
-  private final class Jdk(command: GhCommand, project: Option[Path], configured: Option[GhCoordinates]) extends PushGit:
+  private final class Jdk(command: GhCommand, project: Option[Path]) extends PushGit:
+    def origin(workspace: Workspace): IO[GhError, GhCoordinates] =
+      OriginRepo.read(workspace.path, project)
+
     def inspect(workspace: Workspace): IO[GhError, PushHead] =
       GitLayout.locate(workspace.path, project).mapError(_ => GhError.BadRequest(GhProblem.GitDir)).flatMap {
         case Some(git) => HeadFile.load(git.admin, git.common)
@@ -39,21 +43,20 @@ object PushGit:
       }
 
     def repository(workspace: Workspace): IO[GhError, PushRepo] =
-      configured match
-        case None         => ZIO.fail(GhError.BadRequest(GhProblem.Repo))
-        case Some(coords) =>
-          val argv = PushCommand.defaultArgs(coords)
-          blank(workspace) { dir =>
-            command.executeHost(argv, dir, None, coords.slug, hosted(dir)).flatMap { output =>
-              if output.code != 0 then
-                ZIO.fail(GhError.BadRequest(GhProblem.Unresolved(GhProblem.detail(output.stderr, output.stdout))))
-              else
-                parsed(
-                  GhJson.defaultBranch(output.stdout, coords),
-                  GhProblem.Unresolved(GhProblem.detail("", output.stdout)),
-                )
-            }
+      origin(workspace).flatMap { coords =>
+        val argv = PushCommand.defaultArgs(coords)
+        blank(workspace) { dir =>
+          command.executeHost(argv, dir, None, coords.slug, hosted(dir)).flatMap { output =>
+            if output.code != 0 then
+              ZIO.fail(GhError.BadRequest(GhProblem.Unresolved(GhProblem.detail(output.stderr, output.stdout))))
+            else
+              parsed(
+                GhJson.defaultBranch(output.stdout, coords),
+                GhProblem.Unresolved(GhProblem.detail("", output.stdout)),
+              )
           }
+        }
+      }
 
     def remote(workspace: Workspace, repo: PushRepo, branch: String): IO[GhError, GhJson.RemoteBranch] =
       ZIO.fromEither(PushCommand.remoteArgs(repo, branch)).mapError(GhError.BadRequest(_)).flatMap { argv =>
@@ -99,7 +102,7 @@ object PushGit:
     def send(workspace: Workspace, branch: String, sha: String, invoke: PushInvoke): IO[GhError, Unit] =
       for
         commit <- ZIO.fromEither(Sha.check(sha)).mapError(GhError.BadRequest(_))
-        _      <- ZIO.when(!safe(invoke.url))(ZIO.fail(GhError.BadRequest(GhProblem.Repo)))
+        _      <- ZIO.fromEither(canonical(invoke.url)).mapError(GhError.BadRequest(_))
         store  <- objects(workspace)
         _      <- bare(workspace, store) { repoDir =>
           writeRef(repoDir, branch, commit) *>
@@ -171,7 +174,7 @@ object PushGit:
         case GhProblem.Limit(_) | GhProblem.Number(_) | GhProblem.Run(_) | GhProblem.Title | GhProblem.Body |
             GhProblem.Branch(_) | GhProblem.Detached | GhProblem.GitDir | GhProblem.Main | GhProblem.DefaultBranch |
             GhProblem.Protected | GhProblem.NotFastForward | GhProblem.Force | GhProblem.Lookup(_) |
-            GhProblem.Unresolved(_) | GhProblem.Repo | GhProblem.Sha =>
+            GhProblem.Unresolved(_) | GhProblem.Repo | GhProblem.Origin | GhProblem.NotAllowed | GhProblem.Sha =>
           generic
 
     private def blank[A](workspace: Workspace)(use: Workspace => IO[GhError, A]): IO[GhError, A] =
@@ -229,14 +232,11 @@ object PushGit:
               Files.writeString(real, sha + "\n", StandardCharsets.UTF_8)
             }
 
-    private def safe(url: String): Boolean =
-      url.startsWith("https://github.com/") &&
-        url.endsWith(".git") &&
-        !url.contains("@") &&
-        !url.contains("?") &&
-        !url.contains("\\") &&
-        !url.contains(" ") &&
-        url.count(_ == '/') == 4
+    private def canonical(url: String): Either[GhProblem, Unit] =
+      RemoteUrl.parse(url).flatMap { coords =>
+        if url == s"https://github.com/${coords.owner}/${coords.name}.git" then Right(())
+        else Left(GhProblem.Repo)
+      }
 
     private def io(body: => Unit): IO[GhError, Unit] =
       ZIO.attemptBlocking(body).refineToOrDie[IOException].mapError(_ => GhError.BadRequest(GhProblem.GitDir))

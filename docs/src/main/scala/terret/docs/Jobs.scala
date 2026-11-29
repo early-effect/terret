@@ -33,19 +33,15 @@ its state. `GET /watch` is served only on the tunnel listener and reads the feed
 on that listener: `POST /watch/{id}/run`, `/cancel`, `/resume`, and `POST /watch/open`. The local
 listener does not serve those paths.
 
-The gh tools run `gh` in the session workspace. In a linked worktree they set `GIT_DIR` to that
-worktree's admin directory and `GIT_COMMON_DIR` to the shared git directory, so `git` sees the
-repository. A git directory outside the project root is refused. `terret.gh` is empty unless set. `read` and `write`
-are separate grants. `write` does not grant read. A missing grant is `GhDenied` and names that
-grant, for example `pr list needs a gh read grant in terret.gh`. Merge requires a method. It is
-not the default, and it does not enable auto-merge. `gh_push` pushes the session's current branch
-to the same branch on origin over HTTPS. It refuses a detached HEAD, `main`, the default branch,
-a protected branch, and a non-fast-forward update. A failed protection lookup is a refusal. There
-is no force push. The push URL is `https://github.com/<owner>/<repo>.git` from `terret.github.repo`.
-A workspace `origin` URL is not read. An unset repository refuses the push because it is not
-configured. A failed lookup refuses the push and includes the redacted gh error. Output that still
-contains terminal formatting is refused on its own and is not parsed. A successful push
-records a Push milestone with the branch and the resulting sha.
+## Grants
+
+`terret.gh` is empty unless set. `read` and `write` are separate grants. `write` does not grant
+read.
+
+- `read` lists and views pull requests, issues, checks, and workflow runs.
+- `write` creates and comments, merges when the caller names a method, and pushes with `gh_push`.
+- A missing grant is `GhDenied` and names that grant, for example `pr list needs a gh read grant in
+  terret.gh`.
 
 | Tool | Grant | Role |
 | --- | --- | --- |
@@ -57,10 +53,46 @@ records a Push milestone with the branch and the resulting sha.
 | `gh_run_view` | `read` | View a workflow run. |
 | `gh_pr_create` | `write` | Create a pull request. |
 | `gh_pr_comment` | `write` | Comment on a pull request. |
-| `gh_pr_merge` | `write` | Merge a pull request. Merge needs `write` and is never the default. |
+| `gh_pr_merge` | `write` | Merge a pull request. Merge needs `write`, a method, and a 40 hex head sha. |
 | `gh_issue_create` | `write` | Create an issue. |
 | `gh_issue_comment` | `write` | Comment on an issue. |
-| `gh_push` | `write` | Push the current branch to the same branch on origin. |
+| `gh_push` | `write` | Push the current branch to the same branch on the session origin. |
+
+## Repository
+
+Every gh tool resolves the repository from that workspace's `origin` and passes it as `gh --repo`.
+`terret.github.repo` is not the target.
+
+- The owner must be `early-effect`.
+- A missing origin, a URL that is not a GitHub repository, or any other owner is refused before
+  `gh` starts.
+- A config that aliases git, sets a push remote, a push refspec, an ssh command, a proxy, or a
+  credential helper is refused the same way.
+
+## Push
+
+`gh_push` pushes the session's current branch to the same branch on that origin over HTTPS. The
+push URL is `https://github.com/<owner>/<repo>.git` built from that origin. A successful push
+records a Push milestone with the branch and the resulting sha.
+
+- A detached HEAD, `main`, the default branch, a protected branch, and a non-fast-forward update
+  are refused.
+- A failed protection lookup is a refusal.
+- There is no force push.
+- A failed lookup refuses the push and includes the redacted gh error.
+- Output that still contains terminal formatting is refused on its own and is not parsed.
+
+## Merge
+
+- Merge requires a method and the pull request head sha.
+- The sha is `--match-head-commit` and must be 40 hex digits.
+- Merge is not the default, and it does not enable auto-merge.
+
+## Environment
+
+The gh tools run `gh` in the session workspace. In a linked worktree they set `GIT_DIR` to that
+worktree's admin directory and `GIT_COMMON_DIR` to the shared git directory, so `git` sees the
+repository. A git directory outside the project root is refused.
 
 `follow` is a subscription, not a job. The [Events](events.html) page covers milestones, activity,
 cursors, and webhook TTL.

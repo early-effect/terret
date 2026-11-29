@@ -43,7 +43,7 @@ final case class GhPrCreateJob(
 
 final case class GhPrCommentJob(session: String, number: Int, body: String) derives Schema, JsonCodec
 
-final case class GhPrMergeJob(session: String, number: Int, method: GhMerge) derives Schema, JsonCodec
+final case class GhPrMergeJob(session: String, number: Int, method: GhMerge, sha: String) derives Schema, JsonCodec
 
 final case class GhIssueCreateJob(session: String, title: String, body: String) derives Schema, JsonCodec
 
@@ -64,16 +64,20 @@ private[mcp] object GhJobs:
         invoke(terret, gh, access, job.session, GhOp.PrCreate(job.title, job.body, job.base, job.head))
       }
       .job(prComment)(job => invoke(terret, gh, access, job.session, GhOp.PrComment(job.number, job.body)))
-      .job(prMerge)(job => invoke(terret, gh, access, job.session, GhOp.PrMerge(job.number, method(job.method))))
+      .job(prMerge) { job =>
+        invoke(terret, gh, access, job.session, GhOp.PrMerge(job.number, method(job.method), job.sha))
+      }
       .job(issueCreate)(job => invoke(terret, gh, access, job.session, GhOp.IssueCreate(job.title, job.body)))
       .job(issueComment)(job => invoke(terret, gh, access, job.session, GhOp.IssueComment(job.number, job.body)))
       .job(push)(job => pushed(terret, gh, access, job.session))
 
   private val read =
-    "Needs a gh read grant in terret.gh. The command runs in the session workspace."
+    "Needs a gh read grant in terret.gh. The repository is the session origin, passed as --repo. " +
+      "Only an early-effect repository is allowed."
 
   private val write =
-    "Needs a gh write grant in terret.gh. The command runs in the session workspace."
+    "Needs a gh write grant in terret.gh. The repository is the session origin, passed as --repo. " +
+      "Only an early-effect repository is allowed."
 
   private val prList =
     Jobs
@@ -142,7 +146,8 @@ private[mcp] object GhJobs:
       .fallible(Endpoint.post("gh" / "pr" / "merge").in[GhPrMergeJob].out[GhText])
       .name("gh_pr_merge")
       .summary(
-        s"Merge one pull request. $write The method is required. " +
+        s"Merge one pull request. $write The method and the head sha are required. " +
+          "The sha is passed as --match-head-commit. A value that is not 40 hex digits is refused. " +
           "This does not run unless the caller asks, and it never enables auto-merge."
       )
       .hints(Hint.Destructive)
@@ -167,9 +172,10 @@ private[mcp] object GhJobs:
       .fallible(Endpoint.post("gh" / "push").in[GhPushJob].out[GhText])
       .name("gh_push")
       .summary(
-        s"Push the current branch to the same branch on origin over HTTPS. $write " +
+        s"Push the current branch to the same branch on the session origin over HTTPS. $write " +
           "Refuses detached HEAD, main, the default branch, a protected branch, and a non-fast-forward update. " +
-          "The repository is terret.github.repo, not the workspace origin. The gh token stays outside the sandbox."
+          "The repository is that origin, and only an early-effect repository is allowed. " +
+          "The gh token stays outside the sandbox."
       )
       .mcp("gh_push")
 

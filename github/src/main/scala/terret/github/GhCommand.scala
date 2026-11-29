@@ -115,7 +115,11 @@ object GhCommand:
           env.remove("GH_FORCE_TTY")
           PushEnv.plain.foreach((key, value) => env.put(key, value))
           mode match
-            case Mode.Plain  => ()
+            case Mode.Plain =>
+              // A global insteadOf must not retarget the session repository. gh auth does not read this file.
+              env.put("GIT_CONFIG_GLOBAL", "/dev/null")
+              env.put("GIT_CONFIG_SYSTEM", "/dev/null")
+              env.put("GIT_CONFIG_NOSYSTEM", "1")
             case Mode.Pinned =>
               val pinned = PushEnv.pinGh(Map.from(env.asScala))
               env.clear()
