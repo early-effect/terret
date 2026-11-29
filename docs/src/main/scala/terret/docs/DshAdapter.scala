@@ -12,7 +12,10 @@ object DshAdapter extends DocSpec:
   def doc = page("Dsh")(
     md"""
 The dsh adapter speaks the headless `--json` projection. The command is `dsh --profile headless --json`,
-and the task is one positional argument. The first prompt omits `--session-id`. The opening `session`
+and the task is one positional argument. The child environment is the session allowlist, with
+`JAVA_TOOL_OPTIONS` removed and the temp variables pointed at a private directory for that spawn.
+A `-Djava.io.tmpdir` on the java command line is later and is accepted. The first prompt omits
+`--session-id`. The opening `session`
 event names the id, and the next prompt passes it back. An id with no stored session fails before the
 task runs, so the adapter does not mint one.
 

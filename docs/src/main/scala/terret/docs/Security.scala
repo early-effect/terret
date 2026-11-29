@@ -32,7 +32,11 @@ inherited options is closed first. `JAVA_TOOL_OPTIONS` is removed from the agent
 session shell, so it cannot name another directory. An inherited `TMPDIR` or `JDK_JAVA_OPTIONS`
 does not replace terret's values. A `-Djava.io.tmpdir` on the java command itself is later and
 replaces the variable. That is accepted: the seatbelt still does not grant that other path, and
-terret does not rewrite the command. Terret writes these variables itself. `/tmp`, `/private/tmp`,
+terret does not rewrite the command. A dsh child gets the same allowlist as the session shell:
+`PATH`, `LANG`, the git config nulls, and those temp variables. Its directory is created at mode
+0700 for that spawn and removed when the spawn's scope closes. `JAVA_TOOL_OPTIONS` is not copied.
+The same command-line `-Djava.io.tmpdir` is later and is accepted, and terret does not rewrite the
+command. Terret writes these variables itself. `/tmp`, `/private/tmp`,
 and `/var/folders` are not granted.
 The key and the gh token are not written there.
 

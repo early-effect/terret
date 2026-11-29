@@ -81,7 +81,8 @@ The session temp directory is not a config key and not an environment variable a
 agent sets. Terret creates one directory per session, mode 0700, and removes it when the harness
 scope closes. The agent process gets a different directory. `TMPDIR`, `TMP`, `TEMP`, and the
 `-Djava.io.tmpdir` flag in `JDK_JAVA_OPTIONS` name the directory for that process. `JAVA_TOOL_OPTIONS`
-is removed. Supplying `TMPDIR` or `JDK_JAVA_OPTIONS` does not replace terret's values. A
+is removed. A dsh spawn gets its own directory and that same environment. Supplying `TMPDIR` or
+`JDK_JAVA_OPTIONS` does not replace terret's values. A
 `-Djava.io.tmpdir` on the java command line is later and is accepted, because the seatbelt does not
 grant that other path.
 

@@ -106,7 +106,7 @@ The user picks the transport in config. The adapter should not hide one behind a
 
 ## Dsh adapter
 
-The dsh adapter speaks the headless profile's `--json` projection. One invocation answers one task and exits. The command is `dsh --profile headless --json`, and the task is one positional argument. The working directory is the opened workspace.
+The dsh adapter speaks the headless profile's `--json` projection. One invocation answers one task and exits. The command is `dsh --profile headless --json`, and the task is one positional argument. The working directory is the opened workspace. The child environment is the session allowlist: `PATH`, `LANG` set to `C`, git's system and global config at `/dev/null`, and `TMPDIR`, `TMP`, `TEMP`, and `JDK_JAVA_OPTIONS` for a private directory created at mode 0700 for that spawn. `JAVA_TOOL_OPTIONS` is not passed. The directory is removed when the spawn's scope closes. A `-Djava.io.tmpdir` on the java command line is later than `JDK_JAVA_OPTIONS` and is accepted: terret does not rewrite the command.
 
 The CLI mints a fresh session id and reports it on the opening `session` event (`sessionId`, `cwd`). The adapter keeps that id and passes `--session-id` on the next prompt. A fresh prompt omits `--session-id`: an id with no stored session fails before the task runs. Resume replays the retained log and does not spawn. A lone `-` is the CLI's stdin marker, so the adapter rejects that prompt instead of writing stdin.
 

@@ -2,6 +2,7 @@ package terret.grok
 
 import terret.git.GitLayout
 import terret.permission.{Ceiling, Permission}
+import terret.proc.ChildEnv
 import terret.workspace.Workspace
 import zio.{Chunk, Fiber, IO, Promise, Ref, Scope, UIO, ZIO, ZLayer}
 
@@ -408,17 +409,9 @@ object ShellSandbox:
           builder.directory(cwd.toFile)
           builder.redirectErrorStream(combined)
           val env   = builder.environment()
-          val path  = Option(env.get("PATH")).filter(_.nonEmpty).getOrElse("/usr/bin:/bin")
-          val prior = SessionLaunch.inherited(env)
-          env.clear()
-          env.put("PATH", path)
-          env.put("LANG", "C")
-          // Git exits fatal when a config file is denied. /dev/null keeps the host copies unopened.
-          env.put("GIT_CONFIG_NOSYSTEM", "1")
-          env.put("GIT_CONFIG_GLOBAL", "/dev/null")
-          env.put("GIT_CONFIG_SYSTEM", "/dev/null")
-          // The launcher reads JDK_JAVA_OPTIONS before macOS pins java.io.tmpdir. The flag is last.
-          SessionLaunch.install(env, SessionLaunch.env(temp, prior))
+          val path  = Option(env.get(ChildEnv.Path)).filter(_.nonEmpty)
+          val prior = ChildEnv.inherited(env)
+          ChildEnv.replace(env, ChildEnv.allowlist(path, prior, temp.text))
           val process = builder.start()
           close(process.getOutputStream)
           process
