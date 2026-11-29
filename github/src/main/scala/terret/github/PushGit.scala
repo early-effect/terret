@@ -48,9 +48,10 @@ object PushGit:
               if output.code != 0 then
                 ZIO.fail(GhError.BadRequest(GhProblem.Unresolved(GhProblem.detail(output.stderr, output.stdout))))
               else
-                ZIO.fromEither(GhJson.defaultBranch(output.stdout, coords)).mapError { _ =>
-                  GhError.BadRequest(GhProblem.Unresolved(GhProblem.detail("", output.stdout)))
-                }
+                parsed(
+                  GhJson.defaultBranch(output.stdout, coords),
+                  GhProblem.Unresolved(GhProblem.detail("", output.stdout)),
+                )
             }
           }
 
@@ -62,9 +63,7 @@ object PushGit:
             if output.code != 0 then
               ZIO.fail(GhError.BadRequest(GhProblem.Lookup(GhProblem.detail(output.stderr, output.stdout))))
             else
-              ZIO.fromEither(GhJson.remote(output.stdout)).mapError { _ =>
-                GhError.BadRequest(GhProblem.Lookup(GhProblem.detail("", output.stdout)))
-              }
+              parsed(GhJson.remote(output.stdout), GhProblem.Lookup(GhProblem.detail("", output.stdout)))
           }
         }
       }
@@ -161,6 +160,19 @@ object PushGit:
 
     private def hosted(dir: Workspace): Map[String, String] =
       Map(PushEnv.ceiling -> dir.path.toString)
+
+    /** Terminal formatting stays a distinct problem. Any other parse failure keeps the redacted body. */
+    private def parsed[A](value: Either[GhProblem, A], generic: GhProblem): IO[GhError, A] =
+      ZIO.fromEither(value).mapError(problem => GhError.BadRequest(keep(problem, generic)))
+
+    private def keep(problem: GhProblem, generic: GhProblem): GhProblem =
+      problem match
+        case GhProblem.Formatted => problem
+        case GhProblem.Limit(_) | GhProblem.Number(_) | GhProblem.Run(_) | GhProblem.Title | GhProblem.Body |
+            GhProblem.Branch(_) | GhProblem.Detached | GhProblem.GitDir | GhProblem.Main | GhProblem.DefaultBranch |
+            GhProblem.Protected | GhProblem.NotFastForward | GhProblem.Force | GhProblem.Lookup(_) |
+            GhProblem.Unresolved(_) | GhProblem.Repo | GhProblem.Sha =>
+          generic
 
     private def blank[A](workspace: Workspace)(use: Workspace => IO[GhError, A]): IO[GhError, A] =
       ZIO.scoped {

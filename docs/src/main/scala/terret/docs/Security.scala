@@ -53,7 +53,10 @@ Point cloudflared at the tunnel port, not 8080.
 `gh_push` needs the gh write grant. It pushes only the session's current branch to the same branch
 on origin, over HTTPS. Terret runs `gh` and `git` for that push itself, not inside the session
 sandbox. `gh` sees the service environment the other gh tools use, from a directory that is not the
-session workspace, and git is told not to search above that directory. Fetch and push set `GIT_DIR`
+session workspace, and git is told not to search above that directory. `GH_FORCE_TTY` is removed
+from that environment, because any value makes gh write terminal formatting. `NO_COLOR` is `1` and
+`CLICOLOR` is `0`. Output that still contains terminal formatting is refused as that problem and
+is not parsed. Fetch and push set `GIT_DIR`
 to a temporary bare repository, ignore git config and askpass, and keep the service token for the
 credential helper. The token is not placed in the session sandbox, the command arguments, a workspace
 file, git config, or a milestone. The push URL is built as

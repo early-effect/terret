@@ -197,6 +197,38 @@ object GhPushSpec extends ZIOSpecDefault:
           PushEnv.pinGh(dirty).get("GH_TOKEN").isEmpty,
         )
       },
+      test("gh env drops a forced tty and keeps plain text") {
+        val dirty = Map(
+          "GH_FORCE_TTY" -> "0",
+          "NO_COLOR"     -> "0",
+          "CLICOLOR"     -> "1",
+          "GH_PAGER"     -> "less",
+          "GH_TOKEN"     -> "ghp_Abcdefghij",
+          "PATH"         -> "/usr/bin",
+        )
+        val extra  = Map("GH_FORCE_TTY" -> "1", "NO_COLOR" -> "0", "GIT_DIR" -> "/work/repo/.git")
+        val hosted = PushEnv.host(dirty, "early-effect/terret", extra)
+        val pinned = PushEnv.pinGh(dirty)
+        val clean  = PushEnv.isolate(dirty, Map("GIT_DIR" -> "/work/bare", "GH_FORCE_TTY" -> "1"))
+        assertTrue(
+          !hosted.contains("GH_FORCE_TTY"),
+          hosted.get("NO_COLOR") == Some("1"),
+          hosted.get("CLICOLOR") == Some("0"),
+          hosted.get("GH_PAGER") == Some(""),
+        ) &&
+        assertTrue(
+          hosted.get("PAGER") == Some(""),
+          hosted.get("GH_PROMPT_DISABLED") == Some("1"),
+          hosted.get("GH_NO_UPDATE_NOTIFIER") == Some("1"),
+          !pinned.contains("GH_FORCE_TTY"),
+        ) &&
+        assertTrue(
+          pinned.get("NO_COLOR") == Some("1"),
+          pinned.get("GH_TOKEN").isEmpty,
+          !clean.contains("GH_FORCE_TTY"),
+          clean.get("PAGER").contains("cat"),
+        )
+      },
       test("a failed repository lookup reports redacted gh stderr") {
         parsed match
           case Left(error)      => ZIO.succeed(assertTrue(error == WorkspaceError.Empty))
@@ -229,6 +261,39 @@ object GhPushSpec extends ZIOSpecDefault:
                     !problem.message.contains("ghp_"),
                   )
                 case None => assertTrue(found == Left(GhError.BadRequest(GhProblem.Repo)))
+            program.provide(stubbed[GhCommand])
+      },
+      test("colored repository output is terminal formatting") {
+        parsed match
+          case Left(error)      => ZIO.succeed(assertTrue(error == WorkspaceError.Empty))
+          case Right(workspace) =>
+            val colored = "\u001b[32m\"main\"\u001b[m"
+            val program =
+              for
+                _ <- stub[GhCommand](
+                  _.executeHost(
+                    any[Chunk[String]],
+                    any[Workspace],
+                    any[Option[String]],
+                    any[String],
+                    any[Map[String, String]],
+                  )
+                ) { (_, _, _, _, _) =>
+                  ZIO.succeed(GhOutput(0, colored, ""))
+                }
+                command <- ZIO.service[GhCommand]
+                found   <- PushGit
+                  .jdk(command, None, Some(GhCoordinates("early-effect", "terret")))
+                  .repository(workspace)
+                  .either
+              yield found match
+                case Left(GhError.BadRequest(problem)) =>
+                  assertTrue(
+                    problem == GhProblem.Formatted,
+                    problem.message == "output had terminal formatting",
+                    !problem.message.contains("main"),
+                  )
+                case other => assertTrue(other == Left(GhError.BadRequest(GhProblem.Formatted)))
             program.provide(stubbed[GhCommand])
       },
       test("gh lookup runs the service environment and not the workspace git dir") {
@@ -296,6 +361,42 @@ object GhPushSpec extends ZIOSpecDefault:
                 field(text, "global").contains("/dev/null"),
               )
             }
+      },
+      test("a gh on PATH stays plain when GH_FORCE_TTY is set") {
+        ZIO.scoped {
+          for
+            bin    <- ZIO.acquireRelease(scratch)(remove)
+            cwd    <- ZIO.acquireRelease(scratch)(remove)
+            script <- writeProgram(bin, colorProgram)
+            workspace <- ZIO
+              .fromEither(Workspace.from(cwd.toString))
+              .mapError(_ => GhError.BadRequest(GhProblem.GitDir))
+            coords   = GhCoordinates("early-effect", "terret")
+            expected = "{\"data\":{\"repository\":{\"defaultBranchRef\":{\"name\":\"main\"}}}}\n"
+            output <- GhCommand.jdk.executeHost(
+              Chunk("/usr/bin/env", "gh"),
+              workspace,
+              None,
+              coords.slug,
+              Map("PATH" -> bin.toString, "GH_FORCE_TTY" -> "0"),
+            )
+            plain <- GhCommand.jdk.execute(Chunk(script.toString), workspace, None)
+          yield assertTrue(
+            output.code == 0,
+            output.stdout == expected,
+            plain.code == 0,
+            plain.stdout == expected,
+          )
+        }
+      },
+      test("colored gh json is terminal formatting") {
+        val colored = "\u001b[1;34m{\"data\":{\"repository\":{\"defaultBranchRef\":{\"name\":\"main\"}}}}\u001b[m"
+        val coords  = GhCoordinates("early-effect", "terret")
+        assertTrue(
+          GhJson.defaultBranch(colored, coords) == Left(GhProblem.Formatted),
+          GhJson.remote(colored) == Left(GhProblem.Formatted),
+          GhProblem.Formatted.message == "output had terminal formatting",
+        )
       },
       test("a trailing newline is still the default branch") {
         val raw        = "{\"data\":{\"repository\":{\"defaultBranchRef\":{\"name\":\"main\"}}}}\n"
@@ -404,11 +505,23 @@ object GhPushSpec extends ZIOSpecDefault:
       |printf '%s\n' '{"data":{"repository":{"defaultBranchRef":{"name":"main"}}}}'
       |""".stripMargin
 
+  private val colorProgram: String =
+    """#!/bin/sh
+      |if [ -n "${GH_FORCE_TTY+x}" ] || [ "${NO_COLOR-}" != "1" ] || [ "${CLICOLOR-}" != "0" ]; then
+      |  printf '\033[1;34m{"data":{"repository":{"defaultBranchRef":{"name":"main"}}}}\033[m\n'
+      |  exit 0
+      |fi
+      |printf '%s\n' '{"data":{"repository":{"defaultBranchRef":{"name":"main"}}}}'
+      |""".stripMargin
+
   private def writeGh(dir: Path) =
+    writeProgram(dir, ghProgram)
+
+  private def writeProgram(dir: Path, program: String) =
     ZIO
       .attemptBlocking {
         val script = dir.resolve("gh")
-        Files.writeString(script, ghProgram)
+        Files.writeString(script, program)
         Files.setPosixFilePermissions(
           script,
           java.util.Set.of(
