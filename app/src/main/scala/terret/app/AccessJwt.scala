@@ -13,9 +13,9 @@ import java.util.{Base64, Locale}
 import scala.util.Try
 
 /** Checks a Cloudflare Access JWT: RS256 against the team keys, then issuer, audience, and expiry. Optional `nbf` and
-  * `iat` are then bounded by `ClockSkewSeconds`. The owner email is matched after that, ignoring case. A missing or
-  * different email is rejected. A service token, which carries `common_name` and no email, is rejected. `common_name`
-  * is not read.
+  * `iat` are then bounded by `ClockSkewSeconds`. An integer time outside `Instant` is malformed. A protected header
+  * `crit` member is rejected. The owner email is matched after that, ignoring case. A missing or different email is
+  * rejected. A service token, which carries `common_name` and no email, is rejected. `common_name` is not read.
   */
 object AccessJwt:
   /** Seconds `nbf` and `iat` may sit ahead of now. Further ahead is rejected. A missing claim is allowed. */
@@ -55,6 +55,7 @@ object AccessJwt:
         iss     <- text(payload, "iss")
         _       <- if iss == issuer then Right(()) else Left(AccessError.Rejected)
         _       <- audienceOf(payload, audience)
+        _       <- critical(header)
         exp     <- epoch(payload, "exp")
         _       <- if now.isBefore(Instant.ofEpochSecond(exp)) then Right(()) else Left(AccessError.Rejected)
         _       <- futureBound(payload, "nbf", now)
@@ -112,6 +113,12 @@ object AccessJwt:
   private def mailbox(raw: String): String =
     raw.toLowerCase(Locale.ROOT)
 
+  /** RFC 7515: a `crit` member names extensions the recipient must understand. This checker understands none. */
+  private def critical(header: Json.Obj): Either[AccessError, Unit] =
+    header.get("crit") match
+      case Some(_) => Left(AccessError.Rejected)
+      case None    => Right(())
+
   /** A missing claim is allowed. A present claim must be an epoch second no further ahead than the skew. */
   private def futureBound(payload: Json.Obj, name: String, now: Instant): Either[AccessError, Unit] =
     payload.get(name) match
@@ -135,8 +142,12 @@ object AccessJwt:
         if whole.scale > 0 then Left(AccessError.Malformed)
         else
           val integer = whole.toBigInteger
-          if integer.signum >= 0 && integer.bitLength < 63 then Right(integer.longValue)
-          else Left(AccessError.Malformed)
+          // `Instant.ofEpochSecond` throws `DateTimeException` past `Instant.MAX`. That bound is malformed.
+          if integer.signum < 0 || integer.bitLength >= 63 then Left(AccessError.Malformed)
+          else
+            val seconds = integer.longValue
+            if seconds <= Instant.MAX.getEpochSecond then Right(seconds)
+            else Left(AccessError.Malformed)
       case _ => Left(AccessError.Malformed)
 
   private def obj(part: String): Either[AccessError, Json.Obj] =
