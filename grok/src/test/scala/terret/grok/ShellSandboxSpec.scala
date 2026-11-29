@@ -485,6 +485,7 @@ object ShellSandboxSpec extends ZIOSpecDefault:
       okFile   <- ZIO.attemptBlocking(Files.exists(dir.resolve("ok"))).orDie
       sibFile  <- ZIO.attemptBlocking(Files.exists(sibling)).orDie
       quiet    <- sandbox.profile(noWrites)
+      jdkPrior <- zio.System.env(SessionLaunch.JdkOptions).orElseSucceed(None)
       handle   <- sandbox.start(Chunk("/bin/sleep", "5"), noWrites, 1000, DenialTag.probe)
       _        <- handle.kill
       _        <- handle.awaitExit
@@ -496,7 +497,7 @@ object ShellSandboxSpec extends ZIOSpecDefault:
       val tmpWrite = "(allow file-write* (subpath \"" + tempDir.stdout + "\"))"
       val parRead  = "(allow file-read* (subpath \"" + parent.toString + "\"))"
       val parWrite = "(allow file-write* (subpath \"" + parent.toString + "\"))"
-      val pinned   = SessionLaunch.appendJdk(SessionLaunch.inherited, tempDir.stdout)
+      val pinned   = SessionLaunch.appendJdk(jdkPrior.map(_.trim).filter(_.nonEmpty), tempDir.stdout)
       val fields   = toolOpt.stdout.split("\n", -1)
       val jdkLine  = fields.lift(0)
       val javaLine = fields.lift(1)

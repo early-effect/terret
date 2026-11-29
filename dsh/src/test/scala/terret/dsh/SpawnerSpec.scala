@@ -9,7 +9,7 @@ import zio.{Chunk, Scope, UIO, ZIO}
 import java.io.IOException
 import java.nio.charset.StandardCharsets
 import java.nio.file.attribute.PosixFilePermissions
-import java.nio.file.{Files, LinkOption, Path}
+import java.nio.file.{Files, InvalidPathException, LinkOption, Path}
 import java.util.HashMap
 
 object SpawnerSpec extends ZIOSpecDefault:
@@ -18,22 +18,24 @@ object SpawnerSpec extends ZIOSpecDefault:
 
   def spec = suite("dsh spawner")(
     test("a parent JAVA_TOOL_OPTIONS does not enter the dsh environment") {
-      val parent = new HashMap[String, String]
-      parent.put(ChildEnv.JavaToolOptions, "-Djava.io.tmpdir=/tmp/agent -Xmx1m")
-      parent.put(ChildEnv.TmpDir, "/tmp/agent")
-      parent.put(ChildEnv.JdkOptions, "-Xmx32m")
-      parent.put("HOME", "/Users/someone")
-      parent.put(ChildEnv.Path, "/bin")
-      val child = ChildEnv.allowlist(Some("/bin"), Some("-Xmx32m"), "/private/dsh")
-      ChildEnv.replace(parent, child)
-      val jdk  = Option(parent.get(ChildEnv.JdkOptions)).getOrElse("")
-      val flag = """-Djava.io.tmpdir="/private/dsh""""
-      assertTrue(
-        Option(parent.get(ChildEnv.JavaToolOptions)).isEmpty,
-        Option(parent.get(ChildEnv.TmpDir)).contains("/private/dsh"),
-        Option(parent.get("HOME")).isEmpty,
-        jdk.contains("-Xmx32m") && jdk.endsWith(flag),
-      )
+      ZIO.attemptBlocking {
+        val parent = new HashMap[String, String]
+        parent.put(ChildEnv.JavaToolOptions, "-Djava.io.tmpdir=/tmp/agent -Xmx1m")
+        parent.put(ChildEnv.TmpDir, "/tmp/agent")
+        parent.put(ChildEnv.JdkOptions, "-Xmx32m")
+        parent.put("HOME", "/Users/someone")
+        parent.put(ChildEnv.Path, "/bin")
+        val child = ChildEnv.allowlist(Some("/bin"), Some("-Xmx32m"), "/private/dsh")
+        ChildEnv.replace(parent, child)
+        val jdk  = Option(parent.get(ChildEnv.JdkOptions)).getOrElse("")
+        val flag = """-Djava.io.tmpdir="/private/dsh""""
+        assertTrue(
+          Option(parent.get(ChildEnv.JavaToolOptions)).isEmpty,
+          Option(parent.get(ChildEnv.TmpDir)).contains("/private/dsh"),
+          Option(parent.get("HOME")).isEmpty,
+          jdk.contains("-Xmx32m") && jdk.endsWith(flag),
+        )
+      }.orDie
     },
     test("a dsh spawn points TMPDIR at its own directory and drops JAVA_TOOL_OPTIONS") {
       writableTemp {
@@ -91,22 +93,38 @@ object SpawnerSpec extends ZIOSpecDefault:
     case Moved(previous: Option[String])
 
   private def pointTmp: UIO[TmpPoint] =
-    ZIO.attemptBlocking {
-      val current = Option(System.getProperty("java.io.tmpdir")).filter(_.nonEmpty)
-      val parent  = current.fold(Path.of("/tmp"))(Path.of(_))
-      val probe   = parent.resolve("terret-probe-" + System.nanoTime)
-      val open    =
-        try
-          Files.createDirectory(probe)
-          Files.deleteIfExists(probe)
-        catch case _: IOException | _: SecurityException | _: java.nio.file.InvalidPathException => false
-      if open then TmpPoint.Kept
-      else
-        val base = Path.of("target", "dsh-spawn-tmp").toAbsolutePath.normalize
-        Files.createDirectories(base)
-        System.setProperty("java.io.tmpdir", base.toString)
-        TmpPoint.Moved(current)
-    }.orDie
+    ZIO
+      .attemptBlocking {
+        val current = Option(System.getProperty("java.io.tmpdir")).filter(_.nonEmpty)
+        val parent  = current.fold(Path.of("/tmp"))(Path.of(_))
+        (current, parent.resolve("terret-probe-" + System.nanoTime))
+      }
+      .orDie
+      .flatMap { (current, probe) =>
+        writable(probe).flatMap {
+          case true  => ZIO.succeed(TmpPoint.Kept)
+          case false =>
+            ZIO.attemptBlocking {
+              val base = Path.of("target", "dsh-spawn-tmp").toAbsolutePath.normalize
+              Files.createDirectories(base)
+              System.setProperty("java.io.tmpdir", base.toString)
+              TmpPoint.Moved(current)
+            }.orDie
+        }
+      }
+
+  private def writable(probe: Path): UIO[Boolean] =
+    ZIO
+      .attemptBlocking {
+        Files.createDirectory(probe)
+        Files.deleteIfExists(probe)
+      }
+      .unit
+      .refineOrDie {
+        case _: IOException | _: SecurityException | _: InvalidPathException => ()
+      }
+      .as(true)
+      .orElseSucceed(false)
 
   private def restoreTmp(point: TmpPoint): UIO[Unit] =
     ZIO.attemptBlocking {

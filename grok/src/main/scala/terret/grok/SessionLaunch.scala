@@ -23,7 +23,4 @@ private[grok] object SessionLaunch:
 
   def inherited(env: JMap[String, String]): Option[String] =
     ChildEnv.inherited(env)
-
-  def inherited: Option[String] =
-    ChildEnv.inherited
 end SessionLaunch

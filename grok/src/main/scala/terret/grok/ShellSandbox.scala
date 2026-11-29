@@ -263,7 +263,12 @@ object ShellSandbox:
 
   private final class Live(home: Path, temp: AbsPath, noted: Ref[Noted], project: Option[Path]) extends ShellSandbox:
     override def launchEnv: UIO[Map[String, String]] =
-      ZIO.succeed(SessionLaunch.env(temp, SessionLaunch.inherited))
+      zio.System
+        .env(SessionLaunch.JdkOptions)
+        .orElseSucceed(None)
+        .map { prior =>
+          SessionLaunch.env(temp, prior.map(_.trim).filter(_.nonEmpty))
+        }
 
     def profile(bounds: ShellBounds): IO[SandboxError, String] =
       prepare(bounds, DenialTag.probe).map(_.text)

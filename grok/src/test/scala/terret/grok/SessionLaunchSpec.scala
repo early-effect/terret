@@ -9,7 +9,7 @@ import zio.{Chunk, Ref, Scope, UIO, ZIO}
 
 import java.io.IOException
 import java.nio.charset.StandardCharsets
-import java.nio.file.{Files, LinkOption, Path}
+import java.nio.file.{Files, InvalidPathException, LinkOption, Path}
 import java.util.HashMap
 
 object SessionLaunchSpec extends ZIOSpecDefault:
@@ -90,8 +90,9 @@ object SessionLaunchSpec extends ZIOSpecDefault:
               val script = """printf '%s\n%s' "$TMPDIR" "$JDK_JAVA_OPTIONS""""
               ZIO.scoped {
                 for
-                  _       <- ZIO.attemptBlocking(Files.createDirectories(root)).orDie
-                  spawned <- ZIO.acquireRelease(
+                  parentTmp <- zio.System.env("TMPDIR").orElseSucceed(None)
+                  _         <- ZIO.attemptBlocking(Files.createDirectories(root)).orDie
+                  spawned   <- ZIO.acquireRelease(
                     Spawner.withEnv(ZIO.succeed(env)).spawn("/bin/sh", Chunk("-c", script), workspace)
                   )(_.destroy)
                   code <- spawned.exit
@@ -105,31 +106,33 @@ object SessionLaunchSpec extends ZIOSpecDefault:
                   code == 0,
                   lines.lift(0).contains(path.text),
                   lines.lift(1) == env.get(SessionLaunch.JdkOptions),
-                  lines.lift(0) != Option(System.getenv("TMPDIR")),
+                  lines.lift(0) != parentTmp,
                 )
               }
     },
     test("an agent temp value does not replace terret's, and JAVA_TOOL_OPTIONS is removed") {
       AbsPath.from("/session/terret-1") match
-        case Left(AbsPathError.NotAbsolute) => assertTrue(false)
-        case Left(AbsPathError.Illegal)     => assertTrue(false)
+        case Left(AbsPathError.NotAbsolute) => ZIO.succeed(assertTrue(false))
+        case Left(AbsPathError.Illegal)     => ZIO.succeed(assertTrue(false))
         case Right(temp)                    =>
-          val agent = new HashMap[String, String]
-          agent.put(SessionLaunch.TmpDir, "/tmp/agent")
-          agent.put(SessionLaunch.JdkOptions, "-Djava.io.tmpdir=/tmp/agent")
-          agent.put(SessionLaunch.JavaToolOptions, "-Djava.io.tmpdir=/tmp/agent -Xmx1m")
-          agent.put("PATH", "/bin")
-          val pinned = SessionLaunch.env(temp, Some("-Xmx32m")) +
-            (SessionLaunch.JavaToolOptions -> "-Djava.io.tmpdir=/tmp/pinned")
-          SessionLaunch.install(agent, pinned)
-          val jdk  = Option(agent.get(SessionLaunch.JdkOptions)).getOrElse("")
-          val flag = s"""-Djava.io.tmpdir="${temp.text}""""
-          assertTrue(
-            Option(agent.get(SessionLaunch.TmpDir)).contains(temp.text),
-            jdk.endsWith(flag) && jdk.contains("-Xmx32m"),
-            Option(agent.get(SessionLaunch.JavaToolOptions)).isEmpty,
-            Option(agent.get("PATH")).contains("/bin"),
-          )
+          ZIO.attemptBlocking {
+            val agent = new HashMap[String, String]
+            agent.put(SessionLaunch.TmpDir, "/tmp/agent")
+            agent.put(SessionLaunch.JdkOptions, "-Djava.io.tmpdir=/tmp/agent")
+            agent.put(SessionLaunch.JavaToolOptions, "-Djava.io.tmpdir=/tmp/agent -Xmx1m")
+            agent.put("PATH", "/bin")
+            val pinned = SessionLaunch.env(temp, Some("-Xmx32m")) +
+              (SessionLaunch.JavaToolOptions -> "-Djava.io.tmpdir=/tmp/pinned")
+            SessionLaunch.install(agent, pinned)
+            val jdk  = Option(agent.get(SessionLaunch.JdkOptions)).getOrElse("")
+            val flag = s"""-Djava.io.tmpdir="${temp.text}""""
+            assertTrue(
+              Option(agent.get(SessionLaunch.TmpDir)).contains(temp.text),
+              jdk.endsWith(flag) && jdk.contains("-Xmx32m"),
+              Option(agent.get(SessionLaunch.JavaToolOptions)).isEmpty,
+              Option(agent.get("PATH")).contains("/bin"),
+            )
+          }.orDie
     },
     test("each agent spawn has its own temp directory and no JAVA_TOOL_OPTIONS") {
       writableTemp {
@@ -220,22 +223,38 @@ object SessionLaunchSpec extends ZIOSpecDefault:
     case Moved(previous: Option[String])
 
   private def pointTmp: UIO[TmpPoint] =
-    ZIO.attemptBlocking {
-      val current = Option(System.getProperty("java.io.tmpdir")).filter(_.nonEmpty)
-      val parent  = current.fold(Path.of("/tmp"))(Path.of(_))
-      val probe   = parent.resolve("terret-probe-" + System.nanoTime)
-      val open    =
-        try
-          Files.createDirectory(probe)
-          Files.deleteIfExists(probe)
-        catch case _: IOException | _: SecurityException | _: java.nio.file.InvalidPathException => false
-      if open then TmpPoint.Kept
-      else
-        val base = Path.of("target", "session-launch-tmp").toAbsolutePath.normalize
-        Files.createDirectories(base)
-        System.setProperty("java.io.tmpdir", base.toString)
-        TmpPoint.Moved(current)
-    }.orDie
+    ZIO
+      .attemptBlocking {
+        val current = Option(System.getProperty("java.io.tmpdir")).filter(_.nonEmpty)
+        val parent  = current.fold(Path.of("/tmp"))(Path.of(_))
+        (current, parent.resolve("terret-probe-" + System.nanoTime))
+      }
+      .orDie
+      .flatMap { (current, probe) =>
+        writable(probe).flatMap {
+          case true  => ZIO.succeed(TmpPoint.Kept)
+          case false =>
+            ZIO.attemptBlocking {
+              val base = Path.of("target", "session-launch-tmp").toAbsolutePath.normalize
+              Files.createDirectories(base)
+              System.setProperty("java.io.tmpdir", base.toString)
+              TmpPoint.Moved(current)
+            }.orDie
+        }
+      }
+
+  private def writable(probe: Path): UIO[Boolean] =
+    ZIO
+      .attemptBlocking {
+        Files.createDirectory(probe)
+        Files.deleteIfExists(probe)
+      }
+      .unit
+      .refineOrDie {
+        case _: IOException | _: SecurityException | _: InvalidPathException => ()
+      }
+      .as(true)
+      .orElseSucceed(false)
 
   private def restoreTmp(point: TmpPoint): UIO[Unit] =
     ZIO.attemptBlocking {

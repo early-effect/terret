@@ -1,6 +1,6 @@
 package terret.proc
 
-import zio.{IO, Scope, UIO, ZIO}
+import zio.{Exit, IO, Scope, UIO, ZIO}
 
 import java.io.IOException
 import java.nio.file.attribute.{PosixFileAttributes, PosixFilePermissions}
@@ -17,7 +17,7 @@ object PrivateDir:
   private val ownerOnly = PosixFilePermissions.fromString("rwx------")
 
   def open(parent: Path): IO[PrivateDirError, Path] =
-    ZIO.attemptBlocking(create(parent)).refineOrDie(failed).flatMap(ZIO.fromEither)
+    create(parent).flatMap(accept)
 
   def openDefault: IO[PrivateDirError, Path] =
     ZIO
@@ -25,7 +25,7 @@ object PrivateDir:
         val raw = Option(System.getProperty("java.io.tmpdir")).filter(_.nonEmpty).getOrElse("/tmp")
         Path.of(raw)
       }
-      .refineOrDie(failed)
+      .refineOrDie(refused)
       .flatMap(open)
 
   /** The directory is removed when `Scope` closes, including when the acquire is interrupted. */
@@ -37,39 +37,42 @@ object PrivateDir:
       ZIO.logWarning(s"private directory was not removed: $dir")
     }
 
-  private def create(parent: Path): Either[PrivateDirError, Path] =
-    val made =
-      try
+  private def create(parent: Path): IO[PrivateDirError, (Path, Path)] =
+    ZIO
+      .attemptBlocking {
         Files.createDirectories(parent)
         val parentReal = parent.toRealPath()
         val attrs      = PosixFilePermissions.asFileAttribute(ownerOnly)
         val dir        = Files.createTempDirectory(parentReal, "terret-", attrs)
-        Right((parentReal, dir))
-      catch case err if failed.isDefinedAt(err) => Left(failed(err))
-    made.flatMap(accept)
+        (parentReal, dir)
+      }
+      .refineOrDie(refused)
 
   /** Mode 0700 is the create mode. A later chmod is a window, and `toRealPath` would follow a swapped link. */
-  private def accept(made: (Path, Path)): Either[PrivateDirError, Path] =
+  private def accept(made: (Path, Path)): IO[PrivateDirError, Path] =
     val (parent, dir) = made
-    read(dir) match
-      case None =>
-        DirTree.remove(dir)
-        Left(PrivateDirError.Unavailable)
-      case Some(stat) =>
-        val ok = !stat.isSymbolicLink && stat.isDirectory && stat.permissions == ownerOnly && inside(parent, dir)
-        if ok then Right(dir)
-        else
-          DirTree.remove(dir)
-          Left(PrivateDirError.Unavailable)
+    val checked =
+      read(dir).flatMap { stat =>
+        if sound(stat) && inside(parent, dir) then ZIO.succeed(dir)
+        else ZIO.fail(PrivateDirError.Unavailable)
+      }
+    checked.onExit {
+      case Exit.Success(_) => ZIO.unit
+      case Exit.Failure(_) => remove(dir)
+    }
 
-  private def read(dir: Path): Option[PosixFileAttributes] =
-    try Some(Files.readAttributes(dir, classOf[PosixFileAttributes], LinkOption.NOFOLLOW_LINKS))
-    catch case _: IOException | _: SecurityException | _: UnsupportedOperationException => None
+  private def read(dir: Path): IO[PrivateDirError, PosixFileAttributes] =
+    ZIO
+      .attemptBlocking(Files.readAttributes(dir, classOf[PosixFileAttributes], LinkOption.NOFOLLOW_LINKS))
+      .refineOrDie(refused)
+
+  private def sound(stat: PosixFileAttributes): Boolean =
+    !stat.isSymbolicLink && stat.isDirectory && stat.permissions == ownerOnly
 
   private def inside(parent: Path, child: Path): Boolean =
     child.startsWith(parent) && child.getNameCount > parent.getNameCount
 
-  private val failed: PartialFunction[Throwable, PrivateDirError] =
+  private val refused: PartialFunction[Throwable, PrivateDirError] =
     case _: IOException | _: SecurityException | _: InvalidPathException | _: UnsupportedOperationException =>
       PrivateDirError.Unavailable
 end PrivateDir

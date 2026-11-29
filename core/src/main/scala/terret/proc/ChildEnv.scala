@@ -66,9 +66,6 @@ object ChildEnv:
   def inherited(env: JMap[String, String]): Option[String] =
     Option(env.get(JdkOptions)).map(_.trim).filter(_.nonEmpty)
 
-  def inherited: Option[String] =
-    Option(System.getenv(JdkOptions)).map(_.trim).filter(_.nonEmpty)
-
   private def quoted(raw: String): String =
     val escaped = raw.flatMap {
       case '\\' => "\\\\"
