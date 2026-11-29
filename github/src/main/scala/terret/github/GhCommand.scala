@@ -14,10 +14,23 @@ final case class GhOutput(code: Int, stdout: String, stderr: String)
 trait GhCommand:
   def execute(argv: Chunk[String], cwd: Workspace, stdin: Option[String]): IO[GhError, GhOutput]
 
-  /** `gh` against github.com. Git config stays so the repository can be named. Token env does not. */
+  /** `gh` against github.com. Git config stays. Token env does not. */
   def executePinned(argv: Chunk[String], cwd: Workspace, stdin: Option[String]): IO[GhError, GhOutput]
 
-  /** Git with workspace config, global config, and credential env removed. `extra` may set `GIT_DIR`. */
+  /** `gh` with the service environment. Git location variables are removed. `repo` is `GH_REPO`.
+    *
+    * The cwd is the caller's. A push lookup passes a directory that is not the session workspace, so the workspace
+    * remote is not opened. This does not run under the session sandbox.
+    */
+  def executeHost(
+      argv: Chunk[String],
+      cwd: Workspace,
+      stdin: Option[String],
+      repo: String,
+      extra: Map[String, String],
+  ): IO[GhError, GhOutput]
+
+  /** Git with workspace config and global config removed. `extra` may set `GIT_DIR`. The service token stays. */
   def executeIsolated(
       argv: Chunk[String],
       cwd: Workspace,
@@ -40,6 +53,7 @@ object GhCommand:
   private enum Mode:
     case Plain
     case Pinned
+    case Host(repo: String, extra: Map[String, String])
     case Isolated(extra: Map[String, String])
 
   private final class Jdk(project: Option[Path]) extends GhCommand:
@@ -48,6 +62,15 @@ object GhCommand:
 
     def executePinned(argv: Chunk[String], cwd: Workspace, stdin: Option[String]): IO[GhError, GhOutput] =
       spawn(argv, cwd, stdin, Mode.Pinned)
+
+    def executeHost(
+        argv: Chunk[String],
+        cwd: Workspace,
+        stdin: Option[String],
+        repo: String,
+        extra: Map[String, String],
+    ): IO[GhError, GhOutput] =
+      spawn(argv, cwd, stdin, Mode.Host(repo, extra))
 
     def executeIsolated(
         argv: Chunk[String],
@@ -99,6 +122,10 @@ object GhCommand:
               val pinned = PushEnv.pinGh(Map.from(env.asScala))
               env.clear()
               pinned.foreach((key, value) => env.put(key, value))
+            case Mode.Host(repo, extra) =>
+              val hosted = PushEnv.host(Map.from(env.asScala), repo, extra)
+              env.clear()
+              hosted.foreach((key, value) => env.put(key, value))
             case Mode.Isolated(extra) =>
               val isolated = PushEnv.isolate(Map.from(env.asScala), extra)
               env.clear()

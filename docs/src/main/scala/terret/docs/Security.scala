@@ -51,13 +51,17 @@ Point cloudflared at the tunnel port, not 8080.
 `/cancel`, `/resume`, and `POST /watch/open`. The local listener does not serve them.
 
 `gh_push` needs the gh write grant. It pushes only the session's current branch to the same branch
-on origin, over HTTPS, and terret runs that git process itself. The gh token stays in the credential
-helper terret already holds. It is not placed in the sandbox, the command arguments, the child
-environment, a workspace file, git config, or a milestone. The push URL is built as
+on origin, over HTTPS. Terret runs `gh` and `git` for that push itself, not inside the session
+sandbox. `gh` sees the service environment the other gh tools use, from a directory that is not the
+session workspace, and git is told not to search above that directory. Fetch and push set `GIT_DIR`
+to a temporary bare repository, ignore git config and askpass, and keep the service token for the
+credential helper. The token is not placed in the session sandbox, the command arguments, a workspace
+file, git config, or a milestone. The push URL is built as
 `https://github.com/<owner>/<repo>.git` from `terret.github.repo`, not from the workspace remote.
 A tampered `origin` cannot choose another repository. An unset `terret.github.repo` refuses the
-push. `remote.pushurl`, `url.*.insteadOf`, hooks, and `core.sshCommand` in the workspace are not
-used for that process.
+push because the repository is not configured. A failed lookup refuses the push and includes gh's
+error with secrets redacted. `remote.pushurl`, `url.*.insteadOf`, hooks, and `core.sshCommand` in
+the workspace are not used for that process.
 The tool refuses a detached HEAD, `main`, the default branch, a protected branch, and any update
 that is not a fast-forward. If the protection lookup fails, the push is refused. There is no force
 push.

@@ -1,5 +1,7 @@
 package terret.github
 
+import terret.redact.Redact
+
 /** Why a gh operation did not finish. `Failed.detail` is already redacted. */
 enum GhError:
   case NotGranted(grant: GhGrant, op: String)
@@ -22,29 +24,51 @@ enum GhProblem:
   case Protected
   case NotFastForward
   case Force
-  case Lookup
+  case Lookup(detail: String)
+  case Unresolved(detail: String)
   case Repo
   case Sha
 
   /** Text returned to the caller. It does not include a credential. */
   def message: String = this match
-    case Limit(value)   => s"limit $value is outside 1..30"
-    case Number(value)  => s"number $value is not positive"
-    case Run(value)     => s"run $value is not positive"
-    case Title          => "title is empty or too long"
-    case Body           => "body is empty or too long"
-    case Branch(_)      => "branch name is not allowed"
-    case Detached       => "HEAD is detached"
-    case GitDir         => "git dir is outside the project"
-    case Main           => "refusing to push main"
-    case DefaultBranch  => "refusing to push the default branch"
-    case Protected      => "refusing to push a protected branch"
-    case NotFastForward => "refusing a non-fast-forward push"
-    case Force          => "refusing a force push"
-    case Lookup         => "refusing to push because branch protection could not be checked"
-    case Repo           =>
-      "refusing to push because the GitHub repository is not configured or could not be resolved"
-    case Sha => "commit sha is not valid"
+    case Limit(value)       => s"limit $value is outside 1..30"
+    case Number(value)      => s"number $value is not positive"
+    case Run(value)         => s"run $value is not positive"
+    case Title              => "title is empty or too long"
+    case Body               => "body is empty or too long"
+    case Branch(_)          => "branch name is not allowed"
+    case Detached           => "HEAD is detached"
+    case GitDir             => "git dir is outside the project"
+    case Main               => "refusing to push main"
+    case DefaultBranch      => "refusing to push the default branch"
+    case Protected          => "refusing to push a protected branch"
+    case NotFastForward     => "refusing a non-fast-forward push"
+    case Force              => "refusing a force push"
+    case Lookup(detail)     => GhProblem.told("refusing to push because branch protection could not be checked", detail)
+    case Unresolved(detail) =>
+      GhProblem.told("refusing to push because the GitHub repository lookup failed", detail)
+    case Repo => "refusing to push because the GitHub repository is not configured"
+    case Sha  => "commit sha is not valid"
+end GhProblem
+
+object GhProblem:
+  val NotARepository: String = "response was not a repository"
+  val NotABranch: String     = "response was not a branch"
+  val BadTip: String         = "remote tip is not a sha"
+  val Cap: Int               = 400
+
+  /** Redacted process text. A token does not survive. The result is one capped line. */
+  def detail(stderr: String, stdout: String): String =
+    val raw  = if stderr.nonEmpty then stderr else stdout
+    val flat = Redact
+      .text(raw)
+      .map(ch => if ch == '\n' || ch == '\t' || ch == '\r' then ' ' else ch)
+      .filter(_ >= ' ')
+      .trim
+    if flat.length <= Cap then flat else flat.substring(0, Cap)
+
+  private def told(base: String, detail: String): String =
+    if detail.isEmpty then base else s"$base: $detail"
 end GhProblem
 
 enum GhGrant:

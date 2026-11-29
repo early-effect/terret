@@ -161,7 +161,8 @@ enum WireGhProblem derives Schema, JsonCodec:
   case Protected
   case NotFastForward
   case Force
-  case Lookup
+  case Lookup(detail: String)
+  case Unresolved(detail: String)
   case Repo
   case Sha
 
@@ -232,22 +233,23 @@ object JobFailure:
 
   private def wireProblem(problem: GhProblem): WireGhProblem =
     problem match
-      case GhProblem.Limit(value)   => WireGhProblem.Limit(value)
-      case GhProblem.Number(value)  => WireGhProblem.Number(value)
-      case GhProblem.Run(value)     => WireGhProblem.Run(value)
-      case GhProblem.Title          => WireGhProblem.Title
-      case GhProblem.Body           => WireGhProblem.Body
-      case GhProblem.Branch(raw)    => WireGhProblem.Branch(raw)
-      case GhProblem.Detached       => WireGhProblem.Detached
-      case GhProblem.GitDir         => WireGhProblem.GitDir
-      case GhProblem.Main           => WireGhProblem.Main
-      case GhProblem.DefaultBranch  => WireGhProblem.DefaultBranch
-      case GhProblem.Protected      => WireGhProblem.Protected
-      case GhProblem.NotFastForward => WireGhProblem.NotFastForward
-      case GhProblem.Force          => WireGhProblem.Force
-      case GhProblem.Lookup         => WireGhProblem.Lookup
-      case GhProblem.Repo           => WireGhProblem.Repo
-      case GhProblem.Sha            => WireGhProblem.Sha
+      case GhProblem.Limit(value)       => WireGhProblem.Limit(value)
+      case GhProblem.Number(value)      => WireGhProblem.Number(value)
+      case GhProblem.Run(value)         => WireGhProblem.Run(value)
+      case GhProblem.Title              => WireGhProblem.Title
+      case GhProblem.Body               => WireGhProblem.Body
+      case GhProblem.Branch(raw)        => WireGhProblem.Branch(raw)
+      case GhProblem.Detached           => WireGhProblem.Detached
+      case GhProblem.GitDir             => WireGhProblem.GitDir
+      case GhProblem.Main               => WireGhProblem.Main
+      case GhProblem.DefaultBranch      => WireGhProblem.DefaultBranch
+      case GhProblem.Protected          => WireGhProblem.Protected
+      case GhProblem.NotFastForward     => WireGhProblem.NotFastForward
+      case GhProblem.Force              => WireGhProblem.Force
+      case GhProblem.Lookup(detail)     => WireGhProblem.Lookup(detail)
+      case GhProblem.Unresolved(detail) => WireGhProblem.Unresolved(detail)
+      case GhProblem.Repo               => WireGhProblem.Repo
+      case GhProblem.Sha                => WireGhProblem.Sha
 
   /** Diagnostic text. Callers do not branch on it. */
   private def detail(error: FindError): String =

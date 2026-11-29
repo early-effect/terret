@@ -1,14 +1,18 @@
 package terret.github
 
-/** Environment for a push child. Inherited credentials and git rewrites are removed. Nothing here is a token. */
+/** Environment for a push child.
+  *
+  * `host` keeps the service environment the other gh tools see, including the token. `isolate` drops git config
+  * rewrites and askpass for fetch and push, and keeps that token so `gh auth git-credential` can read it. The token is
+  * not an argument. The session sandbox does not receive either map.
+  */
 object PushEnv:
   val ghHost: String = "github.com"
 
+  /** Git stops searching for a repository at this directory. */
+  val ceiling: String = "GIT_CEILING_DIRECTORIES"
+
   val drop: Set[String] = Set(
-    "GH_TOKEN",
-    "GITHUB_TOKEN",
-    "GH_ENTERPRISE_TOKEN",
-    "GITHUB_PAT",
     "GH_HOST",
     "GIT_ASKPASS",
     "SSH_ASKPASS",
@@ -31,12 +35,6 @@ object PushEnv:
     "GIT_NAMESPACE",
     "GIT_CONFIG_GLOBAL",
     "GIT_CONFIG_SYSTEM",
-    "http_proxy",
-    "https_proxy",
-    "HTTP_PROXY",
-    "HTTPS_PROXY",
-    "ALL_PROXY",
-    "all_proxy",
   )
 
   val pin: Map[String, String] = Map(
@@ -54,9 +52,27 @@ object PushEnv:
   def isolate(inherited: Map[String, String], extra: Map[String, String]): Map[String, String] =
     inherited.filterNot((key, _) => dropped(key)) ++ pin ++ extra.filterNot((key, _) => dropped(key) && !extraKeep(key))
 
-  /** `gh` still has to read the workspace remote to name the repository. The host and the token env do not. */
+  /** Service environment for `gh`, plus `GH_HOST` and `GH_REPO`. A parent git dir cannot select the workspace. */
+  def host(inherited: Map[String, String], repo: String, extra: Map[String, String]): Map[String, String] =
+    inherited.filterNot((key, _) => hostHide(key)) ++ hostPin(repo) ++ extra.filterNot((key, _) => hostHide(key))
+
+  /** `gh` against github.com with git config left in place. Token env does not survive this map. */
   def pinGh(inherited: Map[String, String]): Map[String, String] =
     inherited.filterNot((key, _) => ghDrop(key)) + ("GH_HOST" -> ghHost)
+
+  private def hostPin(repo: String): Map[String, String] =
+    Map(
+      "GH_HOST"               -> ghHost,
+      "GH_REPO"               -> repo,
+      "GH_PROMPT_DISABLED"    -> "1",
+      "GH_NO_UPDATE_NOTIFIER" -> "1",
+      "GH_FORCE_TTY"          -> "0",
+      "GH_PAGER"              -> "",
+      "PAGER"                 -> "",
+    )
+
+  private def hostHide(key: String): Boolean =
+    key == "GIT_DIR" || key == "GIT_WORK_TREE" || key == "GIT_COMMON_DIR" || key == "GH_REPO" || key == "GH_HOST"
 
   def dropped(key: String): Boolean =
     drop.contains(key) || key.startsWith("GIT_CONFIG_KEY_") || key.startsWith("GIT_CONFIG_VALUE_")
