@@ -269,6 +269,48 @@ object ShellSandboxSpec extends ZIOSpecDefault:
         case Left(AbsPathError.NotAbsolute) => assertTrue(false)
         case Left(AbsPathError.Illegal)     => assertTrue(false)
     },
+    test("a session temp stays inside the real parent when that parent is a link") {
+      ZIO.scoped {
+        ZIO.acquireRelease(TestHome.scratch("session-link"))(TestHome.delete).flatMap { root =>
+          for
+            real <- ZIO.attemptBlocking {
+              val dir = root.resolve("real")
+              Files.createDirectories(dir)
+              dir.toRealPath()
+            }.orDie
+            link <- ZIO.attemptBlocking {
+              val path = root.resolve("link")
+              Files.createSymbolicLink(path, real)
+              path
+            }.orDie
+            made  <- SessionTemp.open(link)
+            perms <- ZIO.attemptBlocking(Files.getPosixFilePermissions(made)).orDie
+            plain <- ZIO.attemptBlocking(Files.isDirectory(made, LinkOption.NOFOLLOW_LINKS)).orDie
+          yield assertTrue(
+            made.startsWith(real),
+            !made.startsWith(link),
+            perms == PosixFilePermissions.fromString("rwx------"),
+            plain,
+          )
+        }
+      }
+    },
+    test("a created session temp is a real directory at mode 0700") {
+      ZIO.scoped {
+        ZIO.acquireRelease(TestHome.scratch("session-real"))(TestHome.delete).flatMap { parent =>
+          for
+            made  <- SessionTemp.open(parent)
+            real  <- ZIO.attemptBlocking(made.toRealPath()).orDie
+            link  <- ZIO.attemptBlocking(Files.isSymbolicLink(made)).orDie
+            perms <- ZIO.attemptBlocking(Files.getPosixFilePermissions(made)).orDie
+          yield assertTrue(
+            real == made,
+            !link,
+            perms == PosixFilePermissions.fromString("rwx------"),
+          )
+        }
+      }
+    },
     test("a session temp directory is private and removed without following links") {
       ZIO.scoped {
         ZIO.acquireRelease(TestHome.scratch("session-temp"))(TestHome.delete).flatMap { parent =>
@@ -427,7 +469,14 @@ object ShellSandboxSpec extends ZIOSpecDefault:
       token   <- sandbox.run(Chunk("/bin/sh", "-c", """printf %s "$GH_TOKEN""""), noWrites)
       devNull <- sandbox.run(Chunk("/bin/sh", "-c", "printf x > /dev/null"), noWrites)
       tempDir <- sandbox.run(Chunk("/bin/sh", "-c", """printf %s "$TMPDIR""""), noWrites)
-      toolOpt <- sandbox.run(Chunk("/bin/sh", "-c", """printf %s "$JAVA_TOOL_OPTIONS""""), noWrites)
+      toolOpt <- sandbox.run(
+        Chunk(
+          "/bin/sh",
+          "-c",
+          """printf '%s\n%s\n%s\n%s' "$JDK_JAVA_OPTIONS" "$JAVA_TOOL_OPTIONS" "$TMP" "$TEMP"""",
+        ),
+        noWrites,
+      )
       touched <- sandbox.run(Chunk("/bin/sh", "-c", """touch "$TMPDIR/ok""""), noWrites)
       dir     = Path.of(tempDir.stdout)
       parent  = Option(dir.getParent).getOrElse(dir)
@@ -436,6 +485,7 @@ object ShellSandboxSpec extends ZIOSpecDefault:
       okFile   <- ZIO.attemptBlocking(Files.exists(dir.resolve("ok"))).orDie
       sibFile  <- ZIO.attemptBlocking(Files.exists(sibling)).orDie
       quiet    <- sandbox.profile(noWrites)
+      jdkPrior <- zio.System.env(SessionLaunch.JdkOptions).orElseSucceed(None)
       handle   <- sandbox.start(Chunk("/bin/sleep", "5"), noWrites, 1000, DenialTag.probe)
       _        <- handle.kill
       _        <- handle.awaitExit
@@ -447,7 +497,12 @@ object ShellSandboxSpec extends ZIOSpecDefault:
       val tmpWrite = "(allow file-write* (subpath \"" + tempDir.stdout + "\"))"
       val parRead  = "(allow file-read* (subpath \"" + parent.toString + "\"))"
       val parWrite = "(allow file-write* (subpath \"" + parent.toString + "\"))"
-      val jvmTmp   = s"""-Djava.io.tmpdir="${tempDir.stdout}""""
+      val pinned   = SessionLaunch.appendJdk(jdkPrior.map(_.trim).filter(_.nonEmpty), tempDir.stdout)
+      val fields   = toolOpt.stdout.split("\n", -1)
+      val jdkLine  = fields.lift(0)
+      val javaLine = fields.lift(1)
+      val tmpLine  = fields.lift(2)
+      val tempLine = fields.lift(3)
       assertTrue(
         !closed.contains(outsideFile.toString),
         !closedLn.contains("(allow network*)"),
@@ -472,7 +527,12 @@ object ShellSandboxSpec extends ZIOSpecDefault:
         quiet.contains(tmpWrite),
         !quietLn.contains(parRead),
         !quietLn.contains(parWrite),
-        toolOpt.stdout == jvmTmp,
+        jdkLine.contains(pinned),
+      ) && assertTrue(
+        javaLine.contains(""),
+        tmpLine.contains(tempDir.stdout),
+        tempLine.contains(tempDir.stdout),
+        toolOpt.code == 0,
       ) && assertTrue(
         touched.code == 0,
         okFile,

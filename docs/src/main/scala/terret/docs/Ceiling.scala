@@ -42,9 +42,14 @@ not granted, and `Library` and `.cache` themselves are not granted. `~/.m2/setti
 `~/.m2/settings-security.xml`, and `~/.ivy2/.credentials` stay unreadable and unwritable. The rest of
 a granted cache is readable, so a command with `Network` can still send other files in it. A command
 with the cache write can change a cache that a later unsandboxed build trusts, and it can delete a
-granted cache directory. Each sandbox gets its own temp directory, mode 0700, and may read and write
-only that directory, even without `WriteWorkspace`. The directory is removed when the sandbox's scope
-closes. `/tmp`, `/private/tmp`, and `/var/folders` are not granted. A linked worktree keeps its
+granted cache directory. Each session gets its own temp directory, created in one step at mode 0700,
+and may read and write only that directory, even without `WriteWorkspace`. A symlink at that path is
+not followed. `TMPDIR`, `TMP`, and `TEMP` are that directory. `JDK_JAVA_OPTIONS` appends
+`-Djava.io.tmpdir` for it after any options already set. `JAVA_TOOL_OPTIONS` is removed. A
+`-Djava.io.tmpdir` on the java command line is later and is accepted, because that other path is not
+granted. The directory is removed when the harness scope closes. The agent process gets a different
+directory, removed when that process is destroyed. `/tmp`, `/private/tmp`, and `/var/folders` are not
+granted. A linked worktree keeps its
 checkout in the workspace and its git data elsewhere. When the worktree admin directory and the
 common git directory both resolve, symlinks included, strictly inside the project root, the profile
 grants those paths and no other common-dir path. The project root is `terret.root` when it is set.

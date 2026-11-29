@@ -21,7 +21,24 @@ refuses it. A linked worktree may also read and write its admin directory and th
 `objects`, `refs`, `logs`, `packed-refs`, and `packed-refs.lock`. Those writes require `WriteWorkspace`, and every
 path has to resolve strictly inside the project root. `hooks` and the common `HEAD` stay
 read-only. A path outside the project root is not granted, and the main checkout's files are not
-granted. Grok's own process is not sandboxed.
+granted. Grok's own process is not sandboxed. Each process terret spawns for that agent gets its
+own temp directory, not the session's, and that directory is removed when the process is destroyed.
+
+Each session gets its own temp directory, mode 0700, created in one step when the session opens and
+removed when the harness scope closes. A symlink at that path is not followed. `TMPDIR`, `TMP`, and `TEMP`
+are that directory. `JDK_JAVA_OPTIONS` keeps any options already set and appends `-Djava.io.tmpdir`
+for the directory, so the last flag in that variable is the session one. An unclosed quote in the
+inherited options is closed first. `JAVA_TOOL_OPTIONS` is removed from the agent and from the
+session shell, so it cannot name another directory. An inherited `TMPDIR` or `JDK_JAVA_OPTIONS`
+does not replace terret's values. A `-Djava.io.tmpdir` on the java command itself is later and
+replaces the variable. That is accepted: the seatbelt still does not grant that other path, and
+terret does not rewrite the command. A dsh child gets the same allowlist as the session shell:
+`PATH`, `LANG`, the git config nulls, and those temp variables. Its directory is created at mode
+0700 for that spawn and removed when the spawn's scope closes. `JAVA_TOOL_OPTIONS` is not copied.
+The same command-line `-Djava.io.tmpdir` is later and is accepted, and terret does not rewrite the
+command. Terret writes these variables itself. `/tmp`, `/private/tmp`,
+and `/var/folders` are not granted.
+The key and the gh token are not written there.
 
 Each command's deny-default rule carries a message tag, `terret:<id>:<nonce>`. One server-scoped
 `log stream` reads sandbox denials and keeps a line only when that tag belongs to a live command.

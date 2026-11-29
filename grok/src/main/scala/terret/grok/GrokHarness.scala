@@ -29,8 +29,7 @@ final class GrokHarness private (
     hosts: HostAllowlist,
     readRoots: Chunk[Workspace],
     files: FileRoots,
-    sandbox: ShellSandbox,
-    terminals: ShellTerminals,
+    sandboxes: SessionSandboxes,
 ) extends Harness:
 
   def open(
@@ -96,9 +95,10 @@ final class GrokHarness private (
     }
 
   def close: UIO[Unit] =
-    terminals.shutdown *> sessions.get.zip(gates.get).flatMap { (rows, open) =>
+    sessions.get.zip(gates.get).flatMap { (rows, open) =>
       ZIO.foreachDiscard(rows) { (id, slot) =>
         slot.hostCancel.set(true) *>
+          slot.terminals.shutdown *>
           ZIO.foreachDiscard(open.get(id))(_.succeed(())) *>
           ZIO.foreachDiscard(slot.pipe) { pipe =>
             pipe.write(Wire.notify("session/cancel", Json.Obj("sessionId" -> Json.Str(id.value)))).ignore *>
@@ -124,12 +124,13 @@ final class GrokHarness private (
       refusals   <- Ref.make(Map.empty[String, String])
       printed    <- Ref.make(Map.empty[String, String])
       hostCancel <- Ref.make(false)
+      bound      <- bindSession
       _          <- journal.open(id)
       _          <- sessions.update(
         _.updated(
           id,
           GrokHarness.Slot
-            .empty(workspace, ceiling, policy, names, refusals, printed, hostCancel)
+            .empty(workspace, ceiling, policy, names, refusals, printed, hostCancel, bound.sandbox, bound.terminals)
             .copy(network = network, model = model, grants = grants),
         )
       )
@@ -154,12 +155,13 @@ final class GrokHarness private (
         refusals   <- Ref.make(Map.empty[String, String])
         printed    <- Ref.make(Map.empty[String, String])
         hostCancel <- Ref.make(false)
+        bound      <- bindSession
         _          <- journal.open(id)
         _          <- sessions.update(
           _.updated(
             id,
             GrokHarness.Slot
-              .empty(workspace, ceiling, policy, names, refusals, printed, hostCancel)
+              .empty(workspace, ceiling, policy, names, refusals, printed, hostCancel, bound.sandbox, bound.terminals)
               .copy(
                 pipe = Some(pipe),
                 nextId = 3,
@@ -319,9 +321,20 @@ final class GrokHarness private (
       slot.hostCancel,
       McpAccess(slot.grants, slot.mcpServers.map(_.server).toSet),
       slot.network,
-      sandbox,
-      terminals,
+      slot.sandbox,
+      slot.terminals,
     )
+
+  private def bindSession: IO[HarnessFailure, SessionBound] =
+    scope.extend(sandboxes.open).mapError(sandboxOpened).tap { bound =>
+      // Shutdown is registered after the temp directory, so a scope close kills commands before removing it.
+      scope.addFinalizer(bound.terminals.shutdown)
+    }
+
+  private def sandboxOpened(error: SandboxError): HarnessFailure =
+    error match
+      case SandboxError.Unavailable | SandboxError.BadPath(_) | SandboxError.Rejected | SandboxError.TooLarge =>
+        HarnessFailure.Protocol(ProtocolFault.Incomplete)
 
   private def grantsOf(tools: SessionTools): McpPolicy =
     tools match
@@ -350,6 +363,8 @@ object GrokHarness:
       refusals: Ref[Map[String, String]],
       printed: Ref[Map[String, String]],
       hostCancel: Ref[Boolean],
+      sandbox: ShellSandbox,
+      terminals: ShellTerminals,
       mcpServers: Chunk[McpServer] = Chunk.empty,
       network: NetworkPolicy = NetworkPolicy.empty,
       model: Option[ModelKey] = None,
@@ -365,6 +380,8 @@ object GrokHarness:
         refusals: Ref[Map[String, String]],
         printed: Ref[Map[String, String]],
         hostCancel: Ref[Boolean],
+        sandbox: ShellSandbox,
+        terminals: ShellTerminals,
     ): Slot =
       Slot(
         workspace,
@@ -377,6 +394,8 @@ object GrokHarness:
         refusals,
         printed,
         hostCancel,
+        sandbox = sandbox,
+        terminals = terminals,
       )
 
   def make(
@@ -394,12 +413,40 @@ object GrokHarness:
       sandbox: ShellSandbox,
       denials: SandboxLog = SandboxLog.quiet,
   ): ZIO[Scope, Nothing, GrokHarness] =
+    build(
+      config,
+      spawner,
+      acp,
+      SessionSandboxes.shared(sandbox, denials),
+      writeRoots,
+      mcp,
+      catalog,
+      hosts,
+      milestones,
+      journalBound,
+      readRoots,
+      files,
+    )
+
+  private[grok] def build(
+      config: GrokConfig,
+      spawner: Spawner,
+      acp: AcpOpen,
+      sandboxes: SessionSandboxes,
+      writeRoots: Chunk[Workspace] = Chunk.empty,
+      mcp: McpPolicy = McpPolicy.empty,
+      catalog: McpCatalog = McpCatalog.empty,
+      hosts: HostAllowlist = HostAllowlist.closed,
+      milestones: MilestoneSink = MilestoneSink.discard,
+      journalBound: JournalBound = JournalBound.default,
+      readRoots: Chunk[Workspace] = Chunk.empty,
+      files: FileRoots = FileRoots.live,
+  ): ZIO[Scope, Nothing, GrokHarness] =
     for
-      scope     <- ZIO.scope
-      sessions  <- Ref.make(Map.empty[SessionId, Slot])
-      gates     <- Ref.make(Map.empty[SessionId, Promise[HarnessFailure, Unit]])
-      journal   <- Journal.make(milestones, journalBound)
-      terminals <- ShellTerminals.make(sandbox, denials)
+      scope    <- ZIO.scope
+      sessions <- Ref.make(Map.empty[SessionId, Slot])
+      gates    <- Ref.make(Map.empty[SessionId, Promise[HarnessFailure, Unit]])
+      journal  <- Journal.make(milestones, journalBound)
       harness = GrokHarness(
         config,
         spawner,
@@ -414,8 +461,7 @@ object GrokHarness:
         hosts,
         readRoots,
         files,
-        sandbox,
-        terminals,
+        sandboxes,
       )
       _ <- ZIO.addFinalizer(harness.close)
     yield harness
@@ -432,16 +478,16 @@ object GrokHarness:
       root: Option[Workspace] = None,
   ): ZLayer[Scope, SandboxError, Harness] =
     val services = ZLayer.succeed(config) ++ Spawner.layer
-    (services ++ (services >>> AcpOpen.layer) ++ ShellSandbox.layer(root.map(_.path))) >>> ZLayer.scoped {
+    (services ++ (services >>> AcpOpen.layer)) >>> ZLayer.scoped {
       for
         acp     <- ZIO.service[AcpOpen]
         spawner <- ZIO.service[Spawner]
-        sandbox <- ZIO.service[ShellSandbox]
         denials <- SandboxLog.spawn
-        harness <- make(
+        harness <- build(
           config,
           spawner,
           acp,
+          SessionSandboxes.fresh(FileRoots.home, root.map(_.path), denials),
           writeRoots,
           mcp,
           catalog,
@@ -449,8 +495,6 @@ object GrokHarness:
           milestones,
           journal,
           readRoots,
-          sandbox = sandbox,
-          denials = denials,
         )
       yield harness: Harness
     }

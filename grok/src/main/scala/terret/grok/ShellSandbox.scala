@@ -2,6 +2,7 @@ package terret.grok
 
 import terret.git.GitLayout
 import terret.permission.{Ceiling, Permission}
+import terret.proc.ChildEnv
 import terret.workspace.Workspace
 import zio.{Chunk, Fiber, IO, Promise, Ref, Scope, UIO, ZIO, ZLayer}
 
@@ -71,6 +72,11 @@ trait ShellSandbox:
   def profile(bounds: ShellBounds): IO[SandboxError, String]
   def run(argv: Chunk[String], bounds: ShellBounds): IO[SandboxError, SandboxOutput]
   def start(argv: Chunk[String], bounds: ShellBounds, limit: Int, tag: DenialTag): IO[SandboxError, SandboxHandle]
+
+  /** Temp variables for commands this sandbox runs. Empty when this value holds no directory. */
+  def launchEnv: UIO[Map[String, String]] =
+    ZIO.succeed(Map.empty)
+end ShellSandbox
 
 object ShellSandbox:
   val OutputCap: Int = 1000000
@@ -256,6 +262,14 @@ object ShellSandbox:
     val empty: Noted = Noted(None, None, Chunk.empty, None)
 
   private final class Live(home: Path, temp: AbsPath, noted: Ref[Noted], project: Option[Path]) extends ShellSandbox:
+    override def launchEnv: UIO[Map[String, String]] =
+      zio.System
+        .env(SessionLaunch.JdkOptions)
+        .orElseSucceed(None)
+        .map { prior =>
+          SessionLaunch.env(temp, prior.map(_.trim).filter(_.nonEmpty))
+        }
+
     def profile(bounds: ShellBounds): IO[SandboxError, String] =
       prepare(bounds, DenialTag.probe).map(_.text)
 
@@ -409,18 +423,10 @@ object ShellSandbox:
           val builder = new ProcessBuilder(ShellSandbox.confined(profile, argv).toList.asJava)
           builder.directory(cwd.toFile)
           builder.redirectErrorStream(combined)
-          val env  = builder.environment()
-          val path = Option(env.get("PATH")).filter(_.nonEmpty).getOrElse("/usr/bin:/bin")
-          env.clear()
-          env.put("PATH", path)
-          env.put("LANG", "C")
-          // Git exits fatal when a config file is denied. /dev/null keeps the host copies unopened.
-          env.put("GIT_CONFIG_NOSYSTEM", "1")
-          env.put("GIT_CONFIG_GLOBAL", "/dev/null")
-          env.put("GIT_CONFIG_SYSTEM", "/dev/null")
-          env.put("TMPDIR", temp.text)
-          // The JVM splits JAVA_TOOL_OPTIONS on whitespace. Quotes keep a temp path that contains a space.
-          env.put("JAVA_TOOL_OPTIONS", s"""-Djava.io.tmpdir="${temp.text}"""")
+          val env   = builder.environment()
+          val path  = Option(env.get(ChildEnv.Path)).filter(_.nonEmpty)
+          val prior = ChildEnv.inherited(env)
+          ChildEnv.replace(env, ChildEnv.allowlist(path, prior, temp.text))
           val process = builder.start()
           close(process.getOutputStream)
           process

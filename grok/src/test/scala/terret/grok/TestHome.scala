@@ -1,5 +1,6 @@
 package terret.grok
 
+import terret.proc.DirTree
 import zio.ZIO
 
 import java.io.IOException
