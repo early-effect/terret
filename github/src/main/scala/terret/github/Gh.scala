@@ -34,33 +34,33 @@ object Gh:
   def layer: ZLayer[GhCommand & PushGit, Nothing, Gh] =
     ZLayer.fromFunction(Live(_, _))
 
-  def live(project: Option[Path] = None, repo: Option[GhCoordinates] = None): ZLayer[Any, Nothing, Gh] =
-    GhCommand.layer(project) >>> fromCommand(project, repo)
-
-  private def fromCommand(project: Option[Path], repo: Option[GhCoordinates]): ZLayer[GhCommand, Nothing, Gh] =
-    ZLayer.fromFunction((command: GhCommand) => Live(command, PushGit.jdk(command, project, repo)))
+  def live(project: Option[Path] = None): ZLayer[Any, Nothing, Gh] =
+    GhCommand.layer(project) >>>
+      ZLayer.fromFunction((command: GhCommand) => Live(command, PushGit.jdk(command, project)))
 
   private final class Live(command: GhCommand, git: PushGit) extends Gh:
     def perform(op: GhOp, workspace: Workspace, access: GhAccess): IO[GhError, String] =
       if !access.allows(op.grant) then ZIO.fail(GhError.NotGranted(op.grant, op.label))
       else
-        ready(op, workspace).flatMap { invocation =>
-          command.execute(invocation.argv, workspace, invocation.stdin).flatMap { output =>
-            val stdout = Redact.text(output.stdout)
-            val stderr = Redact.text(output.stderr)
-            if op.accepts(output.code) then ZIO.succeed(stdout)
-            else ZIO.fail(GhError.Failed(output.code, if stderr.nonEmpty then stderr else stdout))
+        git.origin(workspace).flatMap { repo =>
+          ready(op, workspace, repo).flatMap { invocation =>
+            command.execute(invocation.argv, workspace, invocation.stdin).flatMap { output =>
+              val stdout = Redact.text(output.stdout)
+              val stderr = Redact.text(output.stderr)
+              if op.accepts(output.code) then ZIO.succeed(stdout)
+              else ZIO.fail(GhError.Failed(output.code, if stderr.nonEmpty then stderr else stdout))
+            }
           }
         }
 
-    private def ready(op: GhOp, workspace: Workspace): IO[GhError, Invocation] =
+    private def ready(op: GhOp, workspace: Workspace, repo: GhCoordinates): IO[GhError, Invocation] =
       op match
         case create: GhOp.PrCreate if create.head.isEmpty =>
           branch(workspace).flatMap { name =>
-            fromEither(GhArgs.prepare(create.copy(head = Some(name))))
+            fromEither(GhArgs.prepare(create.copy(head = Some(name)), repo))
           }
         case other =>
-          fromEither(GhArgs.prepare(other))
+          fromEither(GhArgs.prepare(other, repo))
 
     private def branch(workspace: Workspace): IO[GhError, String] =
       command.execute(Chunk("git", "rev-parse", "--abbrev-ref", "HEAD"), workspace, None).flatMap { output =>
@@ -114,13 +114,15 @@ object Gh:
       tip match
         case None      => ZIO.unit
         case Some(raw) =>
-          ZIO.fromEither(Sha.check(raw)).mapError(_ => GhError.BadRequest(GhProblem.Lookup(GhProblem.BadTip))).flatMap {
-            ancestor =>
+          ZIO
+            .fromEither(Sha.check(raw))
+            .mapError(_ => GhError.BadRequest(GhProblem.Lookup(GhProblem.BadTip)))
+            .flatMap { ancestor =>
               git.isAncestor(workspace, repo, branch, ancestor, commit).flatMap {
                 case true  => ZIO.unit
                 case false => ZIO.fail(GhError.BadRequest(GhProblem.NotFastForward))
               }
-          }
+            }
 
     private def refused(no: Boolean, problem: GhProblem): IO[GhError, Unit] =
       if no then ZIO.fail(GhError.BadRequest(problem)) else ZIO.unit

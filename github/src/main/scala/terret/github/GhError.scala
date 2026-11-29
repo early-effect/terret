@@ -28,6 +28,8 @@ enum GhProblem:
   case Unresolved(detail: String)
   case Formatted
   case Repo
+  case Origin
+  case NotAllowed
   case Sha
 
   /** Text returned to the caller. It does not include a credential. */
@@ -50,6 +52,8 @@ enum GhProblem:
       GhProblem.told("refusing to push because the GitHub repository lookup failed", detail)
     case Formatted          => "output had terminal formatting"
     case Repo               => "refusing to push because the GitHub repository is not configured"
+    case Origin             => "the session origin could not be determined"
+    case NotAllowed         => "the session repository is not allowed"
     case Sha                => "commit sha is not valid"
 end GhProblem
 

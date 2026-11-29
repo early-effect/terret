@@ -38,7 +38,7 @@ enum GhOp:
   case RunView(id: Long)
   case PrCreate(title: String, body: String, base: Option[String], head: Option[String])
   case PrComment(number: Int, body: String)
-  case PrMerge(number: Int, method: MergeMethod)
+  case PrMerge(number: Int, method: MergeMethod, sha: String)
   case IssueCreate(title: String, body: String)
   case IssueComment(number: Int, body: String)
 
@@ -51,14 +51,14 @@ enum GhOp:
     case RunView(_)            => "run view"
     case PrCreate(_, _, _, _)  => "pr create"
     case PrComment(_, _)       => "pr comment"
-    case PrMerge(_, _)         => "pr merge"
+    case PrMerge(_, _, _)     => "pr merge"
     case IssueCreate(_, _)     => "issue create"
     case IssueComment(_, _)    => "issue comment"
 
   def grant: GhGrant = this match
     case PrList(_, _) | PrView(_) | PrChecks(_) | IssueList(_, _) | IssueView(_) | RunView(_) =>
       GhGrant.Read
-    case PrCreate(_, _, _, _) | PrComment(_, _) | PrMerge(_, _) | IssueCreate(_, _) | IssueComment(_, _) =>
+    case PrCreate(_, _, _, _) | PrComment(_, _) | PrMerge(_, _, _) | IssueCreate(_, _) | IssueComment(_, _) =>
       GhGrant.Write
 
   /** `gh pr checks` exits 1 when a check failed and 8 while checks are pending. The JSON is still the read. */
@@ -71,7 +71,7 @@ enum GhOp:
     case RunView(_)            => code == 0
     case PrCreate(_, _, _, _)  => code == 0
     case PrComment(_, _)       => code == 0
-    case PrMerge(_, _)         => code == 0
+    case PrMerge(_, _, _)     => code == 0
     case IssueCreate(_, _)     => code == 0
     case IssueComment(_, _)    => code == 0
 end GhOp

@@ -152,6 +152,8 @@ object GitLayout:
     env.remove("GIT_COMMON_DIR")
     env.remove("GH_REPO")
     env.put("GIT_CONFIG_NOSYSTEM", "1")
+    env.put("GIT_CONFIG_GLOBAL", "/dev/null")
+    env.put("GIT_CONFIG_SYSTEM", "/dev/null")
     builder.redirectError(ProcessBuilder.Redirect.DISCARD)
     val process = builder.start()
     try

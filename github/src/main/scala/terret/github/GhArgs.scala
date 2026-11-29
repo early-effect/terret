@@ -29,7 +29,10 @@ object GhArgs:
   private val RunFields =
     "databaseId,name,status,conclusion,url,headBranch,event,displayTitle,headSha"
 
-  def prepare(op: GhOp): Either[GhProblem, Invocation] =
+  def prepare(op: GhOp, repo: GhCoordinates): Either[GhProblem, Invocation] =
+    AllowedRepo.accept(repo.owner, repo.name).flatMap(coords => build(op).map(pin(coords, _)))
+
+  private def build(op: GhOp): Either[GhProblem, Invocation] =
     op match
       case GhOp.PrList(limit, state) =>
         bounded(limit).map { kept =>
@@ -81,10 +84,14 @@ object GhArgs:
           Chunk("gh", "pr", "comment", kept.toString, "--body-file", "-"),
           Some(keptBody),
         )
-      case GhOp.PrMerge(number, method) =>
-        positive(number).map { kept =>
-          Invocation(Chunk("gh", "pr", "merge", kept.toString, method.flag), None)
-        }
+      case GhOp.PrMerge(number, method, sha) =>
+        for
+          kept <- positive(number)
+          head <- Sha.head(sha)
+        yield Invocation(
+          Chunk("gh", "pr", "merge", kept.toString, method.flag, "--match-head-commit", head),
+          None,
+        )
       case GhOp.IssueCreate(title, body) =>
         for
           keptTitle <- titleOf(title)
@@ -153,4 +160,12 @@ object GhArgs:
     value match
       case Some(text) => Chunk(s"--$name=$text")
       case None       => Chunk.empty
+
+  /** `--repo` is a separate argument, immediately after `gh`, so a later title cannot replace it. */
+  private def pin(repo: GhCoordinates, invocation: Invocation): Invocation =
+    val rest =
+      invocation.argv.headOption match
+        case Some("gh") => invocation.argv.drop(1)
+        case _          => invocation.argv
+    invocation.copy(argv = Chunk("gh", "--repo", repo.slug) ++ rest)
 end GhArgs
