@@ -70,7 +70,7 @@ trait SandboxHandle:
 trait ShellSandbox:
   def profile(bounds: ShellBounds): IO[SandboxError, String]
   def run(argv: Chunk[String], bounds: ShellBounds): IO[SandboxError, SandboxOutput]
-  def start(argv: Chunk[String], bounds: ShellBounds, limit: Int): IO[SandboxError, SandboxHandle]
+  def start(argv: Chunk[String], bounds: ShellBounds, limit: Int, tag: DenialTag): IO[SandboxError, SandboxHandle]
 
 object ShellSandbox:
   val OutputCap: Int = 1000000
@@ -118,7 +118,8 @@ object ShellSandbox:
     catch case _: IOException | _: SecurityException | _: InvalidPathException => false
 
   private object Ready extends ShellSandbox:
-    private val text = "(version 1)\n(deny default)\n"
+    private val text =
+      SeatbeltProfile.render(SeatbeltPolicy(Chunk.empty, Chunk.empty, Chunk.empty, network = false))
 
     def profile(bounds: ShellBounds): IO[SandboxError, String] =
       ZIO.succeed(text)
@@ -126,7 +127,7 @@ object ShellSandbox:
     def run(argv: Chunk[String], bounds: ShellBounds): IO[SandboxError, SandboxOutput] =
       ZIO.dieMessage("ShellSandbox.ready does not run a command")
 
-    def start(argv: Chunk[String], bounds: ShellBounds, limit: Int): IO[SandboxError, SandboxHandle] =
+    def start(argv: Chunk[String], bounds: ShellBounds, limit: Int, tag: DenialTag): IO[SandboxError, SandboxHandle] =
       ZIO.dieMessage("ShellSandbox.ready does not run a command")
   end Ready
 
@@ -137,7 +138,7 @@ object ShellSandbox:
     def run(argv: Chunk[String], bounds: ShellBounds): IO[SandboxError, SandboxOutput] =
       ZIO.fail(SandboxError.Unavailable)
 
-    def start(argv: Chunk[String], bounds: ShellBounds, limit: Int): IO[SandboxError, SandboxHandle] =
+    def start(argv: Chunk[String], bounds: ShellBounds, limit: Int, tag: DenialTag): IO[SandboxError, SandboxHandle] =
       ZIO.fail(SandboxError.Unavailable)
   end Missing
 
@@ -256,19 +257,23 @@ object ShellSandbox:
 
   private final class Live(home: Path, temp: AbsPath, noted: Ref[Noted], project: Option[Path]) extends ShellSandbox:
     def profile(bounds: ShellBounds): IO[SandboxError, String] =
-      prepare(bounds).map(_.text)
+      prepare(bounds, DenialTag.probe).map(_.text)
 
     def run(argv: Chunk[String], bounds: ShellBounds): IO[SandboxError, SandboxOutput] =
       if argv.isEmpty then ZIO.fail(SandboxError.Rejected)
       else
-        ZIO.scoped:
-          ZIO.acquireRelease(open(argv, bounds, combined = false))(stop).flatMap(collect)
+        DenialTag.mint("run").flatMap {
+          case None      => ZIO.fail(SandboxError.Rejected)
+          case Some(tag) =>
+            ZIO.scoped:
+              ZIO.acquireRelease(open(argv, bounds, tag, combined = false))(stop).flatMap(collect)
+        }
 
-    def start(argv: Chunk[String], bounds: ShellBounds, limit: Int): IO[SandboxError, SandboxHandle] =
+    def start(argv: Chunk[String], bounds: ShellBounds, limit: Int, tag: DenialTag): IO[SandboxError, SandboxHandle] =
       if argv.isEmpty || limit < 1 then ZIO.fail(SandboxError.Rejected)
       else
         ZIO.uninterruptibleMask { restore =>
-          restore(open(argv, bounds, combined = true)).flatMap { process =>
+          restore(open(argv, bounds, tag, combined = true)).flatMap { process =>
             for
               buffer <- Ref.make(Captured.empty)
               exit   <- Promise.make[Nothing, Int]
@@ -277,7 +282,7 @@ object ShellSandbox:
           }
         }
 
-    private def prepare(bounds: ShellBounds): IO[SandboxError, Prepared] =
+    private def prepare(bounds: ShellBounds, tag: DenialTag): IO[SandboxError, Prepared] =
       if !ShellSandbox.available then ZIO.fail(SandboxError.Unavailable)
       else
         for
@@ -287,7 +292,7 @@ object ShellSandbox:
           host   <- hostGrants
           git    <- gitSeat(Path.of(cwd.text), bounds.writable)
           policy <- assembled(reads, writes, cwd, bounds, host, temp, git)
-        yield Prepared(SeatbeltProfile.render(policy), Path.of(cwd.text), temp)
+        yield Prepared(SeatbeltProfile.render(policy, tag), Path.of(cwd.text), temp)
 
     private def assembled(
         reads: Chunk[AbsPath],
@@ -384,8 +389,13 @@ object ShellSandbox:
         case Some(line) if !prev.contains(line) => Chunk(line)
         case _                                  => Chunk.empty
 
-    private def open(argv: Chunk[String], bounds: ShellBounds, combined: Boolean): IO[SandboxError, Process] =
-      prepare(bounds).flatMap(ready => spawn(ready.text, argv, ready.cwd, ready.temp, combined))
+    private def open(
+        argv: Chunk[String],
+        bounds: ShellBounds,
+        tag: DenialTag,
+        combined: Boolean,
+    ): IO[SandboxError, Process] =
+      prepare(bounds, tag).flatMap(ready => spawn(ready.text, argv, ready.cwd, ready.temp, combined))
 
     private def spawn(
         profile: String,

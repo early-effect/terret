@@ -67,6 +67,10 @@ object SiteSpec extends ZIOSpecDefault:
                 config.contains("key.file"),
                 config.contains("TERRET_KEY_SERVICE"),
                 config.contains("TERRET_KEY_FILE"),
+                security.contains("log stream"),
+                security.contains("WaitingOnPermission"),
+                config.contains("confined to the workspace"),
+                !config.contains("The shell is not"),
               )
             }
         }

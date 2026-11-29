@@ -32,6 +32,17 @@ object MilestoneEventsSpec extends ZIOSpecDefault:
   private val sample = MilestoneData("s", MilestoneKind.TurnStarted, "started", None, when.toString)
 
   def spec = suite("session milestone")(
+    test("requestId is optional and stays unset") {
+      val json =
+        """{"session":"s","kind":"TurnStarted","summary":"started","cursor":null,"at":"2026-11-21T15:04:05Z"}"""
+      val decoded = json.fromJson[MilestoneData]
+      assertTrue(
+        sample.requestId.isEmpty,
+        decoded == Right(sample),
+        MilestoneData("s", MilestoneKind.TurnStarted, "started", None, when.toString, Some("later")).requestId ==
+          Some("later"),
+      )
+    },
     test("a null session and an empty kind list match every milestone") {
       val decoded = """{"session":null,"kinds":[]}""".fromJson[MilestoneFilter]
       val other   = MilestoneFilter(Some("other"), Chunk(MilestoneKind.Commit))

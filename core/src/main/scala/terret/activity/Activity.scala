@@ -82,12 +82,14 @@ object Activity:
 
   def step(memory: ActivityMemory, event: Event): (ActivityMemory, Chunk[ActivityNote]) =
     event match
-      case Event.ToolStarted(call)                         => started(memory, call)
-      case Event.ToolUpdated(call)                         => updated(memory, call)
-      case Event.Assistant(text)                           => message(memory, text)
-      case Event.Thought(text)                             => message(memory, text)
-      case Event.Plan(steps)                               => plan(memory, steps)
-      case Event.Refused(call, name, reason)               => refused(memory, call, name, reason)
+      case Event.ToolStarted(call)                             => started(memory, call)
+      case Event.ToolUpdated(call)                             => updated(memory, call)
+      case Event.Assistant(text)                               => message(memory, text)
+      case Event.Thought(text)                                 => message(memory, text)
+      case Event.Plan(steps)                                   => plan(memory, steps)
+      case Event.Refused(call, name, reason)                   => refused(memory, call, name, reason)
+      case Event.SandboxDenied(call, operation, path, command) =>
+        refused(memory, call, command, s"Sandbox refused $operation of $path")
       case Event.TurnFinished(_)                           => (memory, Chunk.empty)
       case Event.SteerQueued(_, _, text, _)                => noted(memory, "SteerQueued", text)
       case Event.SteerSent(_, text, _)                     => noted(memory, "SteerSent", text)

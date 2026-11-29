@@ -36,8 +36,11 @@ final case class SeatbeltPolicy(
 
 object SeatbeltProfile:
   def render(policy: SeatbeltPolicy): String =
+    render(policy, DenialTag.probe)
+
+  def render(policy: SeatbeltPolicy, tag: DenialTag): String =
     val body =
-      preamble ++
+      preamble(tag) ++
         policy.reads.map(path => s"(allow file-read* (subpath ${quote(path)}))") ++
         policy.writes.map(path => s"(allow file-write* (subpath ${quote(path)}))") ++
         policy.ancestors.map(path => s"(allow file-read-metadata (literal ${quote(path)}))") ++
@@ -60,7 +63,7 @@ object SeatbeltProfile:
   def ancestors(path: AbsPath): Chunk[AbsPath] =
     def go(current: Path): Chunk[AbsPath] =
       Option(current.getParent) match
-        case None => Chunk.empty
+        case None         => Chunk.empty
         case Some(parent) =>
           AbsPath.from(parent.toString) match
             case Right(abs) =>
@@ -70,10 +73,11 @@ object SeatbeltProfile:
             case Left(AbsPathError.Illegal)     => Chunk.empty
     go(Path.of(path.text))
 
-  private val preamble: Chunk[String] =
+  private def preamble(tag: DenialTag): Chunk[String] =
     Chunk(
       "(version 1)",
-      "(deny default)",
+      // The message is the per-command tag. Allow rules stay after this line, so they still win.
+      s"""(deny default (with message "${tag.text}"))""",
       "(allow process*)",
       "(allow signal)",
       "(allow sysctl*)",

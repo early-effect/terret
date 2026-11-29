@@ -124,6 +124,9 @@ object WireEvent:
       case Event.Plan(steps)                 => Plan(steps.map(step => Redact.text(step.text)))
       case Event.Refused(call, name, reason) =>
         Refused(call, Redact.text(name), Redact.text(reason))
+      // The export keeps the Refused shape. The milestone carries WaitingOnPermission.
+      case Event.SandboxDenied(call, operation, path, command) =>
+        Refused(call, Redact.text(command), Redact.text(s"Sandbox refused $operation of $path"))
       case Event.TurnFinished(outcome)              => TurnFinished(WireOutcome.from(outcome))
       case Event.SteerQueued(actor, item, text, at) =>
         SteerQueued(actor, item, Redact.text(text), at.toString)

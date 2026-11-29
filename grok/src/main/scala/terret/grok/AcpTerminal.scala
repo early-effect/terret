@@ -20,10 +20,10 @@ object AcpTerminal:
         Some(name)
       case _ => None
 
-  /** Grok sends `/bin/bash -lc <script>`, sometimes as one string. Login bash reads profiles outside the jail.
-    * The script stays one argument of `/bin/sh -c`. A wrapper that is not exactly one script is refused, not split,
-    * and the script is never interpolated into another string. A login flag that is not that one script is refused,
-    * so the login shell is not started.
+  /** Grok sends `/bin/bash -lc <script>`, sometimes as one string. Login bash reads profiles outside the jail. The
+    * script stays one argument of `/bin/sh -c`. A wrapper that is not exactly one script is refused, not split, and the
+    * script is never interpolated into another string. A login flag that is not that one script is refused, so the
+    * login shell is not started.
     */
   def execArgv(command: String, args: Chunk[String]): Option[Chunk[String]] =
     val chosen =
@@ -62,7 +62,7 @@ object AcpTerminal:
       scope: AcpTurn.Scope,
   ): IO[HarnessFailure, Chunk[Event]] =
     parseCreate(params) match
-      case Left(message) => reject(pipe, requestId, message)
+      case Left(message)  => reject(pipe, requestId, message)
       case Right(request) =>
         val text = commandText(request.command, request.args)
         admit(scope, text, request.cwd).flatMap {
@@ -76,10 +76,10 @@ object AcpTerminal:
               cwdOf(scope, request.cwd),
             )
             execArgv(request.command, request.args) match
-              case None => reject(pipe, requestId, "run_terminal_command is not an argument vector")
+              case None       => reject(pipe, requestId, "run_terminal_command is not an argument vector")
               case Some(argv) =>
                 scope.terminals
-                  .create(argv, bounds, request.limit)
+                  .create(argv, bounds, request.limit, text)
                   .foldZIO(
                     err => reject(pipe, requestId, err.explain("run_terminal_command")),
                     id => ok(pipe, requestId, Json.Obj("terminalId" -> Json.Str(id))),
@@ -95,10 +95,12 @@ object AcpTerminal:
     terminalId(params) match
       case None     => reject(pipe, requestId, "invalid terminal params")
       case Some(id) =>
-        scope.terminals.output(id).foldZIO(
-          err => reject(pipe, requestId, missing(err)),
-          view => ok(pipe, requestId, outputBody(view)),
-        )
+        scope.terminals
+          .output(id)
+          .foldZIO(
+            err => reject(pipe, requestId, missing(err)),
+            read => ok(pipe, requestId, outputBody(read.view)).as(denied(read.fresh)),
+          )
 
   private def waitExit(
       pipe: RpcPipe,
@@ -109,10 +111,12 @@ object AcpTerminal:
     terminalId(params) match
       case None     => reject(pipe, requestId, "invalid terminal params")
       case Some(id) =>
-        scope.terminals.wait(id).foldZIO(
-          err => reject(pipe, requestId, missing(err)),
-          code => ok(pipe, requestId, Json.Obj("exitCode" -> Json.Num(BigDecimal(code)))),
-        )
+        scope.terminals
+          .wait(id)
+          .foldZIO(
+            err => reject(pipe, requestId, missing(err)),
+            exit => ok(pipe, requestId, Json.Obj("exitCode" -> Json.Num(BigDecimal(exit.code)))).as(denied(exit.fresh)),
+          )
 
   private def kill(
       pipe: RpcPipe,
@@ -184,7 +188,7 @@ object AcpTerminal:
         "rawInput"   -> Json.Obj(fields*),
       ),
       "options" -> Json.Arr(
-        Json.Obj("optionId" -> Json.Str("allow-once"), "kind" -> Json.Str("allow_once")),
+        Json.Obj("optionId" -> Json.Str("allow-once"), "kind"  -> Json.Str("allow_once")),
         Json.Obj("optionId" -> Json.Str("reject-once"), "kind" -> Json.Str("reject_once")),
       ),
     )
@@ -204,7 +208,7 @@ object AcpTerminal:
 
   private def argsOf(obj: Json.Obj): Either[String, Chunk[String]] =
     JsonFields.field(obj, "args") match
-      case None                    => Right(Chunk.empty)
+      case None                   => Right(Chunk.empty)
       case Some(Json.Arr(values)) =>
         val texts = values.collect { case Json.Str(text) => text }
         if texts.length == values.length then Right(texts) else Left("invalid terminal params")
@@ -212,7 +216,7 @@ object AcpTerminal:
 
   private def limitOf(raw: Option[Json]): Either[String, Int] =
     raw match
-      case None => Right(ShellSandbox.OutputCap)
+      case None                   => Right(ShellSandbox.OutputCap)
       case Some(Json.Num(number)) =>
         val whole = number.stripTrailingZeros
         if whole.scale > 0 || whole.compareTo(java.math.BigDecimal.ONE) < 0 then Left("invalid terminal params")
@@ -223,6 +227,11 @@ object AcpTerminal:
 
   private def terminalId(params: Json): Option[String] =
     JsonFields.obj(params).flatMap(obj => JsonFields.str(obj, "terminalId").filter(_.nonEmpty))
+
+  private def denied(fresh: Chunk[FreshDenial]): Chunk[Event] =
+    fresh.map { denial =>
+      Event.SandboxDenied(denial.callId, denial.operation, denial.path, denial.command)
+    }
 
   private def outputBody(view: TerminalView): Json =
     val fields = List(
