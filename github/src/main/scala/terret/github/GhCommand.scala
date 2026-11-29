@@ -112,10 +112,8 @@ object GhCommand:
               env.put("GIT_COMMON_DIR", git.common.toString)
               env.put("GIT_WORK_TREE", cwd.path.toString)
             case None => ()
-          env.put("GH_FORCE_TTY", "0")
-          env.put("GH_PAGER", "")
-          env.put("PAGER", "")
-          env.put("GH_NO_UPDATE_NOTIFIER", "1")
+          env.remove("GH_FORCE_TTY")
+          PushEnv.plain.foreach((key, value) => env.put(key, value))
           mode match
             case Mode.Plain  => ()
             case Mode.Pinned =>

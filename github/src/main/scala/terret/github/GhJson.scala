@@ -9,28 +9,36 @@ object GhJson:
 
   /** Default branch for coordinates terret already holds. `nameWithOwner` and `url` are not read. */
   def defaultBranch(raw: String, coords: GhCoordinates): Either[GhProblem, PushRepo] =
-    raw.trim.fromJson[Json] match
-      case Right(root: Json.Obj) =>
-        field(root, "errors") match
-          case Some(Json.Arr(values)) if values.nonEmpty => Left(missed)
-          case _                                         =>
-            repoChild(root, "data").flatMap(data => repoChild(data, "repository")).flatMap { repository =>
-              default(repository).flatMap { branch =>
-                PushRepo.from(coords.owner, coords.name, branch) match
-                  case Right(repo) => Right(repo)
-                  case Left(_)     => Left(missed)
+    unformatted(raw).flatMap { text =>
+      text.trim.fromJson[Json] match
+        case Right(root: Json.Obj) =>
+          field(root, "errors") match
+            case Some(Json.Arr(values)) if values.nonEmpty => Left(missed)
+            case _                                         =>
+              repoChild(root, "data").flatMap(data => repoChild(data, "repository")).flatMap { repository =>
+                default(repository).flatMap { branch =>
+                  PushRepo.from(coords.owner, coords.name, branch) match
+                    case Right(repo) => Right(repo)
+                    case Left(_)     => Left(missed)
+                }
               }
-            }
-      case _ => Left(missed)
+        case _ => Left(missed)
+    }
 
   def remote(raw: String): Either[GhProblem, RemoteBranch] =
-    raw.trim.fromJson[Json] match
-      case Right(root: Json.Obj) =>
-        field(root, "errors") match
-          case Some(Json.Arr(values)) if values.nonEmpty => Left(unreadable)
-          case _                                         =>
-            child(root, "data").flatMap(data => child(data, "repository")).flatMap(refOf)
-      case _ => Left(unreadable)
+    unformatted(raw).flatMap { text =>
+      text.trim.fromJson[Json] match
+        case Right(root: Json.Obj) =>
+          field(root, "errors") match
+            case Some(Json.Arr(values)) if values.nonEmpty => Left(unreadable)
+            case _                                         =>
+              child(root, "data").flatMap(data => child(data, "repository")).flatMap(refOf)
+        case _ => Left(unreadable)
+    }
+
+  /** An escape means gh wrote for a terminal. The bytes are not parsed and not stripped. */
+  private def unformatted(raw: String): Either[GhProblem, String] =
+    if raw.exists(_ == '\u001b') then Left(GhProblem.Formatted) else Right(raw)
 
   private def refOf(repository: Json.Obj): Either[GhProblem, RemoteBranch] =
     field(repository, "ref") match

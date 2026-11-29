@@ -163,6 +163,7 @@ enum WireGhProblem derives Schema, JsonCodec:
   case Force
   case Lookup(detail: String)
   case Unresolved(detail: String)
+  case Formatted
   case Repo
   case Sha
 
@@ -248,6 +249,7 @@ object JobFailure:
       case GhProblem.Force              => WireGhProblem.Force
       case GhProblem.Lookup(detail)     => WireGhProblem.Lookup(detail)
       case GhProblem.Unresolved(detail) => WireGhProblem.Unresolved(detail)
+      case GhProblem.Formatted          => WireGhProblem.Formatted
       case GhProblem.Repo               => WireGhProblem.Repo
       case GhProblem.Sha                => WireGhProblem.Sha
 
