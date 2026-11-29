@@ -13,13 +13,13 @@ private[grok] trait SessionSandboxes:
 private[grok] final case class SessionBound(sandbox: ShellSandbox, terminals: ShellTerminals)
 
 private[grok] object SessionSandboxes:
-  def shared(sandbox: ShellSandbox): SessionSandboxes = new:
+  def shared(sandbox: ShellSandbox, denials: SandboxLog = SandboxLog.quiet): SessionSandboxes = new:
     def open: ZIO[Scope, SandboxError, SessionBound] =
-      ShellTerminals.make(sandbox).map(SessionBound(sandbox, _))
+      ShellTerminals.make(sandbox, denials).map(SessionBound(sandbox, _))
 
-  def fresh(home: Path, project: Option[Path]): SessionSandboxes = new:
+  def fresh(home: Path, project: Option[Path], denials: SandboxLog = SandboxLog.quiet): SessionSandboxes = new:
     def open: ZIO[Scope, SandboxError, SessionBound] =
       ShellSandbox.make(home, project).flatMap { sandbox =>
-        ShellTerminals.make(sandbox).map(SessionBound(sandbox, _))
+        ShellTerminals.make(sandbox, denials).map(SessionBound(sandbox, _))
       }
 end SessionSandboxes

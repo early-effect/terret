@@ -40,6 +40,14 @@ command. Terret writes these variables itself. `/tmp`, `/private/tmp`,
 and `/var/folders` are not granted.
 The key and the gh token are not written there.
 
+Each command's deny-default rule carries a message tag, `terret:<id>:<nonce>`. One server-scoped
+`log stream` reads sandbox denials and keeps a line only when that tag belongs to a live command.
+When the command exits non-zero and a tagged denial was seen, the tool result names the operation
+and the path and says Russ has been notified. That fact is a `WaitingOnPermission` milestone. Nothing
+is approved or retried. If `log stream` cannot be read, detection is off and the command still runs.
+`Operation not permitted` in the output is then an unconfirmed hint, not a denial. A file-tool
+refusal is `WaitingOnPermission` too.
+
 There is one key. HTTP, including the local listener, refuses `/mcp` unless header `x-terret-key`
 matches that key. The same match is the event subscriber's principal: `key:` plus the first 8 hex
 characters of the SHA-256. A missing source on HTTP logs the error and exits non-zero. Stdio has

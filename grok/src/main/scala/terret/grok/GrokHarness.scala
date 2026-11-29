@@ -411,12 +411,13 @@ object GrokHarness:
       readRoots: Chunk[Workspace] = Chunk.empty,
       files: FileRoots = FileRoots.live,
       sandbox: ShellSandbox,
+      denials: SandboxLog = SandboxLog.quiet,
   ): ZIO[Scope, Nothing, GrokHarness] =
     build(
       config,
       spawner,
       acp,
-      SessionSandboxes.shared(sandbox),
+      SessionSandboxes.shared(sandbox, denials),
       writeRoots,
       mcp,
       catalog,
@@ -481,11 +482,12 @@ object GrokHarness:
       for
         acp     <- ZIO.service[AcpOpen]
         spawner <- ZIO.service[Spawner]
+        denials <- SandboxLog.spawn
         harness <- build(
           config,
           spawner,
           acp,
-          SessionSandboxes.fresh(FileRoots.home, root.map(_.path)),
+          SessionSandboxes.fresh(FileRoots.home, root.map(_.path), denials),
           writeRoots,
           mcp,
           catalog,
