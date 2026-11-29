@@ -112,15 +112,15 @@ object HooksGrantSpec extends ZIOSpecDefault:
                   ran.code == 0,
                   ran.stdout == "ok",
                 ) && assertTrue(
-                  TestHome.denied(wrote),
+                  TestHome.denied(wrote, tree.hook),
                   body.contains("printf ok"),
                   !body.contains("pwned"),
-                  TestHome.denied(sibling),
+                  TestHome.denied(sibling, tree.other),
                 ) && assertTrue(
                   !sibling.stdout.contains("secret"),
-                  TestHome.denied(linked),
+                  TestHome.denied(linked, tree.leak),
                   !linked.stdout.contains("secret"),
-                  TestHome.denied(fresh),
+                  TestHome.denied(fresh, tree.planted),
                 ) && assertTrue(
                   !planted,
                   lines.contains(readHooks),
