@@ -2,8 +2,11 @@ package terret.grok
 
 import zio.json.*
 import zio.json.ast.Json
+import zio.stream.ZStream
 import zio.test.*
 import zio.{Chunk, Exit, Ref, Scope, UIO, ZIO}
+
+import java.nio.charset.StandardCharsets
 
 object SandboxLogSpec extends ZIOSpecDefault:
   private val nonce = "0123456789abcdef0123456789abcdef"
@@ -108,7 +111,37 @@ object SandboxLogSpec extends ZIOSpecDefault:
         yield assertTrue(got.isEmpty, on == Detection.Off(LogError.Unavailable))
       }
     },
+    test("a line split across chunks is one line") {
+      split(bytes("hel"), bytes("lo\nwor"), bytes("ld")).map { got =>
+        assertTrue(got == Chunk(SandboxLog.Read.Text("hello"), SandboxLog.Read.Text("world")))
+      }
+    },
+    test("an over-long line is discarded through its newline") {
+      val head = Chunk.fill(SandboxLog.MaxLine + 1)('x'.toByte)
+      split(head.take(SandboxLog.MaxLine), head.drop(SandboxLog.MaxLine), bytes("\nok")).zip(split(head)).map {
+        (ended, open) =>
+          assertTrue(
+            ended == Chunk(SandboxLog.Read.TooLong, SandboxLog.Read.Text("ok")),
+            open == Chunk(SandboxLog.Read.TooLong),
+          )
+      }
+    },
+    test("a final line with no newline is kept") {
+      split(bytes("tail")).map(got => assertTrue(got == Chunk(SandboxLog.Read.Text("tail"))))
+    },
+    test("a line of exactly the bound is kept") {
+      val exact = Chunk.fill(SandboxLog.MaxLine)('a'.toByte)
+      split(exact, bytes("\n")).map { got =>
+        assertTrue(got == Chunk(SandboxLog.Read.Text("a" * SandboxLog.MaxLine)))
+      }
+    },
   )
+
+  private def split(parts: Chunk[Byte]*): UIO[Chunk[SandboxLog.Read]] =
+    ZStream.fromChunks(parts*).via(SandboxLog.lines).runCollect
+
+  private def bytes(text: String): Chunk[Byte] =
+    Chunk.fromArray(text.getBytes(StandardCharsets.UTF_8))
 
   private def mustTag(raw: String): UIO[DenialTag] =
     ZIO.fromEither(DenialTag.from(raw)).orDieWith(_ => new IllegalArgumentException("denial tag"))

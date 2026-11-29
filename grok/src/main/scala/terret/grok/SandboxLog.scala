@@ -2,6 +2,7 @@ package terret.grok
 
 import zio.json.*
 import zio.json.ast.Json
+import zio.stream.{ZChannel, ZPipeline, ZStream}
 import zio.{Chunk, Ref, Scope, UIO, ZIO}
 
 import java.io.{IOException, InputStream}
@@ -69,12 +70,10 @@ object SandboxLog:
     * succeeds.
     */
   def spawn: ZIO[Scope, Nothing, SandboxLog] =
-    if suppressed || !executable then inactive(LogError.Unavailable)
-    else
-      open.foldZIO(
-        reason => inactive(reason),
-        process => arm(process),
-      )
+    suppressed.zip(executable).flatMap { (off, present) =>
+      if off || !present then inactive(LogError.Unavailable)
+      else ZIO.acquireRelease(open)(stop).foldZIO(inactive, arm)
+    }
 
   def parse(line: String): Either[LogError, (DenialTag, Denial)] =
     if line.length > MaxLine || line.exists(_ == '\u0000') then Left(LogError.Garbled)
@@ -104,7 +103,6 @@ object SandboxLog:
 
   private def arm(process: Process): ZIO[Scope, Nothing, SandboxLog] =
     for
-      _     <- ZIO.addFinalizer(stop(process))
       feed  <- SandboxFeed.make
       state <- Ref.make[Detection](Detection.On)
       _     <- readAll(process, feed, state).forkScoped
@@ -112,19 +110,18 @@ object SandboxLog:
 
   private def readAll(process: Process, feed: SandboxFeed, state: Ref[Detection]): UIO[Unit] =
     pump(process.getInputStream, feed, state).zipPar(pump(process.getErrorStream, feed, state)) *>
-      ZIO.attemptBlockingInterrupt(process.waitFor()).orDie.flatMap { _ =>
-        mark(state, LogError.Unavailable)
-      }
+      ZIO.attemptBlockingInterrupt(process.waitFor()).orDie *>
+      mark(state, LogError.Unavailable)
 
   private def pump(in: InputStream, feed: SandboxFeed, state: Ref[Detection]): UIO[Unit] =
-    next(in).foldZIO(
-      _ => mark(state, LogError.Unavailable),
-      {
-        case Read.End         => ZIO.unit
-        case Read.TooLong     => pump(in, feed, state)
-        case Read.Text(value) => acceptLine(value, feed, state) *> pump(in, feed, state)
-      },
-    )
+    ZStream
+      .fromInputStream(in)
+      .via(lines)
+      .foreach {
+        case Read.TooLong     => ZIO.unit
+        case Read.Text(value) => acceptLine(value, feed, state)
+      }
+      .catchAll(_ => mark(state, LogError.Unavailable))
 
   private def mark(state: Ref[Detection], reason: LogError): UIO[Unit] =
     state
@@ -148,42 +145,54 @@ object SandboxLog:
       .mapError(_ => LogError.Unavailable)
 
   private def stop(process: Process): UIO[Unit] =
-    ZIO.attemptBlocking {
-      process.destroy()
-      close(process.getInputStream)
-      close(process.getErrorStream)
+    ZIO.attemptBlocking(process.destroy()).ignore *>
+      close(process.getInputStream) *>
+      close(process.getErrorStream) *>
       close(process.getOutputStream)
-    }.ignore
 
-  private def close(stream: java.io.Closeable): Unit =
-    try stream.close()
-    catch case _: IOException => ()
+  private def close(stream: java.io.Closeable): UIO[Unit] =
+    ZIO.attemptBlocking(stream.close()).ignore
 
-  private enum Read:
-    case End
+  /** Lines of at most `MaxLine` bytes. A longer line is discarded through its newline and is not parsed. A final line
+    * with no newline is kept.
+    */
+  private[grok] def lines: ZPipeline[Any, Nothing, Byte, Read] =
+    ZPipeline.fromChannel(reading(Split(Chunk.empty, false)))
+
+  private[grok] enum Read:
     case TooLong
     case Text(value: String)
 
-  /** `read` blocks. A line longer than `MaxLine` is discarded through its newline and not parsed. */
-  private def next(in: InputStream): ZIO[Any, IOException, Read] =
-    def readBounded(max: Int): Read =
-      val buf   = new java.io.ByteArrayOutputStream
-      var count = 0
-      var byte  = in.read()
-      if byte < 0 then Read.End
-      else
-        var over = false
-        while byte >= 0 && byte != '\n' && count < max do
-          buf.write(byte)
-          count += 1
-          byte = in.read()
-        if byte >= 0 && byte != '\n' then
-          over = true
-          var extra = in.read()
-          while extra >= 0 && extra != '\n' do extra = in.read()
-        if over then Read.TooLong
-        else Read.Text(new String(buf.toByteArray, StandardCharsets.UTF_8))
-    ZIO.attemptBlockingInterrupt(readBounded(MaxLine)).refineToOrDie[IOException]
+  private final case class Split(buffer: Chunk[Byte], over: Boolean)
+
+  private val Newline: Byte = '\n'.toByte
+
+  private def reading(state: Split): ZChannel[Any, Nothing, Chunk[Byte], Any, Nothing, Chunk[Read], Any] =
+    ZChannel.readWithCause(
+      (chunk: Chunk[Byte]) =>
+        val (next, parts) = chunk.mapAccum(state)(step)
+        ZChannel.write(parts.flatten) *> reading(next)
+      ,
+      cause => ZChannel.refailCause(cause),
+      (_: Any) => ZChannel.write(finish(state)),
+    )
+
+  private def step(state: Split, byte: Byte): (Split, Chunk[Read]) =
+    if byte == Newline then (Split(Chunk.empty, false), Chunk.single(taken(state)))
+    else if state.over then (state, Chunk.empty)
+    else if state.buffer.length == MaxLine then (Split(Chunk.empty, true), Chunk.empty)
+    else (Split(state.buffer :+ byte, false), Chunk.empty)
+
+  private def taken(state: Split): Read =
+    if state.over then Read.TooLong else Read.Text(decode(state.buffer))
+
+  private def finish(state: Split): Chunk[Read] =
+    if state.over then Chunk.single(Read.TooLong)
+    else if state.buffer.isEmpty then Chunk.empty
+    else Chunk.single(Read.Text(decode(state.buffer)))
+
+  private def decode(bytes: Chunk[Byte]): String =
+    new String(bytes.toArray, StandardCharsets.UTF_8)
 
   private val Argv: Chunk[String] = Chunk(
     "/usr/bin/log",
@@ -195,15 +204,22 @@ object SandboxLog:
     """eventMessage CONTAINS "Sandbox:" AND eventMessage CONTAINS " deny(" AND eventMessage CONTAINS "terret:"""",
   )
 
-  private def suppressed: Boolean =
-    set("CI") || set("GITHUB_ACTIONS")
+  private def suppressed: UIO[Boolean] =
+    set("CI").zipWith(set("GITHUB_ACTIONS"))(_ || _)
 
-  private def set(name: String): Boolean =
-    Option(System.getenv(name)).exists(_.nonEmpty)
+  /** An unreadable variable is treated as set, so a blocked lookup leaves detection off. */
+  private def set(name: String): UIO[Boolean] =
+    zio.System.env(name).map(_.exists(_.nonEmpty)).orElseSucceed(true)
 
-  private def executable: Boolean =
-    try Files.isExecutable(Path.of("/usr/bin/log"))
-    catch case _: IOException | _: SecurityException | _: InvalidPathException => false
+  private def executable: UIO[Boolean] =
+    ZIO
+      .attemptBlocking(Files.isExecutable(Path.of("/usr/bin/log")))
+      .refineOrDie {
+        case error: IOException          => error
+        case error: SecurityException    => error
+        case error: InvalidPathException => error
+      }
+      .orElseSucceed(false)
 
   private def diagnostic(line: String): Option[LogError] =
     if line == "log: Operation not permitted" then Some(LogError.NeedsAdmin)
