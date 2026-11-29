@@ -78,6 +78,8 @@ object SiteSpec extends ZIOSpecDefault:
                   security.contains("WaitingOnPermission"),
                   security.contains("early-effect-githooks"),
                   security.contains("core.hooksPath"),
+                  security.contains("/private/etc/ssl"),
+                  security.contains("/etc/ssl"),
                   config.contains("confined to the workspace"),
                   !config.contains("The shell is not"),
                 )

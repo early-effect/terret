@@ -13,32 +13,73 @@ Nothing set is `Closed`. That cap is `ReadWorkspace` only. The permissions are `
 `WriteWorkspace`, `RunCommands`, and `Network`. A request is intersected with the cap, and the
 session records what was dropped. The [Ceiling](ceiling.html) page covers how the cap is applied.
 
-File tools must resolve inside a granted root. `terret.readRoots` and `terret.writeRoots` add
-roots, separately, and both default to empty. `ReadWorkspace` never grants a write. The shell
-stays off unless `RunCommands` is granted. When it is, its cwd is the workspace. A command terret
-starts is confined to the workspace and the configured roots, and a host that cannot sandbox
-refuses it. A linked worktree may also read and write its admin directory and the common
-`objects`, `refs`, `logs`, `packed-refs`, and `packed-refs.lock`. Those writes require `WriteWorkspace`, and every
+## Sandbox
+
+File tools resolve inside a granted root. `terret.readRoots` and `terret.writeRoots` add roots,
+separately, and both default to empty. `ReadWorkspace` never grants a write. The shell stays off
+unless `RunCommands` is granted. When it is, its cwd is the workspace. A host that cannot apply a
+profile refuses the command. Grok's own process is not sandboxed.
+
+### Reads
+
+A command may read:
+
+- The workspace and `readRoots`.
+- The fixed system roots a shell needs: `/usr`, `/bin`, `/sbin`, `/System`, `/Library`, `/dev`,
+  `/opt/homebrew`, `/usr/local`, `/private/var/select`, and `/var/select`. A root that is not
+  present is omitted.
+- `/private/etc/ssl` and `/etc/ssl`, as `file-read*` subpaths only. That is the system TLS config
+  (`openssl.cnf` and the public CA bundle). Both spellings are granted because `/etc` is a symlink
+  to `private/etc`.
+
+A command may not read:
+
+- Anything else under `/etc` or `/private/etc`. Parents of the TLS tree are metadata so lookup can
+  stat them. They are not subpaths, so password files and the rest of those directories stay closed.
+- `/tmp`, `/private/tmp`, and `/var/folders`.
+
+The TLS rules are not writes and not exec rules. `WriteWorkspace` does not extend them. Network
+stays off unless `Network` is granted.
+
+### Writes
+
+Writes are the workspace and `writeRoots`, and only when `WriteWorkspace` is granted.
+
+A linked worktree may also read and write its admin directory and the common `objects`, `refs`,
+`logs`, `packed-refs`, and `packed-refs.lock`. Those writes require `WriteWorkspace`, and every
 path has to resolve strictly inside the project root. `hooks` and the common `HEAD` stay
 read-only. A path outside the project root is not granted, and the main checkout's files are not
-granted. Grok's own process is not sandboxed. Each process terret spawns for that agent gets its
-own temp directory, not the session's, and that directory is removed when the process is destroyed.
+granted.
 
-Each session gets its own temp directory, mode 0700, created in one step when the session opens and
-removed when the harness scope closes. A symlink at that path is not followed. `TMPDIR`, `TMP`, and `TEMP`
-are that directory. `JDK_JAVA_OPTIONS` keeps any options already set and appends `-Djava.io.tmpdir`
-for the directory, so the last flag in that variable is the session one. An unclosed quote in the
-inherited options is closed first. `JAVA_TOOL_OPTIONS` is removed from the agent and from the
-session shell, so it cannot name another directory. An inherited `TMPDIR` or `JDK_JAVA_OPTIONS`
-does not replace terret's values. A `-Djava.io.tmpdir` on the java command itself is later and
-replaces the variable. That is accepted: the seatbelt still does not grant that other path, and
-terret does not rewrite the command. A dsh child gets the same allowlist as the session shell:
-`PATH`, `LANG`, the git config nulls, and those temp variables. Its directory is created at mode
-0700 for that spawn and removed when the spawn's scope closes. `JAVA_TOOL_OPTIONS` is not copied.
-The same command-line `-Djava.io.tmpdir` is later and is accepted, and terret does not rewrite the
-command. Terret writes these variables itself. `/tmp`, `/private/tmp`,
-and `/var/folders` are not granted.
-The key and the gh token are not written there.
+### Temp
+
+- Each session gets its own directory, mode 0700, created in one step when the session opens and
+  removed when the harness scope closes. A symlink at that path is not followed.
+- `TMPDIR`, `TMP`, and `TEMP` name that directory. `JDK_JAVA_OPTIONS` keeps options already set
+  and appends `-Djava.io.tmpdir` for it, so the last flag in that variable is the session one. An
+  unclosed quote in the inherited options is closed first.
+- `JAVA_TOOL_OPTIONS` is removed from the agent and from the session shell, so it cannot name
+  another directory.
+- An inherited `TMPDIR` or `JDK_JAVA_OPTIONS` does not replace terret's values. A
+  `-Djava.io.tmpdir` on the java command itself is later and replaces the variable. That is
+  accepted: the seatbelt still does not grant that other path, and terret does not rewrite the
+  command.
+- A dsh child gets the same allowlist as the session shell: `PATH`, `LANG`, the git config nulls,
+  and those temp variables. Its directory is created at mode 0700 for that spawn and removed when
+  the spawn's scope closes. `JAVA_TOOL_OPTIONS` is not copied.
+- Each process terret spawns for the agent gets its own temp directory, not the session's, and
+  that directory is removed when the process is destroyed.
+- The key and the gh token are not written in these directories.
+
+### Denials
+
+Each command's deny-default rule carries a message tag, `terret:<id>:<nonce>`. One server-scoped
+`log stream` reads sandbox denials and keeps a line only when that tag belongs to a live command.
+When the command exits non-zero and a tagged denial was seen, the tool result names the operation
+and the path and says Russ has been notified. That fact is a `WaitingOnPermission` milestone. Nothing
+is approved or retried. If `log stream` cannot be read, detection is off and the command still runs.
+`Operation not permitted` in the output is then an unconfirmed hint, not a denial. A file-tool
+refusal is `WaitingOnPermission` too.
 
 ## Commit hooks
 
@@ -55,14 +96,6 @@ not the repository `hooks` directory, which stays read-only on its own. Terret d
 child still points the system and global git config files at `/dev/null`, so the grant does not open
 `~/.gitconfig`. The grant is the command sandbox. It is not a `readRoots` entry, so a file tool still
 has to resolve inside a granted root.
-
-Each command's deny-default rule carries a message tag, `terret:<id>:<nonce>`. One server-scoped
-`log stream` reads sandbox denials and keeps a line only when that tag belongs to a live command.
-When the command exits non-zero and a tagged denial was seen, the tool result names the operation
-and the path and says Russ has been notified. That fact is a `WaitingOnPermission` milestone. Nothing
-is approved or retried. If `log stream` cannot be read, detection is off and the command still runs.
-`Operation not permitted` in the output is then an unconfirmed hint, not a denial. A file-tool
-refusal is `WaitingOnPermission` too.
 
 There is one key. HTTP, including the local listener, refuses `/mcp` unless header `x-terret-key`
 matches that key. The same match is the event subscriber's principal: `key:` plus the first 8 hex

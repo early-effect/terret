@@ -271,6 +271,41 @@ object ShellSandboxSpec extends ZIOSpecDefault:
           case Left(AbsPathError.NotAbsolute) => assertTrue(false)
           case Left(AbsPathError.Illegal)     => assertTrue(false)
       },
+      test("TLS config is a read subpath and the rest of /etc stays closed") {
+        val built =
+          for
+            work <- AbsPath.from("/terret-policy/work")
+            temp <- AbsPath.from("/terret-policy/tmp/terret-1")
+          yield
+            val present: String => Option[AbsPath] =
+              raw =>
+                if raw == "/private/etc/ssl" || raw == "/etc/ssl" then AbsPath.from(raw).toOption
+                else None
+            val closed = tlsProfile(work, temp, writable = false, present)
+            val opened = tlsProfile(work, temp, writable = true, present)
+            val lines  = closed.split('\n')
+            val writes = opened.split('\n')
+            assertTrue(
+              lines.contains(readSub("/private/etc/ssl")),
+              lines.contains(readSub("/etc/ssl")),
+              !lines.contains(writeSub("/private/etc/ssl")),
+              !lines.contains(writeSub("/etc/ssl")),
+            ) && assertTrue(
+              !writes.contains(writeSub("/private/etc/ssl")),
+              !writes.contains(writeSub("/etc/ssl")),
+              !lines.contains(readSub("/private/etc")),
+              !lines.contains(readSub("/etc")),
+            ) && assertTrue(
+              !lines.contains(readSub("/private")),
+              !closed.contains("master.passwd"),
+              !closed.contains("(allow file-exec"),
+              !lines.contains("(allow network*)"),
+            )
+        built match
+          case Right(result)                  => result
+          case Left(AbsPathError.NotAbsolute) => assertTrue(false)
+          case Left(AbsPathError.Illegal)     => assertTrue(false)
+      },
       test("a session temp stays inside the real parent when that parent is a link") {
         ZIO.scoped {
           ZIO.acquireRelease(TestHome.scratch("session-link"))(TestHome.delete).flatMap { root =>
@@ -394,6 +429,59 @@ object ShellSandboxSpec extends ZIOSpecDefault:
               TestHome.denied(denied, hidden),
               !denied.stdout.contains("secret"),
             )
+          }
+        } @@ TestAspect.timeout(30.seconds),
+        test("openssl.cnf is readable and a neighbor under /private/etc is not") {
+          val probe = Path.of("/private/etc/ssl", "terret-tls-" + UUID.randomUUID.toString)
+          val pass  = Path.of("/private/etc/master.passwd")
+          ZIO.scoped {
+            ZIO
+              .acquireRelease(ZIO.attemptBlocking(Files.exists(probe)).orDie) { existed =>
+                ZIO.attemptBlocking {
+                  if !existed && Files.exists(probe) then Files.deleteIfExists(probe)
+                }.ignore
+              }
+              .flatMap { existed =>
+                for
+                  dirs    <- ZIO.acquireRelease(scratch)(dirs => deleteTree(dirs.root))
+                  sandbox <- ShellSandbox.make(FileRoots.home)
+                  bounds = ShellBounds(
+                    dirs.workspace,
+                    Chunk(dirs.workspace),
+                    Chunk(dirs.workspace),
+                    network = false,
+                    writable = true,
+                  )
+                  profile  <- sandbox.profile(bounds)
+                  read     <- sandbox.run(Chunk("/bin/cat", "/private/etc/ssl/openssl.cnf"), bounds)
+                  alias    <- sandbox.run(Chunk("/bin/cat", "/etc/ssl/openssl.cnf"), bounds)
+                  wrote    <- sandbox.run(Chunk("/usr/bin/touch", probe.toString), bounds)
+                  neighbor <- sandbox.run(Chunk("/bin/cat", pass.toString), bounds)
+                  left     <- ZIO.attemptBlocking(Files.exists(probe)).orDie
+                yield
+                  val lines = profile.split('\n')
+                  assertTrue(
+                    !existed,
+                    lines.contains(readSub("/private/etc/ssl")),
+                    lines.contains(readSub("/etc/ssl")),
+                    !lines.contains(writeSub("/private/etc/ssl")),
+                    !lines.contains(writeSub("/etc/ssl")),
+                  ) && assertTrue(
+                    !lines.contains(readSub("/private/etc")),
+                    !lines.contains(readSub("/etc")),
+                    !profile.contains("master.passwd"),
+                    read.code == 0,
+                  ) && assertTrue(
+                    read.stdout.toLowerCase.contains("openssl"),
+                    alias.code == 0,
+                    alias.stdout.toLowerCase.contains("openssl"),
+                    TestHome.denied(wrote, probe),
+                  ) && assertTrue(
+                    !left,
+                    TestHome.denied(neighbor, pass),
+                    neighbor.stdout.isEmpty,
+                  )
+              }
           }
         } @@ TestAspect.timeout(30.seconds),
         test("git --version, a quoted echo, and an outside write are separate argv") {
@@ -617,6 +705,28 @@ object ShellSandboxSpec extends ZIOSpecDefault:
         "rawInput"   -> Json.Obj("command" -> Json.Str(command)),
       ),
       "options" -> options,
+    )
+
+  private def tlsProfile(
+      work: AbsPath,
+      temp: AbsPath,
+      writable: Boolean,
+      present: String => Option[AbsPath],
+  ): String =
+    val writes = if writable then Chunk(work) else Chunk.empty
+    SeatbeltProfile.render(
+      ShellSandbox.policyOf(
+        Chunk(work),
+        writes,
+        work,
+        network = false,
+        writable = writable,
+        jdk = None,
+        sbt = None,
+        caches = Chunk.empty,
+        temp = Some(temp),
+        existingSystem = present,
+      )
     )
 
   private def renderPolicy(

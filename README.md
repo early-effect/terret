@@ -11,6 +11,7 @@ The name is from the rings on a harness that the reins pass through, the way a h
 - Hosts speak MCP. Harnesses do not. Terret takes MCP in and talks to the harness through an adapter, so the core stays harness-agnostic.
 - Sessions, a permission ceiling, streamed events, and confined commands are built in.
 - An open can ask terret to add a git worktree and confine the session to it.
+- A session command may read the system TLS config (`/etc/ssl`) and nothing else under `/etc`.
 - Grok Build and dsh ship as adapters. The process defaults to Grok.
 
 ## Quick start

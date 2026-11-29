@@ -159,6 +159,9 @@ object ShellSandbox:
     "/usr/local",
     "/private/var/select",
     "/var/select",
+    // Both spellings. /etc links to private/etc. A subpath of either parent would open the rest of that directory.
+    "/private/etc/ssl",
+    "/etc/ssl",
   )
 
   /** Reads, writes, ancestors, and link literals for one command. Caches are writable only when `writable` is set. The
