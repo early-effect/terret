@@ -34,7 +34,10 @@ readlink it, and a symlink at `.sdkman` is not granted. A symlink inside that di
 points outside it is denied. SDKMAN sbt is the same kind of grant: `candidates/sbt/current` and the
 directory it resolves to, when that directory is real and strictly inside `candidates/sbt`, or
 strictly inside `~/sdks`. `~/sdks` has to be a real directory, not a symlink, and `~/sdks` itself is
-not granted. Nothing else under `~/sdks` is granted. The shell may read
+not granted. Nothing else under `~/sdks` is granted. The shell may read and execute
+`~/.config/early-effect-githooks` when that directory is real and strictly inside the home directory.
+That directory is never writable. `~/.config` is not granted, a sibling under it stays closed, and a
+symlink at that path is not granted. The shell may read
 `.histos`, `.cache/histos`, `.cache/coursier`, `Library/Caches/Coursier`, `.cache/sbt`, `.ivy2`,
 and `.m2` when each is a real directory strictly inside the home directory. It may write them only
 when `WriteWorkspace` is granted. A missing directory is skipped. A symlink to somewhere else is

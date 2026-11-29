@@ -40,6 +40,22 @@ command. Terret writes these variables itself. `/tmp`, `/private/tmp`,
 and `/var/folders` are not granted.
 The key and the gh token are not written there.
 
+## Commit hooks
+
+The command sandbox may read and execute files in `~/.config/early-effect-githooks` when that path is a
+real directory strictly inside the home directory. The seatbelt grant is `file-read*` on that
+directory. `process*` is already allowed, so a file there can be executed once it can be read.
+`file-map-executable` stays the global rule. The directory is not writable, with or without
+`WriteWorkspace`. `~/.config` is not granted. A sibling such as `~/.config/other` stays closed. A
+missing directory adds no path. A symlink at `.config` or at the hooks directory is not granted,
+including a symlink that stays inside the home directory. A symlink inside the directory that points
+outside it is denied. Parents of the directory are metadata only, so lookup can stat them. This is
+not the repository `hooks` directory, which stays read-only on its own. Terret does not read
+`core.hooksPath` from git config. The path is this fixed directory under the home directory. The
+child still points the system and global git config files at `/dev/null`, so the grant does not open
+`~/.gitconfig`. The grant is the command sandbox. It is not a `readRoots` entry, so a file tool still
+has to resolve inside a granted root.
+
 Each command's deny-default rule carries a message tag, `terret:<id>:<nonce>`. One server-scoped
 `log stream` reads sandbox denials and keeps a line only when that tag belongs to a live command.
 When the command exits non-zero and a tagged denial was seen, the tool result names the operation

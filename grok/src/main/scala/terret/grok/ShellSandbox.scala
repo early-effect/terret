@@ -162,7 +162,8 @@ object ShellSandbox:
   )
 
   /** Reads, writes, ancestors, and link literals for one command. Caches are writable only when `writable` is set. The
-    * temp directory is writable either way. `existingSystem` reports which system paths are present.
+    * temp directory is writable either way. `hooks` is read-only, including when `writable` is set. `existingSystem`
+    * reports which system paths are present.
     */
   private[grok] def policyOf(
       reads: Chunk[AbsPath],
@@ -176,14 +177,16 @@ object ShellSandbox:
       temp: Option[AbsPath],
       existingSystem: String => Option[AbsPath],
       git: GitSeat = GitSeat.empty,
+      hooks: Option[AbsPath] = None,
   ): SeatbeltPolicy =
     val toolReads   = rootOf(jdk) ++ rootOf(sbt)
     val toolLinks   = linkOf(jdk) ++ linkOf(sbt)
     val cacheReads  = caches.map(_.root)
     val cacheWrites = if writable then cacheReads else Chunk.empty
     val tempPaths   = temp.fold(Chunk.empty[AbsPath])(path => Chunk(path))
+    val hookReads   = hooks.fold(Chunk.empty[AbsPath])(Chunk(_))
     val system      = SystemReads.flatMap(existingSystem)
-    val allReads    = dedup(reads ++ system ++ toolReads ++ cacheReads ++ tempPaths ++ git.reads)
+    val allReads    = dedup(reads ++ system ++ toolReads ++ cacheReads ++ tempPaths ++ git.reads ++ hookReads)
     val allWrites   = dedup(writes ++ cacheWrites ++ tempPaths ++ git.writes)
     val reached     = allReads.foldLeft(Reach(Chunk.empty, Chunk.empty)) { (acc, path) =>
       Option(Path.of(path.text).getParent) match
@@ -256,10 +259,11 @@ object ShellSandbox:
       sbt: Option[String],
       caches: Chunk[String],
       git: Option[String],
+      hooks: Option[String],
   )
 
   private object Noted:
-    val empty: Noted = Noted(None, None, Chunk.empty, None)
+    val empty: Noted = Noted(None, None, Chunk.empty, None, None)
 
   private final class Live(home: Path, temp: AbsPath, noted: Ref[Noted], project: Option[Path]) extends ShellSandbox:
     override def launchEnv: UIO[Map[String, String]] =
@@ -305,7 +309,8 @@ object ShellSandbox:
           writes <- ZIO.foreach(bounds.writes)(real)
           host   <- hostGrants
           git    <- gitSeat(Path.of(cwd.text), bounds.writable)
-          policy <- assembled(reads, writes, cwd, bounds, host, temp, git)
+          hooks  <- hooksGrant
+          policy <- assembled(reads, writes, cwd, bounds, host, temp, git, hooks)
         yield Prepared(SeatbeltProfile.render(policy, tag), Path.of(cwd.text), temp)
 
     private def assembled(
@@ -316,6 +321,7 @@ object ShellSandbox:
         host: HostGrants,
         temp: AbsPath,
         git: GitSeat,
+        hooks: Option[AbsPath],
     ): IO[SandboxError, SeatbeltPolicy] =
       // A path that cannot be stated refuses the command. It is not a defect in the sandbox.
       ZIO
@@ -332,6 +338,7 @@ object ShellSandbox:
             Some(temp),
             existing,
             git,
+            hooks,
           )
         )
         .refineOrDie { case _: IOException | _: SecurityException | _: InvalidPathException =>
@@ -388,10 +395,30 @@ object ShellSandbox:
         }
         .flatMap(lines => ZIO.foreachDiscard(lines)(ZIO.logInfo(_)))
 
+    /** Absent is quiet. Any other refusal is logged once and adds no path. */
+    private def hooksGrant: UIO[Option[AbsPath]] =
+      HooksGrant
+        .decide(home)
+        .foldZIO(
+          {
+            case HooksRefuse.Absent => ZIO.succeed(None)
+            case why                => noteHooks(why.explain).as(None)
+          },
+          path => ZIO.succeed(Some(path)),
+        )
+
+    private def noteHooks(message: String): UIO[Unit] =
+      noted
+        .modify { prev =>
+          if prev.hooks.contains(message) then (Chunk.empty, prev)
+          else (Chunk(message), prev.copy(hooks = Some(message)))
+        }
+        .flatMap(lines => ZIO.foreachDiscard(lines)(ZIO.logInfo(_)))
+
     private def publish(jdk: Option[String], sbt: Option[String], caches: Chunk[String]): UIO[Unit] =
       noted
         .modify { prev =>
-          val next  = Noted(jdk, sbt, caches, prev.git)
+          val next  = Noted(jdk, sbt, caches, prev.git, prev.hooks)
           val lines =
             fresh(prev.jdk, next.jdk) ++ fresh(prev.sbt, next.sbt) ++ next.caches.filterNot(prev.caches.contains)
           (lines, next)
