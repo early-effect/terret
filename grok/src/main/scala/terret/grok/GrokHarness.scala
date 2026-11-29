@@ -430,8 +430,9 @@ object GrokHarness:
       readRoots: Chunk[Workspace] = Chunk.empty,
       root: Option[Workspace] = None,
   ): ZLayer[Scope, SandboxError, Harness] =
-    val services = ZLayer.succeed(config) ++ Spawner.layer
-    (services ++ (services >>> AcpOpen.layer) ++ ShellSandbox.layer(root.map(_.path))) >>> ZLayer.scoped {
+    val sandboxLayer = ShellSandbox.layer(root.map(_.path))
+    val services     = ZLayer.succeed(config) ++ (sandboxLayer >>> Spawner.layer)
+    (services ++ (services >>> AcpOpen.layer) ++ sandboxLayer) >>> ZLayer.scoped {
       for
         acp     <- ZIO.service[AcpOpen]
         spawner <- ZIO.service[Spawner]

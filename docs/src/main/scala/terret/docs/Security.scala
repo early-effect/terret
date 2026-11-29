@@ -21,7 +21,18 @@ refuses it. A linked worktree may also read and write its admin directory and th
 `objects`, `refs`, `logs`, `packed-refs`, and `packed-refs.lock`. Those writes require `WriteWorkspace`, and every
 path has to resolve strictly inside the project root. `hooks` and the common `HEAD` stay
 read-only. A path outside the project root is not granted, and the main checkout's files are not
-granted. Grok's own process is not sandboxed.
+granted. Grok's own process is not sandboxed. The process terret spawns for that agent still
+receives the sandbox temp variables, and those values replace anything the inherited environment
+had set.
+
+Each sandbox gets one temp directory, mode 0700, created when the sandbox opens and removed when
+its scope closes. `TMPDIR`, `TMP`, and `TEMP` are that directory. `JDK_JAVA_OPTIONS` keeps any
+options already set and appends `-Djava.io.tmpdir` for the directory, so the last flag in that
+variable is the session one. An unclosed quote in the inherited options is closed first. A
+`-Djava.io.tmpdir` on the java command itself is later and replaces it. The seatbelt still does
+not grant that other path. Terret writes these variables itself. A command, or the agent, cannot
+point the variables at another path. `/tmp`, `/private/tmp`, and `/var/folders` are not granted.
+The key and the gh token are not written there.
 
 There is one key. HTTP, including the local listener, refuses `/mcp` unless header `x-terret-key`
 matches that key. The same match is the event subscriber's principal: `key:` plus the first 8 hex

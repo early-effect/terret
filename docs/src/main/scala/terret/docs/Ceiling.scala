@@ -43,8 +43,9 @@ not granted, and `Library` and `.cache` themselves are not granted. `~/.m2/setti
 a granted cache is readable, so a command with `Network` can still send other files in it. A command
 with the cache write can change a cache that a later unsandboxed build trusts, and it can delete a
 granted cache directory. Each sandbox gets its own temp directory, mode 0700, and may read and write
-only that directory, even without `WriteWorkspace`. The directory is removed when the sandbox's scope
-closes. `/tmp`, `/private/tmp`, and `/var/folders` are not granted. A linked worktree keeps its
+only that directory, even without `WriteWorkspace`. `TMPDIR`, `TMP`, and `TEMP` are that directory.
+`JDK_JAVA_OPTIONS` appends `-Djava.io.tmpdir` for it after any options already set. The directory is
+removed when the sandbox's scope closes. `/tmp`, `/private/tmp`, and `/var/folders` are not granted. A linked worktree keeps its
 checkout in the workspace and its git data elsewhere. When the worktree admin directory and the
 common git directory both resolve, symlinks included, strictly inside the project root, the profile
 grants those paths and no other common-dir path. The project root is `terret.root` when it is set.

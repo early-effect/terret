@@ -72,6 +72,10 @@ trait ShellSandbox:
   def run(argv: Chunk[String], bounds: ShellBounds): IO[SandboxError, SandboxOutput]
   def start(argv: Chunk[String], bounds: ShellBounds, limit: Int): IO[SandboxError, SandboxHandle]
 
+  /** Temp variables for a process this sandbox starts. Empty when this value holds no directory. */
+  def launchEnv: UIO[Map[String, String]] =
+    ZIO.succeed(Map.empty)
+
 object ShellSandbox:
   val OutputCap: Int = 1000000
 
@@ -255,6 +259,9 @@ object ShellSandbox:
     val empty: Noted = Noted(None, None, Chunk.empty, None)
 
   private final class Live(home: Path, temp: AbsPath, noted: Ref[Noted], project: Option[Path]) extends ShellSandbox:
+    override def launchEnv: UIO[Map[String, String]] =
+      ZIO.succeed(SessionLaunch.env(temp, SessionLaunch.inherited))
+
     def profile(bounds: ShellBounds): IO[SandboxError, String] =
       prepare(bounds).map(_.text)
 
@@ -399,8 +406,9 @@ object ShellSandbox:
           val builder = new ProcessBuilder(ShellSandbox.confined(profile, argv).toList.asJava)
           builder.directory(cwd.toFile)
           builder.redirectErrorStream(combined)
-          val env  = builder.environment()
-          val path = Option(env.get("PATH")).filter(_.nonEmpty).getOrElse("/usr/bin:/bin")
+          val env   = builder.environment()
+          val path  = Option(env.get("PATH")).filter(_.nonEmpty).getOrElse("/usr/bin:/bin")
+          val prior = SessionLaunch.inherited(env)
           env.clear()
           env.put("PATH", path)
           env.put("LANG", "C")
@@ -408,9 +416,8 @@ object ShellSandbox:
           env.put("GIT_CONFIG_NOSYSTEM", "1")
           env.put("GIT_CONFIG_GLOBAL", "/dev/null")
           env.put("GIT_CONFIG_SYSTEM", "/dev/null")
-          env.put("TMPDIR", temp.text)
-          // The JVM splits JAVA_TOOL_OPTIONS on whitespace. Quotes keep a temp path that contains a space.
-          env.put("JAVA_TOOL_OPTIONS", s"""-Djava.io.tmpdir="${temp.text}"""")
+          // The launcher reads JDK_JAVA_OPTIONS before macOS pins java.io.tmpdir. The flag is last.
+          SessionLaunch.env(temp, prior).foreach { (key, value) => env.put(key, value) }
           val process = builder.start()
           close(process.getOutputStream)
           process

@@ -77,6 +77,11 @@ An empty version is rejected. A relative root is rejected.
 A read root does not grant writes, and a write root does not grant reads. The shell is not
 confined to those roots. When `RunCommands` is granted, the shell cwd is the workspace.
 
+The session temp directory is not a config key and not an environment variable an operator or an
+agent sets. Terret creates one directory per sandbox, mode 0700, and removes it when that scope
+closes. `TMPDIR`, `TMP`, `TEMP`, and the `-Djava.io.tmpdir` flag in `JDK_JAVA_OPTIONS` name that
+directory. Supplying those variables does not move it.
+
 ## Grants
 
 | Key | Env | Default | Meaning |
