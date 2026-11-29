@@ -69,6 +69,8 @@ object SiteSpec extends ZIOSpecDefault:
                 config.contains("TERRET_KEY_FILE"),
                 security.contains("log stream"),
                 security.contains("WaitingOnPermission"),
+                security.contains("early-effect-githooks"),
+                security.contains("core.hooksPath"),
                 config.contains("confined to the workspace"),
                 !config.contains("The shell is not"),
               )
