@@ -192,7 +192,7 @@ object CacheDirSpec extends ZIOSpecDefault:
                       assertTrue(
                         wrote.code == 0,
                         exists,
-                        TestHome.denied(sibling),
+                        TestHome.denied(sibling, tree.other),
                         !leaked,
                       ) && assertTrue(
                         lines.contains(readRoot),
@@ -218,7 +218,7 @@ object CacheDirSpec extends ZIOSpecDefault:
                     val readRoot = s"(allow file-read* (subpath \"${tree.root.toString}\"))"
                     val starts   = "(allow file-write* (subpath"
                     val writes   = lines.exists(line => line.startsWith(starts) && line.contains("Coursier"))
-                    assertTrue(TestHome.denied(wrote), !exists, lines.contains(readRoot), !writes)
+                    assertTrue(TestHome.denied(wrote, tree.marker), !exists, lines.contains(readRoot), !writes)
         } @@ TestAspect.timeout(30.seconds),
         test("maven settings and ivy credentials are not readable") {
           withYard[SandboxError, TestResult]: yard =>
@@ -239,12 +239,12 @@ object CacheDirSpec extends ZIOSpecDefault:
                   yield assertTrue(
                     note.code == 0,
                     note.stdout == "plain",
-                    TestHome.denied(hidden),
+                    TestHome.denied(hidden, m2.resolve("settings.xml")),
                     !hidden.stdout.contains("secret"),
                   ) && assertTrue(
                     ivyNote.code == 0,
                     ivyNote.stdout == "plain",
-                    TestHome.denied(creds),
+                    TestHome.denied(creds, ivy.resolve(".credentials")),
                     !creds.stdout.contains("secret"),
                   )
         } @@ TestAspect.timeout(30.seconds),
@@ -261,15 +261,10 @@ object CacheDirSpec extends ZIOSpecDefault:
                     target = yard.home.resolve(".m2").resolve("settings.xml")
                     wrote <- sandbox.run(Chunk("/bin/sh", "-c", "printf pwned > \"$1\"", "sh", target.toString), bounds)
                     body  <- ZIO.attemptBlocking(Files.readString(target)).orDie
-                  yield assertTrue(TestHome.denied(wrote), body == "secret")
+                  yield assertTrue(TestHome.denied(wrote, target), body == "secret")
         } @@ TestAspect.timeout(30.seconds),
-      ).when(macPresent),
+      ).whenZIO(TestHome.open),
     )
-
-  private val macPresent: Boolean =
-    val present = ShellSandbox.available
-    ShellSandbox.skipReason(present).foreach(reason => System.err.println(s"SKIP macos sandbox: $reason"))
-    present
 
   private final case class Yard(root: Path, home: Path)
 

@@ -101,15 +101,10 @@ object SbtGrantSpec extends ZIOSpecDefault:
                     bounds = ShellBounds(tree.work, Chunk(tree.work), Chunk.empty, network = false, writable = false)
                     ran     <- sandbox.run(Chunk(tree.bin.toString), bounds)
                     sibling <- sandbox.run(Chunk("/bin/cat", tree.sibling.toString), bounds)
-                  yield assertTrue(ran.code == 0, ran.stdout == "ok", TestHome.denied(sibling))
+                  yield assertTrue(ran.code == 0, ran.stdout == "ok", TestHome.denied(sibling, tree.sibling))
         } @@ TestAspect.timeout(30.seconds)
-      ).when(macPresent),
+      ).whenZIO(TestHome.open),
     )
-
-  private val macPresent: Boolean =
-    val present = ShellSandbox.available
-    ShellSandbox.skipReason(present).foreach(reason => System.err.println(s"SKIP macos sandbox: $reason"))
-    present
 
   private final case class ToolTree(work: Path, bin: Path, sibling: Path)
 

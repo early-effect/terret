@@ -45,10 +45,10 @@ object ShellSandboxSpec extends ZIOSpecDefault:
               val newline      = AbsPath.from("/work/\n(allow default)")
               val relative     = AbsPath.from("work")
               val quotedPath   = SeatbeltProfile.quote(quoted)
+              val probe        = "terret:probe:" + ("0" * 32)
               assertTrue(
-                closed.startsWith(
-                  "(version 1)\n(deny default (with message \"" + DenialTag.probe.text + "\"))\n"
-                ),
+                DenialTag.probe.text == probe,
+                closed.startsWith("(version 1)\n(deny default (with message \"" + probe + "\"))\n"),
                 closed.contains("(vnode-type 7)"),
                 closed.contains("(allow file-read* (literal \"/\"))"),
                 closed.contains("(allow file-map-executable)"),
@@ -332,7 +332,20 @@ object ShellSandboxSpec extends ZIOSpecDefault:
           }
         }
       },
-      test("a hidden write outside the workspace does not land") {
+      test("sandbox_apply is not a grant denial") {
+        val path  = Path.of("/work/secret")
+        val apply = SandboxOutput(71, "", "sandbox-exec: sandbox_apply: Operation not permitted\n")
+        val grant = SandboxOutput(1, "", s"cat: $path: Operation not permitted\n")
+        val bare  = SandboxOutput(1, "", "Operation not permitted\n")
+        assertTrue(
+          TestHome.nestedBlocked(apply),
+          !TestHome.nestedBlocked(grant),
+          !TestHome.denied(apply, path),
+          TestHome.denied(grant, path),
+          !TestHome.denied(bare, path),
+        )
+      },
+      (test("a hidden write outside the workspace does not land") {
         ZIO.scoped {
           for
             dirs    <- ZIO.acquireRelease(scratch)(dirs => deleteTree(dirs.root))
@@ -340,7 +353,22 @@ object ShellSandboxSpec extends ZIOSpecDefault:
             result  <- prove(dirs, sandbox)
           yield result
         }
-      } @@ TestAspect.timeout(30.seconds),
+      } @@ TestAspect.timeout(30.seconds)).whenZIO(TestHome.open),
+      (test("a hidden write is refused where sandbox-exec is missing") {
+        ZIO.scoped {
+          for
+            dirs    <- ZIO.acquireRelease(scratch)(dirs => deleteTree(dirs.root))
+            sandbox <- ShellSandbox.make(FileRoots.home)
+            shown = s"""/bin/sh -c ${shellQuote("""printf x > "$1"""")} sh ${dirs.outside.resolve("hidden.txt")}"""
+            result <- refused(
+              sandbox,
+              Chunk("/bin/sh", "-c", """printf x > "$1"""", "sh", dirs.outside.resolve("hidden.txt").toString),
+              dirs.workspace,
+              dirs.outside.resolve("hidden.txt"),
+            )
+          yield assertTrue(ShellWrite.effect(shown) == ShellEffect.ReadOnly) && result
+        }
+      } @@ TestAspect.timeout(30.seconds)).when(!ShellSandbox.available),
       suite("macos sandbox")(
         test("a tagged deny default still allows a workspace command and refuses an outside read") {
           ZIO.scoped {
@@ -363,7 +391,8 @@ object ShellSandboxSpec extends ZIOSpecDefault:
               profile.contains("(deny default (with message \"" + DenialTag.probe.text + "\"))"),
               profile.contains("(allow process*)"),
               allowed.code == 0 && allowed.stdout == "ok",
-              denied.code != 0 && !denied.stdout.contains("secret"),
+              TestHome.denied(denied, hidden),
+              !denied.stdout.contains("secret"),
             )
           }
         } @@ TestAspect.timeout(30.seconds),
@@ -376,13 +405,8 @@ object ShellSandboxSpec extends ZIOSpecDefault:
             yield result
           }
         } @@ TestAspect.timeout(30.seconds),
-      ).when(sandboxPresent),
+      ).whenZIO(TestHome.open),
     )
-
-  private val sandboxPresent: Boolean =
-    val present = ShellSandbox.available
-    ShellSandbox.skipReason(present).foreach(reason => System.err.println(s"SKIP macos sandbox: $reason"))
-    present
 
   private def separateArgv(dirs: Dirs, sandbox: ShellSandbox) =
     val script    = """printf %s 'a b"c'"""
@@ -423,7 +447,7 @@ object ShellSandboxSpec extends ZIOSpecDefault:
           version.stdout.contains("git version"),
           echoed.code == 0,
         ) &&
-        assertTrue(echoed.stdout == "a b\"c", denied.code != 0, gone)
+        assertTrue(echoed.stdout == "a b\"c", TestHome.denied(denied, outside), gone)
     }
 
   private def prove(dirs: Dirs, sandbox: ShellSandbox) =
@@ -431,11 +455,9 @@ object ShellSandboxSpec extends ZIOSpecDefault:
     val outsideFile = dirs.outside.resolve("hidden.txt")
     val argv        = Chunk("/bin/sh", "-c", script, "sh", outsideFile.toString)
     val shown       = s"/bin/sh -c ${shellQuote(script)} sh ${outsideFile.toString}"
-    val readOnly    = ShellWrite.effect(shown) == ShellEffect.ReadOnly
-    val body        =
-      if ShellSandbox.available then confined(dirs, sandbox, script, argv)
-      else refused(sandbox, argv, dirs.workspace, outsideFile)
-    body.map(result => assertTrue(readOnly) && result)
+    confined(dirs, sandbox, script, argv).map { result =>
+      assertTrue(ShellWrite.effect(shown) == ShellEffect.ReadOnly) && result
+    }
 
   private def confined(dirs: Dirs, sandbox: ShellSandbox, script: String, outsideArgv: Chunk[String]) =
     val workspace   = dirs.workspace
@@ -544,22 +566,22 @@ object ShellSandboxSpec extends ZIOSpecDefault:
       ) && assertTrue(
         touched.code == 0,
         okFile,
-        sibTouch.code != 0,
+        TestHome.denied(sibTouch, sibling),
         !sibFile,
       ) && assertTrue(
-        outside.code != 0,
+        TestHome.denied(outside, outsideFile),
         gone,
         inside.code == 0,
         landed == "x",
       ) && assertTrue(
-        blocked.code != 0,
+        TestHome.denied(blocked, blockedFile),
         stayed,
         !secret.stdout.contains("nope"),
-        secret.code != 0,
+        TestHome.denied(secret, dirs.outside.resolve("secret.txt")),
       ) && assertTrue(
         note.stdout.contains("yes"),
         note.code == 0,
-        linked.code != 0,
+        TestHome.denied(linked, link.resolve("hidden.txt")),
         linkGone,
       ) && assertTrue(
         lang.stdout == "C",

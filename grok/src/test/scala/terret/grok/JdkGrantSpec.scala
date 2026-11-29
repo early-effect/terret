@@ -187,17 +187,12 @@ object JdkGrantSpec extends ZIOSpecDefault:
                   yield assertTrue(
                     ran.code == 0,
                     ran.stdout == "ok",
-                    TestHome.denied(sibling),
-                    TestHome.denied(etc),
-                  ) && assertTrue(TestHome.denied(wrote), !exists)
+                    TestHome.denied(sibling, tree.sibling),
+                    TestHome.denied(etc, tree.etc),
+                  ) && assertTrue(TestHome.denied(wrote, tree.marker), !exists)
         } @@ TestAspect.timeout(30.seconds)
-      ).when(macPresent),
+      ).whenZIO(TestHome.open),
     )
-
-  private val macPresent: Boolean =
-    val present = ShellSandbox.available
-    ShellSandbox.skipReason(present).foreach(reason => System.err.println(s"SKIP macos sandbox: $reason"))
-    present
 
   private def named(name: String): ZIO[Any, IOException, Either[JdkRefuse, Granted]] =
     withHome { home =>

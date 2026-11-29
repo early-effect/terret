@@ -14,12 +14,15 @@ enum TagError:
 opaque type DenialTag = String
 
 object DenialTag:
+  private val Label       = "terret"
+  private val NonceLength = 32
+
   def from(raw: String): Either[TagError, DenialTag] =
     raw.split(":", -1) match
       case Array(prefix, id, nonce) if prefix == Label && commandId(id) && hexNonce(nonce) => Right(raw)
       case _                                                                               => Left(TagError.Shape)
 
-  /** A tag that is not routed. `profile` renders with it so the rule shape stays the one commands use. */
+  /** Valid tag for a profile that is not a live command. A denial that carries it still parses. */
   val probe: DenialTag = trusted(s"$Label:probe:${"0" * NonceLength}")
 
   def mint(commandId: String): UIO[Option[DenialTag]] =
@@ -33,9 +36,6 @@ object DenialTag:
   extension (tag: DenialTag) def text: String = tag
 
   private[grok] def trusted(raw: String): DenialTag = raw
-
-  private val Label       = "terret"
-  private val NonceLength = 32
 
   private def commandId(raw: String): Boolean =
     validId(raw)
