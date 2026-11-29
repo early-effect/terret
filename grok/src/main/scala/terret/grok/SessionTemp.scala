@@ -3,25 +3,17 @@ package terret.grok
 import zio.{IO, UIO, ZIO}
 
 import java.io.IOException
-import java.nio.file.attribute.{BasicFileAttributes, PosixFilePermissions}
+import java.nio.file.attribute.{PosixFileAttributes, PosixFilePermissions}
 import java.nio.file.{Files, InvalidPathException, LinkOption, Path}
 
-/** One private directory for a sandbox. The parent is not part of the grant. */
+/** One private directory. The parent is resolved, so a link such as `/tmp` yields a directory in the real parent. The
+  * created directory is made at mode 0700 and is not followed when it is a link.
+  */
 private[grok] object SessionTemp:
   private val ownerOnly = PosixFilePermissions.fromString("rwx------")
 
   def open(parent: Path): IO[SandboxError, Path] =
-    ZIO
-      .attemptBlocking {
-        Files.createDirectories(parent)
-        val parentReal = parent.toRealPath()
-        val made       = Files.createTempDirectory(parentReal, "terret-")
-        (parentReal, made)
-      }
-      .refineOrDie(failed)
-      .flatMap { (parentReal, made) =>
-        secure(parentReal, made).tapError(_ => remove(made)).onInterrupt(remove(made))
-      }
+    ZIO.attemptBlocking(create(parent)).refineOrDie(failed).flatMap(ZIO.fromEither)
 
   def openDefault: IO[SandboxError, Path] =
     ZIO
@@ -37,27 +29,34 @@ private[grok] object SessionTemp:
       ZIO.logWarning(s"session temp directory was not removed: $dir")
     }
 
-  private def secure(parent: Path, made: Path): IO[SandboxError, Path] =
-    ZIO
-      .attemptBlocking(checked(parent, made))
-      .refineOrDie(failed)
-      .flatMap(ZIO.fromEither)
+  private def create(parent: Path): Either[SandboxError, Path] =
+    val made =
+      try
+        Files.createDirectories(parent)
+        val parentReal = parent.toRealPath()
+        val attrs      = PosixFilePermissions.asFileAttribute(ownerOnly)
+        val dir        = Files.createTempDirectory(parentReal, "terret-", attrs)
+        Right((parentReal, dir))
+      catch case err if failed.isDefinedAt(err) => Left(failed(err))
+    made.flatMap(accept)
 
-  /** The created directory must still be a real directory strictly inside `parent`. A swapped link is not granted. */
-  private def checked(parent: Path, made: Path): Either[SandboxError, Path] =
-    val before = Files.readAttributes(made, classOf[BasicFileAttributes], LinkOption.NOFOLLOW_LINKS)
-    if before.isSymbolicLink || !before.isDirectory then Left(SandboxError.Unavailable)
-    else
-      Files.setPosixFilePermissions(made, ownerOnly)
-      val real  = made.toRealPath()
-      val after = Files.readAttributes(made, classOf[BasicFileAttributes], LinkOption.NOFOLLOW_LINKS)
-      val same  =
-        (Option(before.fileKey), Option(after.fileKey)) match
-          case (Some(left), Some(right)) => left == right
-          case _                          => true
-      if after.isSymbolicLink || !after.isDirectory || !same || !inside(parent, real) then
+  /** Mode 0700 is the create mode. A later chmod is a window, and `toRealPath` would follow a swapped link. */
+  private def accept(made: (Path, Path)): Either[SandboxError, Path] =
+    val (parent, dir) = made
+    read(dir) match
+      case None =>
+        DirTree.remove(dir)
         Left(SandboxError.Unavailable)
-      else Right(real)
+      case Some(stat) =>
+        val ok = !stat.isSymbolicLink && stat.isDirectory && stat.permissions == ownerOnly && inside(parent, dir)
+        if ok then Right(dir)
+        else
+          DirTree.remove(dir)
+          Left(SandboxError.Unavailable)
+
+  private def read(dir: Path): Option[PosixFileAttributes] =
+    try Some(Files.readAttributes(dir, classOf[PosixFileAttributes], LinkOption.NOFOLLOW_LINKS))
+    catch case _: IOException | _: SecurityException | _: UnsupportedOperationException => None
 
   private def inside(parent: Path, child: Path): Boolean =
     child.startsWith(parent) && child.getNameCount > parent.getNameCount

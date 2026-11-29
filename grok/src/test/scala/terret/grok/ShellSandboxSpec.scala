@@ -292,6 +292,22 @@ object ShellSandboxSpec extends ZIOSpecDefault:
         }
       }
     },
+    test("a created session temp is a real directory at mode 0700") {
+      ZIO.scoped {
+        ZIO.acquireRelease(TestHome.scratch("session-real"))(TestHome.delete).flatMap { parent =>
+          for
+            made  <- SessionTemp.open(parent)
+            real  <- ZIO.attemptBlocking(made.toRealPath()).orDie
+            link  <- ZIO.attemptBlocking(Files.isSymbolicLink(made)).orDie
+            perms <- ZIO.attemptBlocking(Files.getPosixFilePermissions(made)).orDie
+          yield assertTrue(
+            real == made,
+            !link,
+            perms == PosixFilePermissions.fromString("rwx------"),
+          )
+        }
+      }
+    },
     test("a session temp directory is private and removed without following links") {
       ZIO.scoped {
         ZIO.acquireRelease(TestHome.scratch("session-temp"))(TestHome.delete).flatMap { parent =>

@@ -1,17 +1,21 @@
 package terret.grok
 
-import java.util.{Map => JMap}
+import java.util.Map as JMap
 
-/** Temp environment for one sandbox. Terret's values replace an inherited temp location.
+/** Temp environment for one directory.
   *
-  * `JDK_JAVA_OPTIONS` is appended, not replaced. The launcher keeps the last `-Djava.io.tmpdir`. An unclosed quote in
-  * the inherited text is closed first, or that flag stays inside the quote and does not apply.
+  * Terret's `TMPDIR`, `TMP`, `TEMP`, and `JDK_JAVA_OPTIONS` replace an inherited value. `JDK_JAVA_OPTIONS` keeps
+  * earlier flags and appends `-Djava.io.tmpdir`. The launcher uses the last flag in that variable. An unclosed quote in
+  * the inherited text is closed first, or that flag stays inside the quote and does not apply. `JAVA_TOOL_OPTIONS` is
+  * removed, so it cannot supply a later temp directory. A `-Djava.io.tmpdir` on the java command line is applied by the
+  * launcher after this variable and is not rewritten here.
   */
 private[grok] object SessionLaunch:
-  val TmpDir: String     = "TMPDIR"
-  val Tmp: String        = "TMP"
-  val Temp: String       = "TEMP"
-  val JdkOptions: String = "JDK_JAVA_OPTIONS"
+  val TmpDir: String          = "TMPDIR"
+  val Tmp: String             = "TMP"
+  val Temp: String            = "TEMP"
+  val JdkOptions: String      = "JDK_JAVA_OPTIONS"
+  val JavaToolOptions: String = "JAVA_TOOL_OPTIONS"
 
   def env(temp: AbsPath, jdkOptions: Option[String]): Map[String, String] =
     Map(
@@ -20,6 +24,14 @@ private[grok] object SessionLaunch:
       Temp       -> temp.text,
       JdkOptions -> appendJdk(jdkOptions, temp.text),
     )
+
+  /** `pinned` wins for every key it sets. `JAVA_TOOL_OPTIONS` is removed afterwards, including a value inside `pinned`.
+    */
+  def install(env: JMap[String, String], pinned: Map[String, String]): Unit =
+    pinned.foreach { (key, value) =>
+      if key != JavaToolOptions then env.put(key, value)
+    }
+    env.remove(JavaToolOptions)
 
   def appendJdk(existing: Option[String], temp: String): String =
     val flag = "-Djava.io.tmpdir=" + quoted(temp)

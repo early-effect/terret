@@ -72,9 +72,10 @@ trait ShellSandbox:
   def run(argv: Chunk[String], bounds: ShellBounds): IO[SandboxError, SandboxOutput]
   def start(argv: Chunk[String], bounds: ShellBounds, limit: Int): IO[SandboxError, SandboxHandle]
 
-  /** Temp variables for a process this sandbox starts. Empty when this value holds no directory. */
+  /** Temp variables for commands this sandbox runs. Empty when this value holds no directory. */
   def launchEnv: UIO[Map[String, String]] =
     ZIO.succeed(Map.empty)
+end ShellSandbox
 
 object ShellSandbox:
   val OutputCap: Int = 1000000
@@ -417,7 +418,7 @@ object ShellSandbox:
           env.put("GIT_CONFIG_GLOBAL", "/dev/null")
           env.put("GIT_CONFIG_SYSTEM", "/dev/null")
           // The launcher reads JDK_JAVA_OPTIONS before macOS pins java.io.tmpdir. The flag is last.
-          SessionLaunch.env(temp, prior).foreach { (key, value) => env.put(key, value) }
+          SessionLaunch.install(env, SessionLaunch.env(temp, prior))
           val process = builder.start()
           close(process.getOutputStream)
           process

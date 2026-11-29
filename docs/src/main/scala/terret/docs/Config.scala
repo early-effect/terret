@@ -78,9 +78,12 @@ A read root does not grant writes, and a write root does not grant reads. The sh
 confined to those roots. When `RunCommands` is granted, the shell cwd is the workspace.
 
 The session temp directory is not a config key and not an environment variable an operator or an
-agent sets. Terret creates one directory per sandbox, mode 0700, and removes it when that scope
-closes. `TMPDIR`, `TMP`, `TEMP`, and the `-Djava.io.tmpdir` flag in `JDK_JAVA_OPTIONS` name that
-directory. Supplying those variables does not move it.
+agent sets. Terret creates one directory per session, mode 0700, and removes it when the harness
+scope closes. The agent process gets a different directory. `TMPDIR`, `TMP`, `TEMP`, and the
+`-Djava.io.tmpdir` flag in `JDK_JAVA_OPTIONS` name the directory for that process. `JAVA_TOOL_OPTIONS`
+is removed. Supplying `TMPDIR` or `JDK_JAVA_OPTIONS` does not replace terret's values. A
+`-Djava.io.tmpdir` on the java command line is later and is accepted, because the seatbelt does not
+grant that other path.
 
 ## Grants
 
