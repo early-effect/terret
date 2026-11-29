@@ -30,3 +30,4 @@ object WritableTmp:
   def directory(): Path =
     val raw = Option(System.getProperty("java.io.tmpdir")).filter(_.nonEmpty).getOrElse("/tmp")
     Path.of(raw)
+end WritableTmp
