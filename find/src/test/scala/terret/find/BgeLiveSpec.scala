@@ -4,6 +4,8 @@ import zio.ZIO
 import zio.durationInt
 import zio.test.*
 
+import java.nio.file.Path
+
 /** The one test that loads the real ONNX session. Select it with `--tag live-embedder`. A CI run skips it so the suite
   * does not download weights.
   */
@@ -31,5 +33,10 @@ object BgeLiveSpec extends ZIOSpecDefault:
     } @@ TestAspect.tag("live-embedder")
       @@ TestAspect.timeout(3.minutes)
       @@ TestAspect.withLiveClock
-  ).when(!ci).provide(BgeSmall.live)
+  ).when(!ci).provide(embedder)
+
+  /** Weights stay under the workspace. `TERRET_BGE_HOME` names that directory. */
+  private val embedder =
+    val home = Path.of("target").toAbsolutePath.normalize.resolve(ModelHome.CacheFolder)
+    ((ModelHome.overriding(home.toString) >+> ModelFetch.live) >>> ModelFetch.ensuring) >>> BgeSmall.layer
 end BgeLiveSpec

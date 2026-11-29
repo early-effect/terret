@@ -46,6 +46,10 @@ object ModelHome:
   def live: ZLayer[Any, Nothing, ModelHome] =
     ZLayer.succeed(Live)
 
+  /** `TERRET_BGE_HOME` taken from `path`. The process environment and `user.home` are not consulted. */
+  def overriding(path: String): ZLayer[Any, Nothing, ModelHome] =
+    ZLayer.succeed(Sourced(Some(path), None))
+
   private object Live extends ModelHome:
     def locations: IO[FindError, ModelFiles] =
       ZIO
@@ -58,12 +62,22 @@ object ModelHome:
         .flatMap(ZIO.fromEither)
 
     def files: IO[FindError, ModelFiles] =
-      locations.flatMap: located =>
-        ZIO
-          .attemptBlocking(requirePresent(located, Files.exists(_)))
-          .mapError(thrown => FindError.Embedding(EmbeddingProblem.Runtime(detail(thrown))))
-          .flatMap(ZIO.fromEither)
+      locations.flatMap(present)
   end Live
+
+  private final class Sourced(overrideHome: Option[String], userHome: Option[Path]) extends ModelHome:
+    def locations: IO[FindError, ModelFiles] =
+      ZIO.fromEither(directory(overrideHome, userHome).map(filesIn))
+
+    def files: IO[FindError, ModelFiles] =
+      locations.flatMap(present)
+  end Sourced
+
+  private def present(located: ModelFiles): IO[FindError, ModelFiles] =
+    ZIO
+      .attemptBlocking(requirePresent(located, Files.exists(_)))
+      .mapError(thrown => FindError.Embedding(EmbeddingProblem.Runtime(detail(thrown))))
+      .flatMap(ZIO.fromEither)
 
   private[find] def detail(thrown: Throwable): String =
     Option(thrown.getMessage).getOrElse(thrown.getClass.getName)

@@ -1,6 +1,6 @@
 package terret.grok
 
-import terret.proc.DirTree
+import terret.proc.{DirTree, WritableTmp}
 import zio.ZIO
 
 import java.io.IOException
@@ -8,6 +8,8 @@ import java.nio.file.{Files, Path}
 
 /** Absolute real scratch directory. `decide` refuses a relative home. */
 object TestHome:
+  def prepare(): Unit = WritableTmp.install()
+
   def scratch(prefix: String): ZIO[Any, IOException, Path] =
     ZIO
       .attemptBlocking {

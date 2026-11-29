@@ -70,10 +70,11 @@ object FileRoots:
             val next = if link.isAbsolute then link else parentOf(norm).fold(link)(_.resolve(link))
             walk(next, seen + norm)
           else if Files.exists(norm, LinkOption.NOFOLLOW_LINKS) then
-            Some(norm.toRealPath(LinkOption.NOFOLLOW_LINKS))
+            // `realpath` resolves an existing path in one call. `NOFOLLOW_LINKS` stats each ancestor.
+            Some(norm.toRealPath())
           else
             parentOf(norm) match
-              case None => Some(norm)
+              case None         => Some(norm)
               case Some(parent) =>
                 nameOf(norm) match
                   case None       => walk(parent, seen + norm)
@@ -83,4 +84,5 @@ object FileRoots:
     private def parentOf(path: Path): Option[Path] = Option(path.getParent)
 
     private def nameOf(path: Path): Option[Path] = Option(path.getFileName)
+  end Live
 end FileRoots

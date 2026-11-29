@@ -22,14 +22,21 @@ object SqliteIndex:
         _       <- Schema.ensure.provide(ZLayer.succeed(session)).mapError(storage)
       yield Live(session)
 
-  /** A fresh file, removed with its WAL siblings when the scope closes. */
+  /** A fresh file, removed with its WAL siblings when the scope closes.
+    *
+    * The parent is `java.io.tmpdir` at the call. `createTempFile` without a parent keeps the directory the JDK cached
+    * on first use, so a later change of that property would still write to the old directory.
+    */
   def temporary: ZLayer[Scope, FindError, Index] =
     ZLayer.scoped:
       for
-        file <- ZIO
-          .acquireRelease(ZIO.attemptBlocking(Files.createTempFile("terret-find-", ".db")).mapError(io))(remove)
+        file  <- ZIO.acquireRelease(ZIO.attemptBlocking(tempFile()).mapError(io))(remove)
         index <- ZIO.service[Index].provide(layer(file))
       yield index
+
+  private def tempFile(): Path =
+    val raw = Option(System.getProperty("java.io.tmpdir")).filter(_.nonEmpty).getOrElse("/tmp")
+    Files.createTempFile(Path.of(raw), "terret-find-", ".db")
 
   private def fileSource(file: Path): SQLiteDataSource =
     val source = SQLiteDataSource()

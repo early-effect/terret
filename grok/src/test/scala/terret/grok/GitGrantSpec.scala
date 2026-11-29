@@ -1,6 +1,7 @@
 package terret.grok
 
 import terret.git.{GitFault, GitLayout}
+import terret.proc.ChildEnv
 import zio.test.*
 import zio.{Chunk, IO, ZIO}
 
@@ -223,15 +224,21 @@ object GitGrantSpec extends ZIOSpecDefault:
     ZIO
       .attemptBlockingInterrupt {
         val builder = new ProcessBuilder((Chunk("git", "-C", cwd.toString) ++ args).toList*)
-        builder.redirectError(ProcessBuilder.Redirect.DISCARD)
+        ChildEnv.isolateGit(builder.environment())
+        builder.redirectErrorStream(true)
         val process = builder.start()
         try
           val text = new String(process.getInputStream.readNBytes(8192), StandardCharsets.UTF_8)
-          if process.waitFor() == 0 then Right(text) else Left("git")
+          val code = process.waitFor()
+          if code == 0 then Right(text) else Left(gitFailure(code, text))
         finally process.destroy()
       }
       .refineToOrDie[IOException]
       .flatMap(ZIO.fromEither)
+
+  private def gitFailure(code: Int, text: String): String =
+    val detail = text.stripLineEnd
+    if detail.isEmpty then s"exit $code" else detail
 
   private def parent(path: Path): IO[String, Path] =
     Option(path.getParent) match
