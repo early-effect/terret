@@ -65,6 +65,7 @@ object AccessGateSpec extends ZIOSpecDefault:
             AccessError.Malformed
           ),
           round == Right(()),
+          signatureOf(token) != signatureOf(tampered),
         )
       }
     },
@@ -407,17 +408,46 @@ object AccessGateSpec extends ZIOSpecDefault:
 
   private def seconds(value: Long): Json = Json.Num(BigDecimal(value))
 
-  /** Flips one signature character. The owner email is unchanged, and the signature check still fails.
+  /** Replaces the signature with one whose decoded bytes differ. The header and payload stay the signed text.
+    *
+    * An RSA-2048 signature is 256 bytes, so its last base64url character holds two data bits and four padding bits.
+    * Java's decoder ignores those padding bits. Replacing a final `A` with `B` can decode to the same signature.
     */
   private def tamper(token: Either[String, String]): Either[String, String] =
     token.map { raw =>
       val at = raw.lastIndexOf('.')
-      if at < 0 || at >= raw.length - 1 then s"${raw}A"
-      else
-        val end     = raw.charAt(raw.length - 1)
-        val flipped = if end == 'A' then 'B' else 'A'
-        s"${raw.dropRight(1)}$flipped"
+      if at < 0 || at + 1 >= raw.length then s"$raw.x"
+      else s"${raw.substring(0, at + 1)}${altered(raw.substring(at + 1))}"
     }
+
+  private def altered(sig: String): String =
+    decodeUrl(sig) match
+      case Some(bytes) =>
+        Chunk.fromArray(bytes) match
+          case head +: tail =>
+            val flipped = ((head ^ 1).toByte) +: tail
+            Base64.getUrlEncoder.withoutPadding.encodeToString(flipped.toArray)
+          case _ => shift(sig)
+      case None => shift(sig)
+
+  private def shift(sig: String): String =
+    sig.headOption match
+      case Some(first) =>
+        val flipped = if first == 'A' then 'B' else 'A'
+        s"$flipped${sig.drop(1)}"
+      case None => "x"
+
+  private def signatureOf(token: Either[String, String]): Option[Chunk[Byte]] =
+    token.toOption.flatMap { raw =>
+      val at = raw.lastIndexOf('.')
+      if at < 0 || at + 1 >= raw.length then None
+      else decodeUrl(raw.substring(at + 1)).map(Chunk.fromArray)
+    }
+
+  private def decodeUrl(raw: String): Option[Array[Byte]] =
+    val normalized = raw.replace('-', '+').replace('_', '/')
+    val padded     = normalized + ("=" * ((4 - normalized.length % 4) % 4))
+    Try(Base64.getDecoder.decode(padded)).toOption
 
   private def document(rsa: RSAPublicKey): String =
     Json
