@@ -3,6 +3,7 @@ package terret.grok
 import terret.harness.{HarnessFailure, ProtocolFault}
 import terret.model.ModelKey
 import terret.permission.{Ceiling, PermissionPolicy}
+import terret.proc.DirTree
 import terret.workspace.Workspace
 import zio.test.*
 import zio.{Chunk, Ref, Scope, UIO, ZIO}
@@ -78,37 +79,34 @@ object SessionLaunchSpec extends ZIOSpecDefault:
           )
     },
     test("the agent launcher overwrites an inherited temp location") {
-      val root = Path.of("target", "session-launch").toAbsolutePath.normalize
-      Workspace.from(root.toString) match
-        case Left(_)          => ZIO.succeed(assertTrue(false))
-        case Right(workspace) =>
-          val temp = AbsPath.from("/session/agent-temp")
-          temp match
-            case Left(_)     => ZIO.succeed(assertTrue(false))
-            case Right(path) =>
-              val env    = SessionLaunch.env(path, Some("-Xmx64m"))
-              val script = """printf '%s\n%s' "$TMPDIR" "$JDK_JAVA_OPTIONS""""
-              ZIO.scoped {
-                for
-                  parentTmp <- zio.System.env("TMPDIR").orElseSucceed(None)
-                  _         <- ZIO.attemptBlocking(Files.createDirectories(root)).orDie
-                  spawned   <- ZIO.acquireRelease(
-                    Spawner.withEnv(ZIO.succeed(env)).spawn("/bin/sh", Chunk("-c", script), workspace)
-                  )(_.destroy)
-                  code <- spawned.exit
-                  text <- ZIO
-                    .attemptBlocking(
-                      new String(spawned.stdout.readAllBytes(), StandardCharsets.UTF_8)
-                    )
-                    .orDie
-                  lines = text.split("\n", -1)
-                yield assertTrue(
-                  code == 0,
-                  lines.lift(0).contains(path.text),
-                  lines.lift(1) == env.get(SessionLaunch.JdkOptions),
-                  lines.lift(0) != parentTmp,
-                )
-              }
+      val temp = AbsPath.from("/session/agent-temp")
+      temp match
+        case Left(_)     => ZIO.succeed(assertTrue(false))
+        case Right(path) =>
+          val env    = SessionLaunch.env(path, Some("-Xmx64m"))
+          val script = """printf '%s\n%s' "$TMPDIR" "$JDK_JAVA_OPTIONS""""
+          ZIO.scoped {
+            workspace("session-launch").flatMap { root =>
+              for
+                parentTmp <- zio.System.env("TMPDIR").orElseSucceed(None)
+                spawned   <- ZIO.acquireRelease(
+                  Spawner.withEnv(ZIO.succeed(env)).spawn("/bin/sh", Chunk("-c", script), root)
+                )(_.destroy)
+                code <- spawned.exit
+                text <- ZIO
+                  .attemptBlocking(
+                    new String(spawned.stdout.readAllBytes(), StandardCharsets.UTF_8)
+                  )
+                  .orDie
+                lines = text.split("\n", -1)
+              yield assertTrue(
+                code == 0,
+                lines.lift(0).contains(path.text),
+                lines.lift(1) == env.get(SessionLaunch.JdkOptions),
+                lines.lift(0) != parentTmp,
+              )
+            }
+          }
     },
     test("an agent temp value does not replace terret's, and JAVA_TOOL_OPTIONS is removed") {
       AbsPath.from("/session/terret-1") match
@@ -250,8 +248,8 @@ object SessionLaunchSpec extends ZIOSpecDefault:
         Files.deleteIfExists(probe)
       }
       .unit
-      .refineOrDie {
-        case _: IOException | _: SecurityException | _: InvalidPathException => ()
+      .refineOrDie { case _: IOException | _: SecurityException | _: InvalidPathException =>
+        ()
       }
       .as(true)
       .orElseSucceed(false)
@@ -265,10 +263,18 @@ object SessionLaunchSpec extends ZIOSpecDefault:
       ()
     }.orDie
 
-  private def workspace(name: String): ZIO[Any, Nothing, Workspace] =
-    val root = Path.of("target", name).toAbsolutePath.normalize
-    ZIO.attemptBlocking(Files.createDirectories(root)).orDie *>
-      ZIO.fromEither(Workspace.from(root.toString)).orDieWith(_ => new IllegalArgumentException("workspace"))
+  private def workspace(name: String): ZIO[Scope, Nothing, Workspace] =
+    ZIO
+      .acquireRelease(
+        ZIO.attemptBlocking {
+          val base = Path.of("target").toAbsolutePath
+          Files.createDirectories(base)
+          Files.createTempDirectory(base, name)
+        }.orDie
+      )(path => ZIO.attemptBlocking(DirTree.remove(path)).orDie)
+      .flatMap { path =>
+        ZIO.fromEither(Workspace.from(path.toString)).orDieWith(_ => new IllegalArgumentException("workspace"))
+      }
 
   private def sh(root: Workspace, script: String): ZIO[Scope, HarnessFailure, (Int, String)] =
     for

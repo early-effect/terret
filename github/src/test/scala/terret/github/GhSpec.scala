@@ -72,8 +72,10 @@ object GhSpec extends ZIOSpecDefault:
           val write   = GhAccess(Set(GhGrant.Write))
           val program =
             for
-              merge <- ZIO.serviceWithZIO[Gh](_.perform(GhOp.PrMerge(1, MergeMethod.Squash, "a" * 40), root, read)).either
-              list  <- ZIO.serviceWithZIO[Gh](_.perform(GhOp.PrList(10, PrState.Open), root, write)).either
+              merge <- ZIO
+                .serviceWithZIO[Gh](_.perform(GhOp.PrMerge(1, MergeMethod.Squash, "a" * 40), root, read))
+                .either
+              list <- ZIO.serviceWithZIO[Gh](_.perform(GhOp.PrList(10, PrState.Open), root, write)).either
             yield assertTrue(
               merge == Left(GhError.NotGranted(GhGrant.Write, "pr merge")),
               list == Left(GhError.NotGranted(GhGrant.Read, "pr list")),
@@ -178,17 +180,18 @@ object GhSpec extends ZIOSpecDefault:
           program.provide((stubbed[GhCommand] ++ stubbed[PushGit]) >+> Gh.layer)
     },
     test("the jdk runner passes arguments as a list") {
-      parsed match
-        case Left(error) => ZIO.succeed(assertTrue(error == WorkspaceError.Empty))
-        case Right(root) =>
+      ZIO.scoped {
+        ZIO.acquireRelease(scratch)(remove).flatMap { root =>
           for
-            _       <- ZIO.attemptBlocking(java.nio.file.Files.createDirectories(root.path)).orDie
-            echoed  <- GhCommand.jdk.execute(Chunk("/bin/echo", "a;b", "c"), root, None)
-            written <- GhCommand.jdk.execute(Chunk("/bin/cat"), root, Some("hello"))
+            workspace <- workspaceOf(root).orDieWith(_ => new IllegalArgumentException("workspace"))
+            echoed    <- GhCommand.jdk.execute(Chunk("/bin/echo", "a;b", "c"), workspace, None)
+            written   <- GhCommand.jdk.execute(Chunk("/bin/cat"), workspace, Some("hello"))
           yield assertTrue(
             echoed == GhOutput(0, "a;b c\n", ""),
             written == GhOutput(0, "hello", ""),
           )
+        }
+      }
     },
     test("a worktree runs git in that worktree's admin dir and common dir") {
       withLinked { tree =>
