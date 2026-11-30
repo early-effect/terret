@@ -28,16 +28,19 @@ profile refuses the command. Grok's own process is not sandboxed.
 An open-ended watch is refused before it starts. That is `tail -f`, `tail -F`, `tail --follow`,
 `tailf`, `watch`, `less +F`, `nohup`, `setsid`, a background `&`, `script` without a visible command,
 and `sh -c` or `bash -lc` wrapping one of those. A subshell or a brace group around one of those
-is the same watch. A shell heredoc hides its script and is refused. A shell here-string is the script.
+is the same watch. A shell heredoc hides its script and is refused. A shell that reads its
+script from stdin or from a file (`bash`, `bash < f.sh`, `sh f.sh`) is refused, and so is an
+unclosed quote. A shell here-string is the script.
 A `while` or `until` loop that runs `sleep` is the same watch, including `sleep` inside a substitution.
 `busybox` in front of a watch is that watch. `LESS=+F less` is `less +F`.
 A shell `-c`, `eval`, or `script -c` whose script is
 itself a substitution is refused, because the text that will run is not visible. `timeout` longer
 than `terret.command.timeout` is refused too, and so is a tool wait (`block_until_ms` or `timeout_ms`)
 past that cap, of zero, or not a number. The refusal tells the model to run the command in the
-foreground and wait for the exit code. `terminal/wait_for_exit` returns that process exit code. A
-command still running when `terret.command.timeout` elapses (default 15 minutes) is killed. Completion
-is the exit status, not a matched line in a log.
+foreground and wait for the exit code. That watch check is a best-effort deny-list. The command
+kill timer is the real limit: a command still running when `terret.command.timeout` elapses
+(default 15 minutes) is killed, and `terminal/wait_for_exit` returns that timeout to the model
+so the turn continues. Completion is the exit status, not a matched line in a log.
 
 `monitor`, `wait_commands_or_subagents`, `wait_tasks`, `get_command_or_subagent_output`, and
 `get_task_output` are on `--disallowed-tools` whenever Closed or Clamp passes a deny list, even

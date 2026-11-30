@@ -146,8 +146,9 @@ object PermissionChoice:
       sandbox: ShellSandbox,
       budget: CommandBudget,
   ): UIO[Decision] =
-    val name = label(tool, kind)
-    if CommandWait.isWatchTool(name) then ZIO.succeed(Decision.Deny(CommandWait.WaitRefusal.Tool(name).explain))
+    val name    = label(tool, kind)
+    val watched = toolId(tool, kind)
+    if CommandWait.isWatchTool(watched) then ZIO.succeed(Decision.Deny(CommandWait.WaitRefusal.Tool(watched).explain))
     else
       normalize(kind) match
         case "read" | "search" | "grep" | "glob" | "list" =>
@@ -503,6 +504,14 @@ object PermissionChoice:
     val at       = stripped.indexOf("__")
     if at <= 0 || at + 2 >= stripped.length then None
     else Some(McpCall.Named(stripped.take(at), stripped.drop(at + 2)))
+
+  /** The tool id. An ACP title such as `Execute \`...\`` is not an id. */
+  private def toolId(tool: Json.Obj, kind: String): String =
+    rawToolName(tool)
+      .orElse(JsonFields.str(tool, "name").filter(_.nonEmpty))
+      .orElse(JsonFields.str(tool, "toolName").filter(_.nonEmpty))
+      .orElse(metaName(tool).filter(found => normalize(found) != "use_tool"))
+      .getOrElse(label(tool, kind))
 
   private def label(tool: Json.Obj, kind: String): String =
     networkLabel(tool)

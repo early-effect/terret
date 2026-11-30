@@ -347,6 +347,58 @@ object PermissionChoiceSpec extends ZIOSpecDefault:
         kept == PermissionAnswer.Selected("allow-once"),
       )
     },
+    test("a watch tool is the tool id, not the execute title") {
+      val titled = Json.Obj(
+        "toolCall" -> Json.Obj(
+          "toolCallId" -> Json.Str("call_1"),
+          "kind"       -> Json.Str("other"),
+          "title"      -> Json.Str("Execute `monitor`"),
+          "name"       -> Json.Str("read_file"),
+        ),
+        "options" -> options,
+      )
+      val titleOnly = Json.Obj(
+        "toolCall" -> Json.Obj(
+          "toolCallId" -> Json.Str("call_1"),
+          "kind"       -> Json.Str("other"),
+          "title"      -> Json.Str("monitor"),
+        ),
+        "options" -> options,
+      )
+      val wrapped = Json.Obj(
+        "toolCall" -> Json.Obj(
+          "toolCallId" -> Json.Str("call_1"),
+          "kind"       -> Json.Str("other"),
+          "title"      -> Json.Str("Execute `echo hi`"),
+          "rawInput"   -> Json.Obj(
+            "variant"   -> Json.Str("UseTool"),
+            "tool_name" -> Json.Str("get_command_or_subagent_output"),
+          ),
+          "_meta" -> Json.Obj("x.ai/tool" -> Json.Obj("name" -> Json.Str("use_tool"))),
+        ),
+        "options" -> options,
+      )
+      val shell = Json.Obj(
+        "toolCall" -> Json.Obj(
+          "toolCallId" -> Json.Str("call_1"),
+          "kind"       -> Json.Str("execute"),
+          "title"      -> Json.Str("Execute `monitor`"),
+          "rawInput"   -> Json.Obj("command" -> Json.Str("echo hi")),
+        ),
+        "options" -> options,
+      )
+      for
+        file    <- checked(PermissionPolicy.Inherit, Ceiling.all, titled)
+        bare    <- checked(PermissionPolicy.Inherit, Ceiling.all, titleOnly)
+        watched <- checked(PermissionPolicy.Inherit, Ceiling.all, wrapped)
+        ran     <- checked(PermissionPolicy.Inherit, Ceiling.all, shell)
+      yield assertTrue(
+        file == PermissionAnswer.Selected("allow-once"),
+        bare == PermissionAnswer.Selected("allow-once"),
+        reason(watched).exists(_.contains("get_command_or_subagent_output")),
+        ran == PermissionAnswer.Selected("allow-once"),
+      )
+    },
     test("a missing matching option cancels") {
       val allowOnly = Json.Obj(
         "toolCall" -> Json.Obj("kind" -> Json.Str("edit")),

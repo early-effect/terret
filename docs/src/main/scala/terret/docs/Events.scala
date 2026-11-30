@@ -25,8 +25,10 @@ ordinary tool call is not a milestone. A notice never carries file contents.
 
 `Progress` fires while a turn is still running, at most once per `terret.command.progress`
 (default 5 minutes), and only after that window had tool calls. The text names those calls, for
-example `reading NOTES.md, ran ./histos test`. When output has not changed for
-`terret.command.stall` (default 10 minutes), the milestone kind is `Stalled`.
+example `reading NOTES.md, ran ./histos test`. A command shows its program and its subcommand.
+A later window does not repeat an earlier call. When output has not changed for
+`terret.command.stall` (default 10 minutes), and no terminal command is running, the milestone
+kind is `Stalled`, once, until output moves again.
 
 `session.activity` is the finer stream. Each fact has a stable id, a parent (the turn id
 `turn:<epoch>` or the tool call id), a kind, and the journal time. A tool update on that stream
