@@ -3,6 +3,8 @@ import histos.*
 import histos.plugin.{BuildServices, NoteKey, NoteText, PluginId, Site as _, SitePublish}
 import zio.*
 
+import java.nio.file.{Files, Path}
+
 object build extends HistosBuild:
   def graph =
     val ship       = Ship("terret")
@@ -69,6 +71,7 @@ object build extends HistosBuild:
         dep"rocks.earlyeffect::saferis:0.21.0",
         dep"rocks.earlyeffect::saferis-sqlite-jdbc:0.21.0",
       )
+      .jvmOptions(findJvm)
       .testDependencies(zioTest, zioTestSbt, dep"rocks.earlyeffect::slayer:0.3.0")
     val mcp = module("mcp", Jvm)(scala3)
       .dependsOn(core, find, github)
@@ -145,6 +148,19 @@ object build extends HistosBuild:
     BuildServices.default
       .add[Specular](ZLayer.succeed(site) >>> Specular.layer)
       .tasks[Specular](ZLayer.succeed(site) >>> Specular.layer)
+
+  /** The suite child does not receive `JDK_JAVA_OPTIONS`, so its `java.io.tmpdir` stays the denied default.
+    *
+    * ONNX Runtime calls `Files.createTempDirectory`, which uses the directory captured when the JVM starts. `TMPDIR` is
+    * the session directory, and it is writable. A path with a space is not a system property, so it is left unset.
+    */
+  private val findJvm: JvmOptions =
+    val dir = sys.env.get("TMPDIR").map(_.trim).filter { raw =>
+      raw.nonEmpty && !raw.exists(_.isWhitespace) && Files.isDirectory(Path.of(raw))
+    }
+    dir.flatMap(path => SystemProperty.from(s"java.io.tmpdir=$path").toOption) match
+      case Some(property) => JvmOptions(properties = List(property))
+      case None           => JvmOptions.empty
 
   private val site =
     Site
