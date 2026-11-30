@@ -268,7 +268,12 @@ object TerretSpec extends ZIOSpecDefault:
           applied              <- memory.applied(session.id)
         yield assertTrue(
           session.effective.allow == Set(Permission.ReadWorkspace),
-          session.dropped == Set(Permission.WriteWorkspace, Permission.RunCommands, Permission.Network),
+          session.dropped == Set(
+            Permission.WriteWorkspace,
+            Permission.RunCommands,
+            Permission.Network,
+            Permission.SpawnSubagents,
+          ),
           session.state == SessionState.Open,
           applied.ceiling == Ceiling.closed,
           applied.policy == PermissionPolicy.Closed,

@@ -129,7 +129,7 @@ An empty version is rejected. A relative root is rejected.
 | Key | Env | Default | Meaning |
 | --- | --- | --- | --- |
 | `policy` | `TERRET_POLICY` | `Closed` | `Closed`, `Inherit`, or `Clamp`. |
-| `allow` | `TERRET_ALLOW` | empty | Permission names for `Clamp`. `Closed` and `Inherit` ignore `allow`. |
+| `allow` | `TERRET_ALLOW` | empty | Permission names for `Clamp`: `ReadWorkspace`, `WriteWorkspace`, `RunCommands`, `Network`, `SpawnSubagents`. `Closed` and `Inherit` ignore `allow`. |
 | `root` | `TERRET_ROOT` | unset | Optional absolute workspace root. A relative root is rejected. `~` is not expanded. |
 | `readRoots` | `TERRET_READROOTS` | empty | Comma-separated absolute paths granted for reads besides the session workspace. Every write root is included. |
 | `writeRoots` | `TERRET_WRITEROOTS` | empty | Comma-separated absolute paths granted for writes besides the session workspace. Each one is readable. |

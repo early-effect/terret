@@ -10,8 +10,11 @@ import terret.transcript.Retain
 import terret.workspace.Workspace
 import zio.json.ast.Json
 import zio.test.*
+import terret.proc.ChildEnv
 import zio.durationInt
-import zio.{Chunk, Exit, Promise, Ref, Scope, UIO, ZIO}
+import zio.{Chunk, Exit, IO, Promise, Ref, Scope, UIO, ZIO}
+
+import java.nio.file.Path
 
 object AcpHarnessSpec extends ZIOSpecDefault:
   private val edit    = ToolCall(CallId("call_1"), ToolName("Edit"), Json.Obj("path" -> Json.Str("a")))
@@ -52,6 +55,85 @@ object AcpHarnessSpec extends ZIOSpecDefault:
           _      <- harness.prompt(id, Prompt("hello")).runDrain
           record <- seen.get
         yield assertTrue(record.payloads.exists(option(_, "allow-once")))
+      }
+    },
+    test("spawn_subagent is refused without SpawnSubagents") {
+      val ceiling = Ceiling(Set(Permission.ReadWorkspace, Permission.RunCommands))
+      drive(spawnTurn) { (harness, seen) =>
+        for
+          root   <- workspace
+          id     <- harness.open(root, ceiling, PermissionPolicy.Clamp(ceiling))
+          _      <- harness.prompt(id, Prompt("go")).runDrain
+          record <- seen.get
+          seat   <- harness.helperSeat(id, "call_h")
+        yield assertTrue(
+          seat.isEmpty,
+          record.payloads.exists(followup(_, "SpawnSubagents")),
+        )
+      }
+    },
+    test("a granted helper keeps the parent confinement and cancel stops it") {
+      val temp    = Path.of("/session-temp")
+      val ceiling = Ceiling(
+        Set(
+          Permission.ReadWorkspace,
+          Permission.WriteWorkspace,
+          Permission.RunCommands,
+          Permission.SpawnSubagents,
+        )
+      )
+      drive(spawnOpen, after = After.Park, sandbox = Seated(temp)) { (harness, seen) =>
+        for
+          root <- workspace
+          id   <- harness.open(root, ceiling, PermissionPolicy.Clamp(ceiling))
+          turn <- harness.prompt(id, Prompt("go")).runDrain.fork
+          _    <- awaitAllow(seen)
+          seat <- harness.helperSeat(id, "call_h")
+          _    <- harness.cancel(id)
+          _    <- turn.join
+          log  <- harness.transcript(id)
+        yield assertTrue(
+          seat.exists { found =>
+            found.workspace == root.path.normalize &&
+            found.temp.contains(temp.normalize) &&
+            found.reads == Chunk(root.path.normalize) &&
+            found.writes == Chunk(root.path.normalize) &&
+            found.exec == Chunk(root.path.normalize) &&
+            found.hosts.isEmpty &&
+            found.allow == ceiling.allow
+          },
+          log.events.exists {
+            case Event.Progress(text, _) => text == "helper call_h cancelled"
+            case _                       => false
+          },
+        )
+      }
+    },
+    test("closing the parent cancels the helper") {
+      val temp    = Path.of("/session-temp")
+      val ceiling = Ceiling(
+        Set(
+          Permission.ReadWorkspace,
+          Permission.WriteWorkspace,
+          Permission.RunCommands,
+          Permission.SpawnSubagents,
+        )
+      )
+      drive(spawnOpen, after = After.Park, sandbox = Seated(temp)) { (harness, seen) =>
+        for
+          root <- workspace
+          id   <- harness.open(root, ceiling, PermissionPolicy.Clamp(ceiling))
+          turn <- harness.prompt(id, Prompt("go")).runDrain.fork
+          _    <- awaitAllow(seen)
+          _    <- harness.close
+          _    <- turn.join
+          log  <- harness.transcript(id)
+        yield assertTrue(
+          log.events.exists {
+            case Event.Progress(text, _) => text == "helper call_h cancelled"
+            case _                       => false
+          }
+        )
       }
     },
     test("a workspace write is allowed when both grants are present") {
@@ -708,6 +790,52 @@ object AcpHarnessSpec extends ZIOSpecDefault:
         ),
       ),
     )
+
+  private val spawnPermission: Json =
+    Wire.request(
+      Json.Str("perm-h"),
+      "session/request_permission",
+      Json.Obj(
+        "toolCall" -> Json.Obj(
+          "toolCallId" -> Json.Str("call_h"),
+          "kind"       -> Json.Str("other"),
+          "title"      -> Json.Str("spawn_subagent"),
+          "rawInput"   -> Json.Obj("prompt" -> Json.Str("look")),
+        ),
+        "options" -> recordedOptions,
+      ),
+    )
+
+  private val spawnOpen: Chunk[Json] =
+    handshake ++ Chunk(spawnPermission)
+
+  private val spawnTurn: Chunk[Json] =
+    spawnOpen ++ Chunk(ok(3, Json.Obj("stopReason" -> Json.Str("end_turn"))))
+
+  private def awaitAllow(seen: Ref[Seen]): UIO[Unit] =
+    seen.get.flatMap { record =>
+      if record.payloads.exists(option(_, "allow-once")) then ZIO.unit
+      else ZIO.yieldNow *> awaitAllow(seen)
+    }
+
+  private final class Seated(temp: Path) extends ShellSandbox:
+    override def launchEnv: UIO[Map[String, String]] =
+      ZIO.succeed(Map(ChildEnv.TmpDir -> temp.toString))
+
+    def profile(bounds: ShellBounds): IO[SandboxError, String] =
+      ZIO.succeed("seat")
+
+    def run(argv: Chunk[String], bounds: ShellBounds): IO[SandboxError, SandboxOutput] =
+      ZIO.fail(SandboxError.Unavailable)
+
+    def start(
+        argv: Chunk[String],
+        bounds: ShellBounds,
+        limit: Int,
+        tag: DenialTag,
+    ): IO[SandboxError, SandboxHandle] =
+      ZIO.fail(SandboxError.Unavailable)
+  end Seated
 
   private def shellPermission(command: String): Json =
     Wire.request(

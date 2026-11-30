@@ -12,7 +12,7 @@ Nothing set is `Closed`. That cap is `ReadWorkspace` only. A request is intersec
 cap, and the session records what was dropped.
 
 `Clamp` uses the ceiling it was given. `Inherit` uses every permission: `ReadWorkspace`,
-`WriteWorkspace`, `RunCommands`, and `Network`. A workspace outside the configured root is
+`WriteWorkspace`, `RunCommands`, `Network`, and `SpawnSubagents`. A workspace outside the configured root is
 rejected. An unset root means the opened workspace is its own root.
 
 On Grok, `Ask` under `Closed` or `Clamp` is ACP stdio. The ceiling removes every tool it does not
@@ -70,6 +70,14 @@ and `GIT_WORK_TREE` is the workspace. A pointer that leaves the project root is 
 ceiling grants it, which a command
 needs when a cache is empty and it has to fetch. A host that cannot apply that profile refuses
 the command. Grok's own process is not sandboxed.
+`SpawnSubagents` is separate from `RunCommands`. Without it, `spawn_subagent` stays on
+`--disallowed-tools` and a permission request for it is refused. With it, the request is
+allowed only when it stays inside the parent session: the same workspace, the same read,
+write, and exec roots, the same network grant, and the same temp directory. A worktree, another
+cwd, an extra root, an unlisted host, or another temp directory is refused. Cancelling or
+closing the session cancels those helpers. A helper start, a helper update, and a helper
+cancel are milestones on that session.
+
 `Network` covers `web_fetch` and `web_search`. A ceiling without `Network` removes both and
 passes `--disable-web-search`. A `use_tool` request whose `tool_name` is one of those, or
 another network tool, is `Network` too. A running command reports only new output.
@@ -83,7 +91,12 @@ another network tool, is `Network` too. A running command reports only new outpu
     exampleValue(Ceiling.all.clamp(Ceiling.closed)).assert { (kept, dropped) =>
       assertTrue(
         kept.allow == Set(Permission.ReadWorkspace),
-        dropped == Set(Permission.WriteWorkspace, Permission.RunCommands, Permission.Network),
+        dropped == Set(
+          Permission.WriteWorkspace,
+          Permission.RunCommands,
+          Permission.Network,
+          Permission.SpawnSubagents,
+        ),
       )
     },
   )

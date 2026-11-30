@@ -348,6 +348,7 @@ object ProcessConfig:
       case "WriteWorkspace" => Right(Permission.WriteWorkspace)
       case "RunCommands"    => Right(Permission.RunCommands)
       case "Network"        => Right(Permission.Network)
+      case "SpawnSubagents" => Right(Permission.SpawnSubagents)
       case other            => Left(ProcessError.Permission(other))
 
   private def harnessOf(

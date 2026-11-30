@@ -7,7 +7,7 @@ import terret.permission.{Ceiling, PermissionPolicy}
 import terret.workspace.Workspace
 import zio.json.ast.Json
 import zio.stream.ZStream
-import zio.{Chunk, IO, Ref, ZIO}
+import zio.{Chunk, IO, Ref, UIO, ZIO}
 
 object AcpTurn:
   final case class Scope(
@@ -26,6 +26,8 @@ object AcpTurn:
       sandbox: ShellSandbox,
       terminals: ShellTerminals,
       budget: CommandBudget = CommandBudget.default,
+      helpers: Helpers,
+      note: Event => UIO[Unit],
   )
 
   def await(pipe: RpcPipe, id: Int): IO[HarnessFailure, Json] =
@@ -88,10 +90,35 @@ object AcpTurn:
         )
         .flatMap { decision =>
           remember(scope, decision) *>
+            bind(scope, params, decision) *>
             pipe.write(Wire.ok(requestId, PermissionChoice.body(decision))).as(refused(params, decision))
         }
     else if AcpTerminal.isTerminal(method) then AcpTerminal.answer(pipe, requestId, method, params, scope)
     else pipe.write(Wire.fail(requestId, Wire.methodNotFound, "Method not found")).as(Chunk.empty)
+
+  private def bind(scope: Scope, params: Json, decision: PermissionAnswer): UIO[Unit] =
+    decision match
+      case PermissionAnswer.Selected(_) if HelperSeat.requested(params) =>
+        val tool = JsonFields.obj(params).flatMap(JsonFields.field(_, "toolCall")).flatMap(JsonFields.obj)
+        (HelperSeat.callId(params), tool) match
+          case (Some(callId), Some(found)) =>
+            HelperSeat
+              .seated(
+                scope.workspace,
+                scope.readRoots,
+                scope.writeRoots,
+                scope.ceiling,
+                scope.network,
+                scope.sandbox,
+                FileRoots.home,
+                found,
+              )
+              .flatMap {
+                case Right(seat) => scope.helpers.adopt(callId, seat, scope.note)
+                case Left(_)     => ZIO.unit
+              }
+          case _ => ZIO.unit
+      case _ => ZIO.unit
 
   private def refused(params: Json, decision: PermissionAnswer): Chunk[Event] =
     decision match

@@ -475,6 +475,7 @@ object WatchPage:
       case Permission.WriteWorkspace => "write workspace"
       case Permission.RunCommands    => "run commands"
       case Permission.Network        => "network"
+      case Permission.SpawnSubagents => "spawn subagents"
 
   private def kindLabel(kind: WatchKind): String =
     kind match

@@ -100,10 +100,11 @@ object Launch:
     "scheduler_create",
     "scheduler_delete",
     "scheduler_list",
-    "spawn_subagent",
     "task",
     "workflow",
   )
+
+  private val spawnTools = Chunk("spawn_subagent")
 
   private val networkTools = Chunk(
     "WebFetch",
@@ -124,6 +125,7 @@ object Launch:
     Gate(Permission.ReadWorkspace, Chunk("grep", "list_dir", "read_file")),
     Gate(Permission.WriteWorkspace, Chunk("search_replace", "write")),
     Gate(Permission.RunCommands, commandTools),
+    Gate(Permission.SpawnSubagents, spawnTools),
     Gate(Permission.Network, networkTools),
   )
 

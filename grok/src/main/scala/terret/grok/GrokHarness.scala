@@ -89,25 +89,36 @@ final class GrokHarness private (
 
   def cancel(id: SessionId): IO[HarnessFailure, Unit] =
     require(id).flatMap { slot =>
-      slot.hostCancel.set(true) *>
-        gates.get.flatMap(open => ZIO.foreachDiscard(open.get(id))(_.succeed(()))) *>
+      release(id, slot) *>
         ZIO.foreachDiscard(slot.pipe) { pipe =>
           pipe.write(Wire.notify("session/cancel", Json.Obj("sessionId" -> Json.Str(id.value)))).ignore
         }
     }
 
+  /** The confinement a running helper was given. Empty when that call is not a live helper. */
+  private[grok] def helperSeat(id: SessionId, callId: String): UIO[Option[Confinement]] =
+    sessions.get.flatMap { rows =>
+      rows.get(id) match
+        case Some(slot) => slot.helpers.seat(callId)
+        case None       => ZIO.succeed(None)
+    }
+
   def close: UIO[Unit] =
-    sessions.get.zip(gates.get).flatMap { (rows, open) =>
+    sessions.get.flatMap { rows =>
       ZIO.foreachDiscard(rows) { (id, slot) =>
-        slot.hostCancel.set(true) *>
+        release(id, slot) *>
           slot.terminals.shutdown *>
-          ZIO.foreachDiscard(open.get(id))(_.succeed(())) *>
           ZIO.foreachDiscard(slot.pipe) { pipe =>
             pipe.write(Wire.notify("session/cancel", Json.Obj("sessionId" -> Json.Str(id.value)))).ignore *>
               pipe.close
           }
       }
     }
+
+  private def release(id: SessionId, slot: GrokHarness.Slot): UIO[Unit] =
+    slot.hostCancel.set(true) *>
+      slot.helpers.cancel *>
+      gates.get.flatMap(open => ZIO.foreachDiscard(open.get(id))(_.succeed(())))
 
   private def openCli(
       workspace: Workspace,
@@ -126,13 +137,25 @@ final class GrokHarness private (
       refusals   <- Ref.make(Map.empty[String, String])
       printed    <- Ref.make(Map.empty[String, String])
       hostCancel <- Ref.make(false)
+      helpers    <- Helpers.make
       bound      <- bindSession
       _          <- journal.open(id)
       _          <- sessions.update(
         _.updated(
           id,
           GrokHarness.Slot
-            .empty(workspace, ceiling, policy, names, refusals, printed, hostCancel, bound.sandbox, bound.terminals)
+            .empty(
+              workspace,
+              ceiling,
+              policy,
+              names,
+              refusals,
+              printed,
+              hostCancel,
+              bound.sandbox,
+              bound.terminals,
+              helpers,
+            )
             .copy(network = network, model = model, grants = grants),
         )
       )
@@ -157,13 +180,25 @@ final class GrokHarness private (
         refusals   <- Ref.make(Map.empty[String, String])
         printed    <- Ref.make(Map.empty[String, String])
         hostCancel <- Ref.make(false)
+        helpers    <- Helpers.make
         bound      <- bindSession
         _          <- journal.open(id)
         _          <- sessions.update(
           _.updated(
             id,
             GrokHarness.Slot
-              .empty(workspace, ceiling, policy, names, refusals, printed, hostCancel, bound.sandbox, bound.terminals)
+              .empty(
+                workspace,
+                ceiling,
+                policy,
+                names,
+                refusals,
+                printed,
+                hostCancel,
+                bound.sandbox,
+                bound.terminals,
+                helpers,
+              )
               .copy(
                 pipe = Some(pipe),
                 nextId = 3,
@@ -267,7 +302,7 @@ final class GrokHarness private (
       nextId(id).map { number =>
         val expect = Json.Num(BigDecimal(number))
         ZStream.fromZIO(pipe.write(Wire.request(number, "session/prompt", promptBody(id, prompt)))) *>
-          AcpTurn.prompt(pipe, expect, scope(slot))
+          AcpTurn.prompt(pipe, expect, scope(id, slot))
       }
     }
 
@@ -284,7 +319,7 @@ final class GrokHarness private (
         "mcpServers" -> McpServer.encodeAll(slot.mcpServers),
       )
       ZStream.fromZIO(pipe.write(Wire.request(number, "session/load", body))) *>
-        AcpTurn.load(pipe, expect, scope(slot))
+        AcpTurn.load(pipe, expect, scope(id, slot))
     }
 
   private def promptBody(id: SessionId, prompt: Prompt): Json =
@@ -309,7 +344,7 @@ final class GrokHarness private (
         case Some(slot) => rows.updated(id, slot.copy(prompted = true))
     }
 
-  private def scope(slot: GrokHarness.Slot): AcpTurn.Scope =
+  private def scope(id: SessionId, slot: GrokHarness.Slot): AcpTurn.Scope =
     AcpTurn.Scope(
       slot.policy,
       slot.ceiling,
@@ -326,6 +361,8 @@ final class GrokHarness private (
       slot.sandbox,
       slot.terminals,
       budget,
+      slot.helpers,
+      event => journal.append(id, event),
     )
 
   private def bindSession: IO[HarnessFailure, SessionBound] =
@@ -369,6 +406,7 @@ object GrokHarness:
       hostCancel: Ref[Boolean],
       sandbox: ShellSandbox,
       terminals: ShellTerminals,
+      helpers: Helpers,
       mcpServers: Chunk[McpServer] = Chunk.empty,
       network: NetworkPolicy = NetworkPolicy.empty,
       model: Option[ModelKey] = None,
@@ -386,6 +424,7 @@ object GrokHarness:
         hostCancel: Ref[Boolean],
         sandbox: ShellSandbox,
         terminals: ShellTerminals,
+        helpers: Helpers,
     ): Slot =
       Slot(
         workspace,
@@ -400,6 +439,7 @@ object GrokHarness:
         hostCancel,
         sandbox = sandbox,
         terminals = terminals,
+        helpers = helpers,
       )
 
   def make(

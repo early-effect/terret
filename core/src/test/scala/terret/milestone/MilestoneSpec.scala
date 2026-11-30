@@ -29,6 +29,12 @@ object MilestoneSpec extends ZIOSpecDefault:
         Milestones.classify(Event.Thought("hmm")).isEmpty,
         Milestones.classify(Event.Plan(Chunk(PlanStep("step")))).isEmpty,
         started.map(Milestones.classify) == Right(Chunk.empty),
+        tool("spawn_subagent").map(Milestones.classify) == Right(
+          Chunk(Notice(MilestoneKind.Progress, "helper started c1", "helper:c1:started"))
+        ),
+        marked(ToolName("spawn_subagent"), """{"secret":"no"}""") == Right(
+          Chunk(Notice(MilestoneKind.Progress, "helper c1", "helper:c1:updated"))
+        ),
         renamed.map(Milestones.classify) == Right(Chunk.empty),
         Milestones.classify(Event.TurnFinished(TurnOutcome.Completed)) ==
           Chunk(Notice(MilestoneKind.TurnFinished, "completed", "turn-finished:completed")),

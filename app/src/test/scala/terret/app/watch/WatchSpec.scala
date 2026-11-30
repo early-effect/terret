@@ -126,7 +126,7 @@ object WatchSpec extends ZIOSpecDefault:
           body.contains("data-chip=\"TestLine\""),
           body.contains("data-session-facts"),
           body.contains("Allow read workspace"),
-          body.contains("Dropped network, run commands, write workspace"),
+          body.contains("Dropped network, run commands, spawn subagents, write workspace"),
           !body.contains("dropped:"),
           body.contains("data-composer=\"live\""),
           body.contains("data-jump=\"latest\""),

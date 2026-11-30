@@ -72,7 +72,13 @@ object Milestones:
       case Event.ToolStarted(call) if call.name.value == Ask =>
         val summary = clip(Finished.question(call.input, call.name.value))
         Chunk(Notice(MilestoneKind.WaitingOnPermission, summary, s"wait:${call.id.value}"))
-      case Event.ToolStarted(_)                      => Chunk.empty
+      case Event.ToolStarted(call) if helperTool(call.name.value) =>
+        Chunk(
+          Notice(MilestoneKind.Progress, clip(s"helper started ${call.id.value}"), s"helper:${call.id.value}:started")
+        )
+      case Event.ToolStarted(_)                                   => Chunk.empty
+      case Event.ToolUpdated(call) if helperTool(call.name.value) =>
+        Chunk(Notice(MilestoneKind.Progress, clip(s"helper ${call.id.value}"), s"helper:${call.id.value}:updated"))
       case Event.ToolUpdated(call)                   => Chunk.fromIterable(Finished.notices(call.input))
       case Event.TurnFinished(TurnOutcome.Completed) =>
         Chunk(Notice(MilestoneKind.TurnFinished, "completed", "turn-finished:completed"))
@@ -116,6 +122,10 @@ object Milestones:
 
   def clip(text: String): String =
     if text.length <= SummaryLimit then text else text.take(SummaryLimit)
+
+  private def helperTool(name: String): Boolean =
+    val folded = name.trim.toLowerCase.replace("-", "_").replace(" ", "")
+    folded == "spawn_subagent" || folded == "spawnsubagent"
 
   private def refusal(name: String, reason: String): String =
     pathOf(name, reason, "reads") match

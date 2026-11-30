@@ -19,7 +19,7 @@ A host attaches to these jobs. The names are the jobs, not a harness.
 
 | Job | Role |
 | --- | --- |
-| `open` | Start a session on a workspace. Optional `model` must be a `[model.<name>]` key in the grok config. A grok process terret spawns is started with `--model`. An unknown name fails and lists the known keys. The result reports the chosen model. Omit `model` to keep grok's default. Optional `worktree` is a `branch` and a `base`. Terret creates the worktree and opens that directory. |
+| `open` | Start a session on a workspace. `allow` names `ReadWorkspace`, `WriteWorkspace`, `RunCommands`, `Network`, and `SpawnSubagents`. Optional `model` must be a `[model.<name>]` key in the grok config. A grok process terret spawns is started with `--model`. An unknown name fails and lists the known keys. The result reports the chosen model. Omit `model` to keep grok's default. Optional `worktree` is a `branch` and a `base`. Terret creates the worktree and opens that directory. |
 | `run` | Accept one prompt and return while the turn is running. The turn keeps going if that call is cancelled. |
 | `status` | The poll: it stays `Running` until the turn ends, and then it carries the outcome. |
 | `resume` | Replay the retained log. It does not send a prompt. |

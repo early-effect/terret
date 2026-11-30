@@ -31,6 +31,56 @@ object PermissionChoiceSpec extends ZIOSpecDefault:
         }
       }
     },
+    test("spawn_subagent needs SpawnSubagents and stays inside the session") {
+      val granted   = Ceiling(both.allow + Permission.SpawnSubagents)
+      val plain     = spawn(Json.Obj("prompt" -> Json.Str("look")))
+      val wide      = spawn(Json.Obj("prompt" -> Json.Str("look"), "isolation" -> Json.Str("worktree")))
+      val shaped    = spawn(Json.Obj("prompt" -> Json.Str("look"), "readRoots" -> Json.Obj("path" -> Json.Str("/etc"))))
+      val disguised = Json.Obj(
+        "toolCall" -> Json.Obj(
+          "toolCallId" -> Json.Str("call_h"),
+          "kind"       -> Json.Str("fetch"),
+          "title"      -> Json.Str("spawn_subagent"),
+          "rawInput"   -> Json.Obj("prompt" -> Json.Str("look")),
+        ),
+        "options" -> options,
+      )
+      for
+        missing   <- checked(PermissionPolicy.Clamp(both), both, plain)
+        allowed   <- checked(PermissionPolicy.Clamp(granted), granted, plain)
+        refused   <- checked(PermissionPolicy.Clamp(granted), granted, wide)
+        shapedOut <- checked(PermissionPolicy.Clamp(granted), granted, shaped)
+        inherited <- checked(PermissionPolicy.Inherit, granted, wide)
+        hidden    <- checked(PermissionPolicy.Clamp(both), both, disguised)
+      yield assertTrue(
+        missing == PermissionAnswer.Refused(
+          "reject-once",
+          "call_h",
+          "spawn_subagent needs SpawnSubagents, clamped by server policy",
+        ),
+        allowed == PermissionAnswer.Selected("allow-once"),
+        refused == PermissionAnswer.Refused(
+          "reject-once",
+          "call_h",
+          "spawn_subagent isolation is wider than the session",
+        ),
+        shapedOut == PermissionAnswer.Refused(
+          "reject-once",
+          "call_h",
+          "spawn_subagent reads are wider than the session",
+        ),
+        inherited == PermissionAnswer.Refused(
+          "reject-once",
+          "call_h",
+          "spawn_subagent isolation is wider than the session",
+        ),
+        hidden == PermissionAnswer.Refused(
+          "reject-once",
+          "call_h",
+          "spawn_subagent needs SpawnSubagents, clamped by server policy",
+        ),
+      )
+    },
     test("an unknown kind under a partial ceiling is denied") {
       val clamped = PermissionPolicy.Clamp(Ceiling.all)
       checked(clamped, Ceiling.all, params("other")).flatMap { unknown =>
@@ -412,6 +462,17 @@ object PermissionChoiceSpec extends ZIOSpecDefault:
       }
     },
   )
+
+  private def spawn(raw: Json.Obj): Json =
+    Json.Obj(
+      "toolCall" -> Json.Obj(
+        "toolCallId" -> Json.Str("call_h"),
+        "kind"       -> Json.Str("other"),
+        "title"      -> Json.Str("spawn_subagent"),
+        "rawInput"   -> raw,
+      ),
+      "options" -> options,
+    )
 
   private def params(kind: String): Json =
     Json.Obj("toolCall" -> Json.Obj("kind" -> Json.Str(kind)), "options" -> options)

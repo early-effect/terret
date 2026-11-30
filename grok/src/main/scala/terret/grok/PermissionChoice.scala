@@ -91,7 +91,9 @@ object PermissionChoice:
       sandbox: ShellSandbox,
       budget: CommandBudget,
   ): UIO[Decision] =
-    if networkKind(kind) || webTool(tool) then ZIO.succeed(networkDecision(policy, ceiling, tool, kind, hosts))
+    if HelperSeat.isSpawn(tool, kind) then
+      spawn(policy, ceiling, workspace, readRoots, writeRoots, tool, hosts, sandbox, "spawn_subagent", home)
+    else if networkKind(kind) || webTool(tool) then ZIO.succeed(networkDecision(policy, ceiling, tool, kind, hosts))
     else
       val call = mcpCall(tool)
       policy match
@@ -190,6 +192,30 @@ object PermissionChoice:
           confine(policy, ceiling, mode, name, verb, key, locations(tool), workspace, extra, files, home)
         case _ if inherited => ZIO.succeed(Decision.Allow)
         case _              => ZIO.succeed(Decision.Deny(s"$name needs a granted permission"))
+
+  private def spawn(
+      policy: PermissionPolicy,
+      ceiling: Ceiling,
+      workspace: Workspace,
+      readRoots: Chunk[Workspace],
+      writeRoots: Chunk[Workspace],
+      tool: Json.Obj,
+      hosts: NetworkPolicy,
+      sandbox: ShellSandbox,
+      name: String,
+      home: Path,
+  ): UIO[Decision] =
+    if !ceiling.allow.contains(Permission.SpawnSubagents) then
+      ZIO.succeed(Decision.Deny(missing(policy, Permission.SpawnSubagents, name)))
+    else if JsonFields.str(tool, "toolCallId").forall(_.isEmpty) then
+      ZIO.succeed(Decision.Deny(s"$name needs a call id"))
+    else
+      HelperSeat
+        .seated(workspace, readRoots, writeRoots, ceiling, hosts, sandbox, home, tool)
+        .map {
+          case Left(fault) => Decision.Deny(fault.explain)
+          case Right(_)    => Decision.Allow
+        }
 
   private def networkDecision(
       policy: PermissionPolicy,

@@ -12,7 +12,7 @@ object Security extends DocSpec:
   def doc = page("Security")(
     md"""
 Nothing set is `Closed`. That cap is `ReadWorkspace` only. The permissions are `ReadWorkspace`,
-`WriteWorkspace`, `RunCommands`, and `Network`. A request is intersected with the cap, and the
+`WriteWorkspace`, `RunCommands`, `Network`, and `SpawnSubagents`. A request is intersected with the cap, and the
 session records what was dropped. The [Ceiling](ceiling.html) page covers how the cap is applied.
 
 ## Sandbox
@@ -41,6 +41,10 @@ foreground and wait for the exit code. That watch check is a best-effort deny-li
 kill timer is the real limit: a command still running when `terret.command.timeout` elapses
 (default 15 minutes) is killed, and `terminal/wait_for_exit` returns that timeout to the model
 so the turn continues. Completion is the exit status, not a matched line in a log.
+
+`spawn_subagent` stays denied unless `SpawnSubagents` is granted. A granted helper runs in the
+parent session's confinement and is cancelled with that session. Its start, update, and cancel
+are milestones on the parent, so a relay sees them there.
 
 `monitor`, `wait_commands_or_subagents`, `wait_tasks`, `get_command_or_subagent_output`, and
 `get_task_output` are on `--disallowed-tools` whenever Closed or Clamp passes a deny list, even
@@ -243,6 +247,7 @@ leaves the process.
           Permission.WriteWorkspace,
           Permission.RunCommands,
           Permission.Network,
+          Permission.SpawnSubagents,
         ),
       )
     },
