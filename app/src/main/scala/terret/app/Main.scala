@@ -10,22 +10,20 @@ object Main extends ZIOAppDefault:
   def run =
     ZIOAppArgs.getArgs.flatMap { args =>
       Command.parse(args) match
-        case Left(error)            => report(error.render)
-        case Right(Command.Serve)   => serve
-        case Right(Command.Restart) => restart
+        case Left(error)                                => report(error.render)
+        case Right(Invocation(Command.Serve, config))   => serve(config)
+        case Right(Invocation(Command.Restart, config)) => restart(config)
     }
 
-  private def serve =
+  private def serve(configPath: Option[String]) =
     val served =
       for
-        parsed  <- ZIO.config(ProcessConfig.raw).mapError(error => AppFailure.Process(ProcessError.Config(error)))
-        config  <- ZIO.fromEither(ProcessConfig.load(parsed)).mapError(AppFailure.Process(_))
-        service <- ZIO.config(ServiceConfig.raw).mapError(error => AppFailure.Service(ServiceError.Config(error)))
-        loaded  <- ZIO.fromEither(ServiceConfig.load(service)).mapError(AppFailure.Service(_))
-        _       <- PidFile.write(loaded.pidFile).mapError(AppFailure.Service(_))
-        gate    <- MilestoneGate.make
-        _       <- Process
-          .listen(config.copy(subscriptions = Subscriptions.beside(loaded.pidFile)), gate)
+        loaded <- ConfigFile.load(configPath)
+        _      <- PidFile.write(loaded.service.pidFile).mapError(AppFailure.Service(_))
+        gate   <- MilestoneGate.make
+        config = loaded.process.copy(subscriptions = Subscriptions.beside(loaded.service.pidFile))
+        _ <- Process
+          .listen(config, gate)
           .provideSomeLayer(wired(config, gate) ++ GrokModels.layer(config.grokConfig))
           .mapError {
             case error: ProcessError => AppFailure.Process(error)
@@ -37,17 +35,16 @@ object Main extends ZIOAppDefault:
       _ => ZIO.succeed(ExitCode.success),
     )
 
-  private def restart =
+  private def restart(configPath: Option[String]) =
     val ran =
       for
-        parsed  <- ZIO.config(ProcessConfig.raw).mapError(error => AppFailure.Process(ProcessError.Config(error)))
-        process <- ZIO.fromEither(ProcessConfig.load(parsed)).mapError(AppFailure.Process(_))
-        service <- ZIO.config(ServiceConfig.raw).mapError(error => AppFailure.Service(ServiceError.Config(error)))
-        loaded  <- ZIO.fromEither(ServiceConfig.load(service)).mapError(AppFailure.Service(_))
-        plan    <- ZIO.fromEither(Restart.plan(process.listen, loaded.budget)).mapError(AppFailure.Restart(_))
-        _       <- Restart
+        loaded <- ConfigFile.load(configPath)
+        plan   <- ZIO
+          .fromEither(Restart.plan(loaded.process.listen, loaded.service.budget))
+          .mapError(AppFailure.Restart(_))
+        _ <- Restart
           .run(plan)
-          .provide(Supervisor.layer(loaded), Liveness.layer(loaded.pidFile), PortProbe.live)
+          .provide(Supervisor.layer(loaded.service), Liveness.layer(loaded.service.pidFile), PortProbe.live)
           .mapError(AppFailure.Restart(_))
         _ <- ZIO.consoleWith(_.printLine(s"terret listening on ${plan.host}:${plan.port}")).ignore
       yield ()

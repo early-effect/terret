@@ -247,13 +247,14 @@ object ProcessConfig:
 
   def load(raw: Raw): Either[ProcessError, ProcessConfig] =
     for
-      listen     <- listenOf(raw)
-      policy     <- policyOf(raw.policy, raw.allow)
-      root       <- rootOf(raw.root)
-      version    <- versionOf(raw.version)
-      harness    <- harnessOf(raw, policy)
-      reads      <- rootsOf(raw.readRoots)
-      writes     <- rootsOf(raw.writeRoots)
+      listen  <- listenOf(raw)
+      policy  <- policyOf(raw.policy, raw.allow)
+      root    <- rootOf(raw.root)
+      version <- versionOf(raw.version)
+      harness <- harnessOf(raw, policy)
+      reads   <- rootsOf(raw.readRoots)
+      writes  <- rootsOf(raw.writeRoots)
+      readable = includeWrites(reads, writes)
       grants     <- grantsOf(raw.mcp)
       network    <- hostsOf(raw.network)
       gh         <- ghOf(raw.gh)
@@ -280,7 +281,7 @@ object ProcessConfig:
       version,
       harness,
       writes,
-      reads,
+      readable,
       grants,
       network,
       gh,
@@ -394,6 +395,10 @@ object ProcessConfig:
                 case Left(error)  => Left(ProcessError.Workspace(error))
                 case Right(found) => Right(acc :+ found)
           }
+
+  /** A write root is readable. Listed read roots stay first. */
+  private def includeWrites(reads: Chunk[Workspace], writes: Chunk[Workspace]): Chunk[Workspace] =
+    writes.foldLeft(reads)((acc, root) => if acc.contains(root) then acc else acc :+ root)
 
   private def dshOf(raw: Raw): Either[ProcessError, DshConfig] =
     val grokKeys =
@@ -592,6 +597,7 @@ enum ProcessError:
   case Server(error: heddle.error.ServerError)
   case Stdio(cause: Throwable)
   case Config(error: zio.Config.Error)
+  case File(error: ConfigFileError)
   case KeyMissing
   case Key(error: KeyError)
   case KeyBoth
@@ -632,6 +638,7 @@ enum ProcessError:
     case Server(error)        => error.message
     case Stdio(cause)         => s"stdio ${cause.toString}"
     case Config(error)        => error.toString
+    case File(error)          => error.render
     case KeyMissing           =>
       "HTTP needs a key: set terret.key.file to a mode 600 env file, or terret.key.service and terret.key.account"
     case Key(error)     => error.render

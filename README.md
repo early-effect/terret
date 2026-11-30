@@ -22,7 +22,7 @@ The install coordinate is the latest stable. From this repository:
 ./histos run app
 ```
 
-That listens on `http://127.0.0.1:8080/mcp`. Point a host at that URL with the `x-terret-key` header. Key setup, the job catalog, events, the permission ceiling, and every config key are in the [docs](https://www.earlyeffect.rocks/terret/).
+That listens on `http://127.0.0.1:8080/mcp`. Point a host at that URL with the `x-terret-key` header. Settings are read once from `~/.config/terret/terret.conf`. The [config page](https://www.earlyeffect.rocks/terret/config.html) has the file, the restart command, and every key.
 
 ## How it works
 

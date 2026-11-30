@@ -1,7 +1,7 @@
 package terret.docs
 
 import specular.*
-import terret.app.{Command, ServiceConfig, ServiceError, SupervisorChoice}
+import terret.app.{Command, Invocation, ServiceConfig, ServiceError, SupervisorChoice}
 import zio.Chunk
 import zio.test.*
 
@@ -42,7 +42,7 @@ and [ROADMAP.md](https://github.com/early-effect/terret/blob/main/ROADMAP.md) fo
 is open.
 """,
     exampleValue(Command.parse(Chunk("restart"))).assert { parsed =>
-      assertTrue(parsed == Right(Command.Restart))
+      assertTrue(parsed == Right(Invocation(Command.Restart, None)))
     },
     exampleValue(ServiceConfig.load(ServiceConfig.defaultRaw).map(_.supervisor)).assert { supervisor =>
       assertTrue(supervisor == Right(SupervisorChoice.None))
@@ -51,4 +51,3 @@ is open.
       assertTrue(loaded == Left(ServiceError.LabelsMissing))
     },
   )
-end Operations

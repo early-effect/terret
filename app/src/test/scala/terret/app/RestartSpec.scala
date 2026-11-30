@@ -82,9 +82,16 @@ object RestartSpec extends ZIOSpecDefault:
     test("no arguments serves, and restart is the other command") {
       ZIO.succeed {
         assertTrue(
-          Command.parse(Chunk.empty) == Right(Command.Serve),
-          Command.parse(Chunk("restart")) == Right(Command.Restart),
+          Command.parse(Chunk.empty) == Right(Invocation(Command.Serve, None)),
+          Command.parse(Chunk("restart")) == Right(Invocation(Command.Restart, None)),
+          Command.parse(Chunk("--config", "/etc/terret.conf", "restart")) == Right(
+            Invocation(Command.Restart, Some("/etc/terret.conf"))
+          ),
+          Command.parse(Chunk("restart", "--config", "/etc/terret.conf")) == Right(
+            Invocation(Command.Restart, Some("/etc/terret.conf"))
+          ),
           Command.parse(Chunk("nope")) == Left(CommandError.Unknown("nope")),
+          Command.parse(Chunk("--config")) == Left(CommandError.ConfigMissing),
         )
       }
     },
