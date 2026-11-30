@@ -115,7 +115,7 @@ object AcpTerminal:
           .wait(id)
           .foldZIO(
             err => reject(pipe, requestId, missing(err)),
-            exit => ok(pipe, requestId, Json.Obj("exitCode" -> Json.Num(BigDecimal(exit.code)))).as(denied(exit.fresh)),
+            outcome => ok(pipe, requestId, waitBody(outcome)).as(denied(waitFresh(outcome))),
           )
 
   private def kill(
@@ -233,6 +233,22 @@ object AcpTerminal:
     fresh.map { denial =>
       Event.SandboxDenied(denial.callId, denial.operation, denial.path, denial.command)
     }
+
+  private def waitBody(outcome: TerminalWait): Json =
+    outcome match
+      case TerminalWait.Exited(code, _) =>
+        Json.Obj("exitCode" -> Json.Num(BigDecimal(code)))
+      case TerminalWait.TimedOut(_) =>
+        Json.Obj(
+          "exitCode" -> Json.Null,
+          "timedOut" -> Json.Bool(true),
+          "message"  -> Json.Str(SandboxError.TimedOut.explain("run_terminal_command")),
+        )
+
+  private def waitFresh(outcome: TerminalWait): Chunk[FreshDenial] =
+    outcome match
+      case TerminalWait.Exited(_, fresh) => fresh
+      case TerminalWait.TimedOut(fresh)  => fresh
 
   private def outputBody(view: TerminalView): Json =
     val fields = List(

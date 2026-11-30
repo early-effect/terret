@@ -7,7 +7,10 @@ final case class TerminalView(output: String, truncated: Boolean, exit: Option[I
 
 final case class TerminalRead(view: TerminalView, fresh: Chunk[FreshDenial])
 
-final case class TerminalExit(code: Int, fresh: Chunk[FreshDenial])
+/** What `terminal/wait_for_exit` tells the model. A timeout is a result, so the turn continues. */
+enum TerminalWait:
+  case Exited(code: Int, fresh: Chunk[FreshDenial])
+  case TimedOut(fresh: Chunk[FreshDenial])
 
 /** Live terminals for one harness. `shutdown` kills every one still running.
   *
@@ -51,12 +54,13 @@ final class ShellTerminals private (
   def output(id: String): IO[SandboxError, TerminalRead] =
     running(id).flatMap(read)
 
-  def wait(id: String): IO[SandboxError, TerminalExit] =
+  def wait(id: String): IO[SandboxError, TerminalWait] =
     running(id).flatMap { found =>
       found.handle.awaitExit.flatMap { code =>
-        found.stopped.get.flatMap {
-          case true  => ZIO.fail(SandboxError.TimedOut)
-          case false => fresh(found, Some(code)).map(rows => TerminalExit(code, rows))
+        found.stopped.get.flatMap { stopped =>
+          fresh(found, Some(code)).map { rows =>
+            if stopped then TerminalWait.TimedOut(rows) else TerminalWait.Exited(code, rows)
+          }
         }
       }
     }

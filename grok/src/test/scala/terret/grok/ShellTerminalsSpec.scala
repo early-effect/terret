@@ -62,7 +62,7 @@ object ShellTerminalsSpec extends ZIOSpecDefault:
           terms <- ShellTerminals.make(holding("BUILD SUCCESS", 7))
           id    <- terms.create(Chunk("/bin/echo"), bounds, 1000, "echo")
           exit  <- terms.wait(id)
-        yield assertTrue(exit.code == 7)
+        yield assertTrue(exit == TerminalWait.Exited(7, Chunk.empty))
       }
     },
     test("a command still running at the cap is killed") {
@@ -77,7 +77,7 @@ object ShellTerminalsSpec extends ZIOSpecDefault:
           _      <- TestClock.adjust(2.minutes)
           result <- fiber.join
           saw    <- killed.get
-        yield assertTrue(result == Left(SandboxError.TimedOut), saw)
+        yield assertTrue(result == Right(TerminalWait.TimedOut(Chunk.empty)), saw)
       }
     },
   )
