@@ -7,7 +7,8 @@ import zio.{Chunk, Duration}
   *
   * An unclosed quote is left to the write scan: that command is already opaque. An unbalanced substitution, or a
   * command nested deeper than eight shells, is refused here. A shell heredoc is refused, because its script is not in
-  * the arguments. A shell here-string is that script.
+  * the arguments. A shell here-string is that script. A `while` or `until` that runs `sleep`, including `sleep` inside
+  * a substitution, is refused. `busybox` in front of a watch is that watch. `LESS=+F` in front of `less` is `less +F`.
   */
 object CommandWait:
   val deniedTools: Chunk[String] = Chunk(
@@ -28,6 +29,7 @@ object CommandWait:
     case Hidden
     case OverCap(shown: String, cap: Duration)
     case Tool(name: String)
+    case Loop
 
     def explain: String =
       val lead = this match
@@ -38,6 +40,7 @@ object CommandWait:
         case OverCap(shown, cap) =>
           s"timeout $shown is longer than ${CommandBudget.render(cap)}"
         case Tool(name) => s"$name waits on a background job"
+        case Loop       => "a loop that sleeps does not wait for one process exit"
       s"$lead. Run the command in the foreground and wait for its exit code. Do not match a guessed string in the output."
   end WaitRefusal
 
@@ -101,7 +104,8 @@ object CommandWait:
                   split(rewritten) match
                     case Split.Background  => Some(WaitRefusal.Background)
                     case Split.Parts(rows) =>
-                      rows.collectFirst(Function.unlift(part => admitPart(part, cap, depth)))
+                      if loopSleeps(expandLoops(loopTokens(rewritten), subs)) then Some(WaitRefusal.Loop)
+                      else rows.collectFirst(Function.unlift(part => admitPart(part, cap, depth)))
                 }
 
   private def innerOf(inner: String, outer: Int, cap: Duration, depth: Int): Option[WaitRefusal] =
@@ -111,16 +115,125 @@ object CommandWait:
   private def admitPart(part: String, cap: Duration, depth: Int): Option[WaitRefusal] =
     program(words(part), cap, depth)
 
-  private def program(tokens: List[String], cap: Duration, depth: Int): Option[WaitRefusal] =
-    unwrap(tokens) match
+  /** A substitution is inlined, so `$(sleep 1)` inside the loop is still `sleep`. */
+  private def expandLoops(tokens: List[String], subs: List[String]): List[String] =
+    def go(left: List[String], subs: List[String], acc: List[String]): List[String] =
+      left match
+        case Nil                             => acc.reverse
+        case word :: rest if word == SubMark =>
+          subs match
+            case inner :: more =>
+              val nested = substituted(inner) match
+                case Some(rewritten -> innerSubs) => expandLoops(loopTokens(rewritten), innerSubs)
+                case None                         => Nil
+              go(rest, more, nested.reverse ++ acc)
+            case Nil => go(rest, Nil, acc)
+        case word :: rest => go(rest, subs, word :: acc)
+    go(tokens, subs, Nil)
+
+  /** `while` and `until` are open-ended when the condition or the body runs `sleep`. A finite `for` is not this check.
+    * `done` closes a loop only when it starts a command, so `grep done log` stays an argument.
+    */
+  private def loopSleeps(tokens: List[String]): Boolean =
+    def go(left: List[String], prev: Option[String]): Boolean =
+      left match
+        case Nil                                                                           => false
+        case word :: rest if (word == "while" || word == "until") && commandBoundary(prev) =>
+          betweenDo(rest, Some(word)) match
+            case None                 => go(rest, Some(word))
+            case Some(inside -> more) => inside.exists(isSleep) || go(more, Some("done"))
+        case word :: rest => go(rest, Some(word))
+    go(tokens, None)
+
+  private def betweenDo(
+      tokens: List[String],
+      prev: Option[String],
+  ): Option[(List[String], List[String])] =
+    def go(left: List[String], prev: Option[String], acc: List[String]): Option[(List[String], List[String])] =
+      left match
+        case Nil                                   => None
+        case "do" :: rest if commandBoundary(prev) =>
+          closedLoop(rest).map { (body, more) =>
+            (acc.reverse ++ ("do" :: body), more)
+          }
+        case word :: rest => go(rest, Some(word), word :: acc)
+    go(tokens, prev, Nil)
+
+  private def closedLoop(tokens: List[String]): Option[(List[String], List[String])] =
+    def go(
+        left: List[String],
+        depth: Int,
+        acc: List[String],
+        prev: Option[String],
+    ): Option[(List[String], List[String])] =
+      left match
+        case Nil                                                     => None
+        case "done" :: rest if depth == 0 && commandBoundary(prev)   => Some((acc.reverse, rest))
+        case word :: rest if word == "done" && commandBoundary(prev) =>
+          go(rest, depth - 1, word :: acc, Some(word))
+        case word :: rest if opensLoop(word) && commandBoundary(prev) =>
+          go(rest, depth + 1, word :: acc, Some(word))
+        case word :: rest => go(rest, depth, word :: acc, Some(word))
+    go(tokens, 0, Nil, Some("do"))
+
+  private val Boundaries = Set(";", "\n", "do", "then", "{", "&&", "||")
+
+  private def commandBoundary(prev: Option[String]): Boolean =
+    prev.fold(true)(Boundaries.contains)
+
+  private def opensLoop(word: String): Boolean =
+    word == "while" || word == "until" || word == "for"
+
+  private def isSleep(word: String): Boolean =
+    basename(word) == "sleep"
+
+  private def loopTokens(raw: String): List[String] =
+    def go(index: Int, acc: List[String]): List[String] =
+      if index >= raw.length then acc.reverse
+      else
+        val ch = raw.charAt(index)
+        if ch == '\n' || ch == ';' then go(index + 1, ch.toString :: acc)
+        else if ch.isWhitespace then go(index + 1, acc)
+        else if ch == '\'' || ch == '"' || (ch == '$' && index + 1 < raw.length && raw.charAt(index + 1) == '\'') then
+          val (text, next) = readWord(raw, index)
+          go(next, text :: acc)
+        else
+          val (text, next) = loopWord(raw, index, new StringBuilder)
+          go(next, text :: acc)
+    go(0, Nil)
+
+  private def loopWord(raw: String, index: Int, built: StringBuilder): (String, Int) =
+    if index >= raw.length then (built.toString, index)
+    else
+      val ch = raw.charAt(index)
+      if ch.isWhitespace || ch == ';' || ch == '\n' then (built.toString, index)
+      else if ch == '\\' && index + 1 < raw.length then
+        built.append(raw.charAt(index + 1))
+        loopWord(raw, index + 2, built)
+      else
+        built.append(ch)
+        loopWord(raw, index + 1, built)
+
+  private def program(
+      tokens: List[String],
+      cap: Duration,
+      depth: Int,
+      lessArmed: Boolean = false,
+  ): Option[WaitRefusal] =
+    val opened            = unwrap(tokens)
+    val (armedHere, bare) = leadingAssignments(opened)
+    val armed             = lessArmed || armedHere
+    bare match
       case Nil         => None
       case raw :: rest =>
         val name = basename(raw)
         if name == "nohup" || name == "setsid" then Some(WaitRefusal.Detach(name))
+        else if name == "busybox" then busybox(rest, cap, depth, armed)
         else if Wrappers.contains(name) then
+          val next = armed || (name == "env" && envLess(rest))
           peel(name, rest) match
             case None       => Some(WaitRefusal.Hidden)
-            case Some(left) => program(left, cap, depth)
+            case Some(left) => program(left, cap, depth, next)
         else if Shells.contains(name) then shell(rest, cap, depth)
         else if name == "eval" then evalOf(rest, cap, depth)
         else if name == "script" then scriptOf(rest, cap, depth)
@@ -128,8 +241,46 @@ object CommandWait:
         else if name == "watch" then Some(WaitRefusal.Follow("watch"))
         else if name == "tailf" then Some(WaitRefusal.Follow("tailf"))
         else if name == "tail" then tailOf(rest)
-        else if name == "less" then lessOf(rest)
+        else if name == "less" then if armed || lessOf(rest).isDefined then Some(WaitRefusal.Follow("less")) else None
         else None
+
+  /** Leading `NAME=value` words. `LESS=+F` arms `less` the same way `less +F` does. */
+  private def leadingAssignments(tokens: List[String]): (Boolean, List[String]) =
+    tokens match
+      case word :: rest if assignment(word) =>
+        val (more, left) = leadingAssignments(rest)
+        (lessFollowAssignment(word) || more, left)
+      case other => (false, other)
+
+  /** Assignments and flags before the program `env` will run. */
+  private def envLess(rest: List[String]): Boolean =
+    rest match
+      case Nil                                                      => false
+      case "--" :: _                                                => false
+      case word :: tail if assignment(word)                         => lessFollowAssignment(word) || envLess(tail)
+      case "-u" :: _ :: tail                                        => envLess(tail)
+      case word :: tail if word.startsWith("--unset=")              => envLess(tail)
+      case word :: tail if word.startsWith("-u") && word.length > 2 => envLess(tail)
+      case ("-i" | "-0" | "-v" | "--null") :: tail                  => envLess(tail)
+      case _                                                        => false
+
+  private def lessFollowAssignment(word: String): Boolean =
+    val at = word.indexOf('=')
+    at > 0 && word.take(at) == "LESS" && lessOf(words(word.drop(at + 1))).isDefined
+
+  /** The applet is the command. An unknown flag hides it. */
+  private def busybox(
+      rest: List[String],
+      cap: Duration,
+      depth: Int,
+      lessArmed: Boolean,
+  ): Option[WaitRefusal] =
+    rest match
+      case Nil            => None
+      case "--" :: applet => program(applet, cap, depth, lessArmed)
+      case word :: _ if word == "--help" || word == "--list" || word == "--list-full" => None
+      case word :: _ if word.startsWith("-")                                          => Some(WaitRefusal.Hidden)
+      case applet => program(applet, cap, depth, lessArmed)
 
   private def shell(rest: List[String], cap: Duration, depth: Int): Option[WaitRefusal] =
     shellArgs(rest) match

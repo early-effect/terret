@@ -50,6 +50,19 @@ object CommandWaitSpec extends ZIOSpecDefault:
         "{ tail -F target/assembly.log; }",
         "bash <<EOF",
         "bash <<< 'tail -F target/assembly.log'",
+        "while true; do sleep 1; done",
+        "until grep done target/assembly.log; do sleep 1; done",
+        "sh -c 'while sleep 1; do grep done target/assembly.log; done'",
+        "bash -lc 'while true; do /bin/sleep 1; done'",
+        "while true; do $(sleep 1); done",
+        "while true; do `sleep 1`; done",
+        "sh -c 'while true; do $(sleep 1); grep done target/assembly.log; done'",
+        "busybox tail -F target/assembly.log",
+        "busybox sh -c 'tail -F target/assembly.log'",
+        "command -p tail -F target/assembly.log",
+        "env LESS=+F less target/assembly.log",
+        "LESS=+F less target/assembly.log",
+        "sudo env LESS='+F' less target/assembly.log",
       )
       assertTrue(
         refused.forall { command =>
@@ -75,6 +88,14 @@ object CommandWaitSpec extends ZIOSpecDefault:
         "(echo hi)",
         "{ echo hi; }",
         "bash <<< 'echo hi'",
+        "sleep 1; echo hi",
+        "while true; do echo hi; done",
+        "for i in 1 2; do sleep 1; done",
+        "echo 'while true; do sleep 1; done'",
+        "echo $(sleep 1)",
+        "env LESS=+F echo hi",
+        "busybox echo hi",
+        "while true; do echo $(date); done",
       )
       assertTrue(allowed.forall(command => CommandWait.admit(command, cap).isEmpty))
     },
@@ -92,6 +113,21 @@ object CommandWaitSpec extends ZIOSpecDefault:
         CommandWait.admit("nohup echo hi", cap).contains(CommandWait.WaitRefusal.Detach("nohup")),
         CommandWait.admit("setsid ./histos test", cap).contains(CommandWait.WaitRefusal.Detach("setsid")),
         CommandWait.admit("tail -F log", cap).contains(CommandWait.WaitRefusal.Follow("tail")),
+        CommandWait.admit("while true; do sleep 1; done", cap).contains(CommandWait.WaitRefusal.Loop),
+        CommandWait.admit("sh -c 'while sleep 1; do echo; done'", cap).contains(CommandWait.WaitRefusal.Loop),
+        CommandWait
+          .admit("until grep done target/assembly.log; do sleep 1; done", cap)
+          .contains(CommandWait.WaitRefusal.Loop),
+        CommandWait
+          .admit("while true; do grep done target/assembly.log; sleep 1; done", cap)
+          .contains(CommandWait.WaitRefusal.Loop),
+        CommandWait
+          .admit("bash -lc 'while true; do /bin/sleep 1; done'", cap)
+          .contains(CommandWait.WaitRefusal.Loop),
+        CommandWait.admit("while true; do $(sleep 1); done", cap).contains(CommandWait.WaitRefusal.Loop),
+        CommandWait.admit("busybox tail -F log", cap).contains(CommandWait.WaitRefusal.Follow("tail")),
+        CommandWait.admit("LESS=+F less log", cap).contains(CommandWait.WaitRefusal.Follow("less")),
+        CommandWait.admit("env LESS=+F less log", cap).contains(CommandWait.WaitRefusal.Follow("less")),
         CommandWait.admit("sh -c \"$(printf 'tail -F log')\"", cap).contains(CommandWait.WaitRefusal.Hidden),
         CommandWait.admitMillis(java.math.BigDecimal.ZERO, cap).contains(CommandWait.WaitRefusal.Background),
         CommandWait.admitMillis(java.math.BigDecimal.valueOf(-1), cap).contains(CommandWait.WaitRefusal.Background),
