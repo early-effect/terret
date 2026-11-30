@@ -40,10 +40,11 @@ object ProcessSpec extends ZIOSpecDefault:
           )
         }
     },
-    test("command timeout and stall reject a non-positive duration") {
+    test("command timeout, stall, and progress reject a non-positive duration") {
       val base     = defaults.copy(transport = None)
       val zero     = ProcessConfig.load(base.copy(commandTimeout = zio.Duration.Zero))
       val negative = ProcessConfig.load(base.copy(commandStall = (-1).seconds))
+      val pace     = ProcessConfig.load(base.copy(commandProgress = zio.Duration.Zero))
       val provided = ZIO
         .config(ProcessConfig.raw)
         .mapError(ProcessError.Config(_))
@@ -52,11 +53,19 @@ object ProcessSpec extends ZIOSpecDefault:
           ConfigProvider.fromMap(Map("terret.command.timeout" -> "20 minutes", "terret.command.stall" -> "0 seconds"))
         )
         .either
-      provided.map { decoded =>
+      val decodedPace = ZIO
+        .config(ProcessConfig.raw)
+        .mapError(ProcessError.Config(_))
+        .flatMap(raw => ZIO.fromEither(ProcessConfig.load(raw)))
+        .withConfigProvider(ConfigProvider.fromMap(Map("terret.command.progress" -> "2 minutes")))
+      provided.zip(decodedPace).map { (decoded, config) =>
         assertTrue(
           zero == Left(ProcessError.Command(CommandBudgetError.NonPositive("command.timeout"))),
           negative == Left(ProcessError.Command(CommandBudgetError.NonPositive("command.stall"))),
+          pace == Left(ProcessError.Command(CommandBudgetError.NonPositive("command.progress"))),
           decoded == Left(ProcessError.Command(CommandBudgetError.NonPositive("command.stall"))),
+          config.budget.progress == 2.minutes,
+          config.budget.command == CommandBudget.commandDefault,
         )
       }
     },

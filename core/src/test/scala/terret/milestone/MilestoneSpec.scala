@@ -40,7 +40,7 @@ object MilestoneSpec extends ZIOSpecDefault:
         marked(ToolName("Edit"), """{"secret":"no"}""", started = false) == Right(Chunk.empty),
       )
     },
-    test("a finished git commit is a commit, and a dry run or a failed exit is not") {
+    test("a finished git commit is a commit, a dry run is not, and a failed exit is CommandFailed") {
       val subject  = "[histos-0.7.1 7077bce] Pin Histos 0.7.1"
       val recorded =
         "git add histos && git commit -F target/commit-msg.txt && git status -sb && git log -1 --format='author:%an <%ae>'"
@@ -56,7 +56,7 @@ object MilestoneSpec extends ZIOSpecDefault:
         marked(ToolName("run_terminal_command"), command("git commit --dry-run -m x", "dry\n", Some("0"))) ==
           Right(Chunk.empty),
         marked(ToolName("run_terminal_command"), command("git commit -m x", "[main abc] Pin\n", Some("1"))) ==
-          Right(Chunk.empty),
+          Right(Chunk(failed("git commit -m x", 1, "[main abc] Pin"))),
         marked(ToolName("run_terminal_command"), command("git commit -m x", "[main abc] Pin\n", Some("1.5"))) ==
           Right(Chunk.empty),
         marked(ToolName("run_terminal_command"), command("git commit -m x", "", Some("0"))) == Right(Chunk.empty),
@@ -66,23 +66,37 @@ object MilestoneSpec extends ZIOSpecDefault:
           Right(Chunk.empty),
       )
     },
-    test("a test line is not a milestone, and a commit beside it stays a commit") {
-      val rollup = "tests passed: 7 failed: 0 cached: 10 modules: 7"
-      val nested =
+    test("a histos, sbt, test, or compile finish is CommandFinished, and a non-zero exit is CommandFailed") {
+      val rollup   = "tests passed: 7 failed: 0 cached: 10 modules: 7"
+      val builders = List("histos", "sbt", "test", "compile")
+      val others   = List("mill", "cargo", "npm", "pnpm", "yarn", "go")
+      val passed   = "tests passed: 1"
+      val nested   =
         s"""{"type":"TaskOutput","Result":{"command":"./histos test --quick","exit_code":0,"status":"completed","output":"grok 62 tests passed. 0 tests failed.\\n$rollup"}}"""
-      val runners = List("histos", "sbt", "mill", "cargo", "npm", "pnpm", "yarn", "go")
+      val both = "git commit -m pin && ./histos test"
       assertTrue(
-        runners.forall { runner =>
-          marked(ToolName("run_terminal_command"), command(s"./$runner test", "tests passed: 1\n", Some("0"))) ==
+        builders.forall { runner =>
+          marked(ToolName("run_terminal_command"), command(s"./$runner test", s"$passed\n", Some("0"))) ==
+            Right(Chunk(finished(s"./$runner test", 0, passed)))
+        },
+        others.forall { runner =>
+          marked(ToolName("run_terminal_command"), command(s"./$runner test", s"$passed\n", Some("0"))) ==
             Right(Chunk.empty)
         },
         marked(ToolName("run_terminal_command"), command("pytest -q", "tests failed: 1\n", Some("1"))) ==
-          Right(Chunk.empty),
-        marked(ToolName("get_command_or_subagent_output"), nested) == Right(Chunk.empty),
+          Right(Chunk(failed("pytest -q", 1, "tests failed: 1"))),
+        marked(ToolName("run_terminal_command"), command("mill test", "nope\n", Some("1"))) ==
+          Right(Chunk(failed("mill test", 1, "nope"))),
+        marked(ToolName("get_command_or_subagent_output"), nested) ==
+          Right(Chunk(finished("./histos test --quick", 0, "grok 62 tests passed. 0 tests failed."))),
         marked(ToolName("run_terminal_command"), command("./histos test", "tests failed: 2\n", Some("1"))) ==
-          Right(Chunk.empty),
+          Right(Chunk(finished("./histos test", 1, "tests failed: 2"), failed("./histos test", 1, "tests failed: 2"))),
         marked(ToolName("run_terminal_command"), command("./histos compile", "tests passed: 1\n", Some("0"))) ==
-          Right(Chunk.empty),
+          Right(Chunk(finished("./histos compile", 0, "tests passed: 1"))),
+        marked(
+          ToolName("run_terminal_command"),
+          command("./histos test", "ghp_abcdefghijklmnopqrstuvwxyz\nrest of the file\n", Some("0")),
+        ) == Right(Chunk(finished("./histos test", 0, "[redacted]"))),
         marked(
           ToolName("run_terminal_command"),
           """{"type":"BackgroundTaskStarted","command":"./histos test --quick","status":"running","task_id":"c0"}""",
@@ -93,12 +107,17 @@ object MilestoneSpec extends ZIOSpecDefault:
         ) == Right(Chunk.empty),
         marked(
           ToolName("run_terminal_command"),
-          command("git commit -m pin && ./histos test", "[main abc] Pin\ntests passed: 1 failed: 0\n", Some("0")),
-        ) == Right(Chunk(Notice(MilestoneKind.Commit, "[main abc] Pin", "commit:[main abc] Pin"))),
+          command(both, "[main abc] Pin\ntests passed: 1 failed: 0\n", Some("0")),
+        ) == Right(
+          Chunk(
+            Notice(MilestoneKind.Commit, "[main abc] Pin", "commit:[main abc] Pin"),
+            finished(both, 0, "[main abc] Pin"),
+          )
+        ),
         marked(
           ToolName("run_terminal_command"),
-          command("git commit -m pin && ./histos test", "error\ntests failed: 2\n", Some("1")),
-        ) == Right(Chunk.empty),
+          command(both, "error\ntests failed: 2\n", Some("1")),
+        ) == Right(Chunk(finished(both, 1, "error"), failed(both, 1, "error"))),
       )
     },
     test("a push and a pull request are milestones, and a dry run is not") {
@@ -126,32 +145,32 @@ object MilestoneSpec extends ZIOSpecDefault:
           ),
       )
     },
-    test("a file refusal waits on permission and names the operation, path, and command") {
+    test("a file refusal is Refused and names the operation and the path") {
       val outside = "edit reads /etc/passwd, outside the workspace; grant it in terret.readRoots"
       val write   = "edit writes /tmp/x, outside the workspace; grant it in terret.writeRoots"
       val cwd     = "run_terminal_command cwd is /tmp, outside the workspace"
       val clamped = "edit needs WriteWorkspace, clamped by server policy"
       assertTrue(
         Milestones.classify(Event.Refused("c1", "edit", outside)) ==
-          Chunk(Notice(MilestoneKind.WaitingOnPermission, "edit refused read of /etc/passwd", "wait:c1")),
+          Chunk(Notice(MilestoneKind.Refused, "edit refused read of /etc/passwd", "refused:c1")),
         Milestones.classify(Event.Refused("c2", "edit", write)) ==
-          Chunk(Notice(MilestoneKind.WaitingOnPermission, "edit refused write of /tmp/x", "wait:c2")),
+          Chunk(Notice(MilestoneKind.Refused, "edit refused write of /tmp/x", "refused:c2")),
         Milestones.classify(Event.Refused("c3", "run_terminal_command", cwd)) ==
-          Chunk(Notice(MilestoneKind.WaitingOnPermission, "run_terminal_command refused cwd of /tmp", "wait:c3")),
+          Chunk(Notice(MilestoneKind.Refused, "run_terminal_command refused cwd of /tmp", "refused:c3")),
         Milestones.classify(Event.Refused("c4", "edit", clamped)) ==
-          Chunk(Notice(MilestoneKind.WaitingOnPermission, s"edit was refused: $clamped", "wait:c4")),
+          Chunk(Notice(MilestoneKind.Refused, s"edit was refused: $clamped", "refused:c4")),
       )
     },
-    test("a sandbox denial waits on permission and names the operation, path, and command") {
+    test("a sandbox denial is Refused and names the operation, path, and command") {
       val denied = Event.SandboxDenied("t1", "read", "/Users/russ/.ssh/known_hosts", "cat /Users/russ/.ssh/known_hosts")
       val notice = Milestones.classify(denied)
       assertTrue(
         notice.length == 1,
-        notice.headOption.exists(_.kind == MilestoneKind.WaitingOnPermission),
+        notice.headOption.exists(_.kind == MilestoneKind.Refused),
         notice.headOption.exists(
           _.summary == "Sandbox refused read of /Users/russ/.ssh/known_hosts (cat /Users/russ/.ssh/known_hosts)"
         ),
-        notice.headOption.exists(_.key == "sandbox:t1:read:/Users/russ/.ssh/known_hosts"),
+        notice.headOption.exists(_.key == "refused:t1:read:/Users/russ/.ssh/known_hosts"),
       )
     },
     test("ask_user_question waits on permission when the call starts") {
@@ -260,6 +279,21 @@ object MilestoneSpec extends ZIOSpecDefault:
       val event = if started then Event.ToolStarted(call) else Event.ToolUpdated(call)
       Milestones.classify(event)
     }
+
+  private def finished(command: String, code: Int, line: String): Notice =
+    commandNotice(MilestoneKind.CommandFinished, "command-finished", command, code, line)
+
+  private def failed(command: String, code: Int, line: String): Notice =
+    commandNotice(MilestoneKind.CommandFailed, "command-failed", command, code, line)
+
+  private def commandNotice(
+      kind: MilestoneKind,
+      prefix: String,
+      command: String,
+      code: Int,
+      line: String,
+  ): Notice =
+    Notice(kind, s"$command exited $code: $line", s"$prefix:$code:$command:$line")
 
   private def command(line: String, output: String, exit: Option[String]): String =
     val code = exit.fold("")(value => s""","exit_code":$value""")

@@ -28,6 +28,8 @@ An open-ended watch is refused before it starts. That is `tail -f`, `tail -F`, `
 `tailf`, `watch`, `less +F`, `nohup`, `setsid`, a background `&`, `script` without a visible command,
 and `sh -c` or `bash -lc` wrapping one of those. A subshell or a brace group around one of those
 is the same watch. A shell heredoc hides its script and is refused. A shell here-string is the script.
+A `while` or `until` loop that runs `sleep` is the same watch, including `sleep` inside a substitution.
+`busybox` in front of a watch is that watch. `LESS=+F less` is `less +F`.
 A shell `-c`, `eval`, or `script -c` whose script is
 itself a substitution is refused, because the text that will run is not visible. `timeout` longer
 than `terret.command.timeout` is refused too, and so is a tool wait (`block_until_ms` or `timeout_ms`)
@@ -97,10 +99,10 @@ granted.
 Each command's deny-default rule carries a message tag, `terret:<id>:<nonce>`. One server-scoped
 `log stream` reads sandbox denials and keeps a line only when that tag belongs to a live command.
 When the command exits non-zero and a tagged denial was seen, the tool result names the operation
-and the path and says Russ has been notified. That fact is a `WaitingOnPermission` milestone. Nothing
+and the path and says Russ has been notified. That fact is a `Refused` milestone. Nothing
 is approved or retried. If `log stream` cannot be read, detection is off and the command still runs.
 `Operation not permitted` in the output is then an unconfirmed hint, not a denial. A file-tool
-refusal is `WaitingOnPermission` too.
+refusal is `Refused` too.
 
 ## Commit hooks
 

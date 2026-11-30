@@ -30,7 +30,9 @@ object MilestoneStreamSpec extends ZIOSpecDefault:
         )
       }
     },
-    test("a recorded test stream is activity, not a milestone") {
+    test("a recorded histos run is CommandFinished and keeps one result line") {
+      val command = "set -o pipefail && ./histos test --quick 2>&1 | tee target/histos-test-quick.log"
+      val line    = "grok   3.10.1 jvm 62 tests passed. 0 tests failed. 0 tests ignored."
       load("test.json").map { updates =>
         val ran   = events(updates)
         val lines = ran.map(found =>
@@ -38,7 +40,15 @@ object MilestoneStreamSpec extends ZIOSpecDefault:
         )
         val marked = notices(updates)
         assertTrue(
-          marked.map(_.flatten).forall(_.isEmpty),
+          marked.map(_.flatten) == Right(
+            Chunk(
+              Notice(
+                MilestoneKind.CommandFinished,
+                s"$command exited 0: $line",
+                s"command-finished:0:$command:$line",
+              )
+            )
+          ),
           lines.map(_.count(_ == rollup)) == Right(1),
         )
       }

@@ -16,9 +16,17 @@ import java.time.Instant
 object Events extends DocSpec:
   def doc = page("Events")(
     md"""
-`session.milestone` is the short list: a turn, a commit, a push, a pull-request state, an error,
-a wait, or a stall. A tool call and a test line are not milestones. When a turn's output has not
-changed for `terret.command.stall` (default 10 minutes), the milestone kind is `Stalled`.
+`session.milestone` is the short list a webhook relays. A turn starts and finishes. A commit, a
+push, and a pull-request state come from finished tool output. `ask_user_question` is
+`WaitingOnPermission`. A sandbox or policy refusal is `Refused` and names the path or the command.
+A finished `histos`, `sbt`, `test`, or `compile` command is `CommandFinished`, with the exit code
+and one line of its result. Any non-zero exit is `CommandFailed`, so a failed build is both. An
+ordinary tool call is not a milestone. A notice never carries file contents.
+
+`Progress` fires while a turn is still running, at most once per `terret.command.progress`
+(default 5 minutes), and only after that window had tool calls. The text names those calls, for
+example `reading NOTES.md, ran ./histos test`. When output has not changed for
+`terret.command.stall` (default 10 minutes), the milestone kind is `Stalled`.
 
 `session.activity` is the finer stream. Each fact has a stable id, a parent (the turn id
 `turn:<epoch>` or the tool call id), a kind, and the journal time. A tool update on that stream
@@ -57,8 +65,17 @@ leaves the process.
         )
       )
     },
+    exampleValue(
+      Milestones.classify(Event.Progress("reading NOTES.md, ran ./histos test", Instant.EPOCH))
+    ).assert { notes =>
+      assertTrue(
+        notes == Chunk(
+          Notice(MilestoneKind.Progress, "reading NOTES.md, ran ./histos test", "progress:0")
+        )
+      )
+    },
     exampleValue(CommandBudget.default).assert { budget =>
-      assertTrue(budget.stall == 10.minutes)
+      assertTrue(budget.stall == 10.minutes, budget.progress == 5.minutes)
     },
     exampleValue(ProcessConfig.local.events).assert { events =>
       assertTrue(

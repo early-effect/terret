@@ -37,7 +37,7 @@ flowchart LR
 
 ## Learn more
 
-- [Docs site](https://www.earlyeffect.rocks/terret/): attach a host, jobs, events, the permission ceiling, config, and operations
+- [Docs site](https://www.earlyeffect.rocks/terret/): attach a host, jobs, [events](https://www.earlyeffect.rocks/terret/events.html), the permission ceiling, config, and operations
 - [DESIGN.md](DESIGN.md): decisions
 - [ROADMAP.md](ROADMAP.md): which phase is open
 - [LICENSE](LICENSE): Apache License 2.0

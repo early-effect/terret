@@ -103,6 +103,7 @@ enum WireEvent derives Schema, JsonCodec:
   case SessionOpened(actor: String, workspace: String, model: Option[String], at: String)
   case Pushed(branch: String, sha: String)
   case Stalled(summary: String, at: String)
+  case Progress(summary: String, at: String)
   case Activity(
       id: String,
       parent: String,
@@ -126,7 +127,7 @@ object WireEvent:
       case Event.Plan(steps)                 => Plan(steps.map(step => Redact.text(step.text)))
       case Event.Refused(call, name, reason) =>
         Refused(call, Redact.text(name), Redact.text(reason))
-      // The export keeps the Refused shape. The milestone carries WaitingOnPermission.
+      // The export keeps the Refused shape. The milestone kind is Refused.
       case Event.SandboxDenied(call, operation, path, command) =>
         Refused(call, Redact.text(command), Redact.text(s"Sandbox refused $operation of $path"))
       case Event.TurnFinished(outcome)              => TurnFinished(WireOutcome.from(outcome))
@@ -137,8 +138,9 @@ object WireEvent:
       case Event.SessionResumed(actor, at)                  => SessionResumed(actor, at.toString)
       case Event.SessionOpened(actor, workspace, model, at) =>
         SessionOpened(actor, workspace, model, at.toString)
-      case Event.Pushed(branch, sha)  => Pushed(Redact.text(branch), Redact.text(sha))
-      case Event.Stalled(summary, at) => Stalled(Redact.text(summary), at.toString)
+      case Event.Pushed(branch, sha)   => Pushed(Redact.text(branch), Redact.text(sha))
+      case Event.Stalled(summary, at)  => Stalled(Redact.text(summary), at.toString)
+      case Event.Progress(summary, at) => Progress(Redact.text(summary), at.toString)
 
   def activity(event: terret.activity.ActivityEvent): WireEvent =
     Activity(

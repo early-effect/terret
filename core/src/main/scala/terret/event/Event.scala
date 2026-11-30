@@ -24,4 +24,9 @@ enum Event:
 
   /** The turn produced no new output for the stall window. `at` keeps each notice distinct. */
   case Stalled(summary: String, at: Instant)
+
+  /** Tool calls since the previous progress notice. `at` keeps each notice distinct. The text names calls, not file
+    * contents.
+    */
+  case Progress(summary: String, at: Instant)
 end Event

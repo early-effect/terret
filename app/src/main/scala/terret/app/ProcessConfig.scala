@@ -102,6 +102,7 @@ object ProcessConfig:
       keyAccount: Option[String],
       commandTimeout: Duration,
       commandStall: Duration,
+      commandProgress: Duration,
   )
 
   /** One value so the process config product stays inside what `Config.++` flattens. */
@@ -111,12 +112,15 @@ object ProcessConfig:
   private val commandStall: Config[Duration] =
     Config.duration("stall").withDefault(CommandBudget.stallDefault).nested("command")
 
+  private val commandProgress: Config[Duration] =
+    Config.duration("progress").withDefault(CommandBudget.progressDefault).nested("command")
+
   private val boundRaw: Config[BoundRaw] =
     (
       journalLimit ++ accessTeam ++ accessAudience ++ accessOwner ++ accessPort ++ keyFile ++ keyService ++
-        keyAccount ++ commandTimeout ++ commandStall
-    ).map { (journal, team, audience, owner, port, file, service, account, timeout, stall) =>
-      BoundRaw(journal, team, audience, owner, port, file, service, account, timeout, stall)
+        keyAccount ++ commandTimeout ++ commandStall ++ commandProgress
+    ).map { (journal, team, audience, owner, port, file, service, account, timeout, stall, progress) =>
+      BoundRaw(journal, team, audience, owner, port, file, service, account, timeout, stall, progress)
     }
 
   private final case class OptInRaw(
@@ -237,6 +241,7 @@ object ProcessConfig:
           grokConfig,
           commandTimeout = bound.commandTimeout,
           commandStall = bound.commandStall,
+          commandProgress = bound.commandProgress,
         )
     }
 
@@ -264,7 +269,10 @@ object ProcessConfig:
         listen,
       )
       key    <- KeySource.parse(raw.keyFile, raw.keyService, raw.keyAccount)
-      budget <- CommandBudget.from(raw.commandTimeout, raw.commandStall).left.map(ProcessError.Command(_))
+      budget <- CommandBudget
+        .from(raw.commandTimeout, raw.commandStall, raw.commandProgress)
+        .left
+        .map(ProcessError.Command(_))
     yield ProcessConfig(
       listen,
       policy,
@@ -483,6 +491,7 @@ object ProcessConfig:
       grokConfig: Option[String] = None,
       commandTimeout: Duration = CommandBudget.commandDefault,
       commandStall: Duration = CommandBudget.stallDefault,
+      commandProgress: Duration = CommandBudget.progressDefault,
   )
 
   private def grantsOf(raw: Option[String]): Either[ProcessError, McpPolicy] =

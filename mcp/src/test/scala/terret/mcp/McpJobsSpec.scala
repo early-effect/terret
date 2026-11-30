@@ -700,6 +700,7 @@ object McpJobsSpec extends ZIOSpecDefault:
       case _: WireEvent.SessionOpened  => "SessionOpened"
       case _: WireEvent.Pushed         => "Pushed"
       case _: WireEvent.Stalled        => "Stalled"
+      case _: WireEvent.Progress       => "Progress"
       case _: WireEvent.Activity       => "Activity"
 
   private def awaitEvent(queue: Queue[Message], id: String, kind: String): UIO[Unit] =

@@ -2,6 +2,7 @@ package terret.milestone
 
 import terret.event.{Event, TurnOutcome}
 import terret.harness.{HarnessFailure, ProtocolFault}
+import terret.redact.Redact
 import terret.session.SessionId
 import terret.transcript.Entry
 import zio.json.ast.Json
@@ -11,8 +12,10 @@ import java.math.BigDecimal
 import java.time.Instant
 
 /** What Rex is told. A tool start is not a milestone, except `ask_user_question`, which waits on permission. A commit,
-  * a push, or a pull-request state comes from finished tool output. A test line is activity, not a milestone. Streamed
-  * text is not a milestone. `key` is stable for the same fact, so a repeated frame does not ping again.
+  * a push, or a pull-request state comes from finished tool output. A finished `histos`, `sbt`, `test`, or `compile`
+  * command is `CommandFinished`. Any non-zero exit is `CommandFailed`. A refusal names the path or the command.
+  * Streamed text is not a milestone, and a notice never carries file contents. `key` is stable for the same fact, so a
+  * repeated frame does not ping again.
   */
 enum MilestoneKind:
   case TurnStarted
@@ -22,7 +25,11 @@ enum MilestoneKind:
   case PrState
   case Error
   case WaitingOnPermission
+  case Refused
   case Stalled
+  case CommandFinished
+  case CommandFailed
+  case Progress
 
 /** A classified journal event: the kind, the short text a notification carries, and the dedupe key. */
 final case class Notice(kind: MilestoneKind, summary: String, key: String)
@@ -58,10 +65,10 @@ object Milestones:
       case Event.Thought(_)                    => Chunk.empty
       case Event.Plan(_)                       => Chunk.empty
       case Event.Refused(callId, name, reason) =>
-        Chunk(Notice(MilestoneKind.WaitingOnPermission, clip(refusal(name, reason)), s"wait:$callId"))
+        Chunk(Notice(MilestoneKind.Refused, clip(refusal(name, reason)), s"refused:$callId"))
       case Event.SandboxDenied(callId, operation, path, command) =>
         val summary = clip(s"Sandbox refused $operation of $path ($command)")
-        Chunk(Notice(MilestoneKind.WaitingOnPermission, summary, s"sandbox:$callId:$operation:${clip(path)}"))
+        Chunk(Notice(MilestoneKind.Refused, summary, s"refused:$callId:$operation:${clip(path)}"))
       case Event.ToolStarted(call) if call.name.value == Ask =>
         val summary = clip(Finished.question(call.input, call.name.value))
         Chunk(Notice(MilestoneKind.WaitingOnPermission, summary, s"wait:${call.id.value}"))
@@ -83,6 +90,8 @@ object Milestones:
         Chunk(Notice(MilestoneKind.Push, summary, s"push:$branch:$sha"))
       case Event.Stalled(summary, at) =>
         Chunk(Notice(MilestoneKind.Stalled, clip(summary), s"stalled:${at.toEpochMilli}"))
+      case Event.Progress(summary, at) =>
+        Chunk(Notice(MilestoneKind.Progress, clip(summary), s"progress:${at.toEpochMilli}"))
 
   def turnStarted: Notice = Notice(MilestoneKind.TurnStarted, "started", "turn-started")
 
@@ -165,7 +174,10 @@ object Milestones:
 
     def notices(json: Json): List[Notice] =
       val found = terminals(json)
-      found.filter(committed).map(commitOf) ++ found.filter(pushed).map(pushOf) ++ found.flatMap(prOf)
+      found.filter(committed).map(commitOf) ++
+        found.filter(pushed).map(pushOf) ++
+        found.flatMap(prOf) ++
+        found.flatMap(ran)
 
     private def commitOf(terminal: Terminal): Notice =
       val line = firstLine(terminal.output)
@@ -212,6 +224,34 @@ object Milestones:
 
     private def pushed(terminal: Terminal): Boolean =
       succeeded(terminal.exit) && segments(terminal.command).exists(isPush) && firstLine(terminal.output).nonEmpty
+
+    private val Builders = Set("histos", "sbt", "test", "compile")
+
+    private def ran(terminal: Terminal): List[Notice] =
+      terminal.exit match
+        case Exit.Code(code) =>
+          val command = Redact.text(terminal.command)
+          val line    = Redact.text(firstLine(terminal.output))
+          val text    =
+            if line.isEmpty then s"$command exited $code" else s"$command exited $code: $line"
+          val summary  = clip(text)
+          val base     = s"$code:${clip(command)}:${clip(line)}"
+          val finished =
+            if isBuild(terminal.command) then
+              List(Notice(MilestoneKind.CommandFinished, summary, s"command-finished:$base"))
+            else Nil
+          val failed =
+            if code != 0 then List(Notice(MilestoneKind.CommandFailed, summary, s"command-failed:$base"))
+            else Nil
+          finished ++ failed
+        case Exit.Missing | Exit.Unusable => Nil
+
+    private def isBuild(command: String): Boolean =
+      segments(command).exists { words =>
+        words.dropWhile(assignment) match
+          case program :: _ => Builders.contains(basename(program))
+          case Nil          => false
+      }
 
     private def succeeded(exit: Exit): Boolean =
       exit match

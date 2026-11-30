@@ -26,6 +26,7 @@ final class Terret private (
     sink: MilestoneSink,
     catalog: ModelCatalog,
     stall: Duration,
+    progress: Duration,
 ):
   def open(
       workspace: Workspace,
@@ -156,8 +157,9 @@ final class Terret private (
           }
         } *> ZStream.fail(error)
       }
-    TurnStall.attach(ran, stall).tap {
+    TurnProgress.attach(TurnStall.attach(ran, stall), progress).tap {
       case stalled: Event.Stalled => harness.note(session.id, stalled)
+      case moved: Event.Progress  => harness.note(session.id, moved)
       case _                      => ZIO.unit
     }
 
@@ -281,12 +283,13 @@ object Terret:
       milestones: MilestoneSink = MilestoneSink.discard,
       catalog: ModelCatalog = ModelCatalog.empty,
       stall: Duration = CommandBudget.stallDefault,
+      progress: Duration = CommandBudget.progressDefault,
   ): URIO[Scope, Terret] =
     for
       sessions <- Ref.make(Map.empty[SessionId, Held])
       scope    <- ZIO.scope
       closed   <- Ref.make(false)
-    yield Terret(harness, config, hooks, sessions, scope, closed, milestones, catalog, stall)
+    yield Terret(harness, config, hooks, sessions, scope, closed, milestones, catalog, stall, progress)
 
   val layer: ZLayer[Harness & TerretConfig & Hooks & ModelCatalog, Nothing, Terret] =
     ZLayer.scoped {

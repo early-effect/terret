@@ -2,20 +2,33 @@ package terret.config
 
 import zio.{Duration, durationInt}
 
-/** How long one command may run, and how long a turn may sit without new output.
+/** How long one command may run, how long a turn may sit without new output, and how often a running turn may report
+  * progress.
   *
-  * Both are positive. `command` is `terret.command.timeout`. `stall` is `terret.command.stall`.
+  * All three are positive. `command` is `terret.command.timeout`. `stall` is `terret.command.stall`. `progress` is
+  * `terret.command.progress`.
   */
-final case class CommandBudget(command: Duration, stall: Duration)
+final case class CommandBudget(
+    command: Duration,
+    stall: Duration,
+    progress: Duration = CommandBudget.progressDefault,
+)
 
 object CommandBudget:
-  val commandDefault: Duration = 15.minutes
-  val stallDefault: Duration   = 10.minutes
-  val default: CommandBudget   = CommandBudget(commandDefault, stallDefault)
+  val commandDefault: Duration  = 15.minutes
+  val stallDefault: Duration    = 10.minutes
+  val progressDefault: Duration = 5.minutes
+  val default: CommandBudget    = CommandBudget(commandDefault, stallDefault, progressDefault)
 
-  def from(command: Duration, stall: Duration): Either[CommandBudgetError, CommandBudget] =
+  def from(
+      command: Duration,
+      stall: Duration,
+      progress: Duration,
+  ): Either[CommandBudgetError, CommandBudget] =
     positive("command.timeout", command).flatMap { timeout =>
-      positive("command.stall", stall).map(quiet => CommandBudget(timeout, quiet))
+      positive("command.stall", stall).flatMap { quiet =>
+        positive("command.progress", progress).map(pace => CommandBudget(timeout, quiet, pace))
+      }
     }
 
   /** Whole days, hours, minutes, or seconds. One unit, so a refusal can name the cap. */
