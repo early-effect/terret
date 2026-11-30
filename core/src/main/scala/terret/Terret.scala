@@ -1,6 +1,6 @@
 package terret
 
-import terret.config.TerretConfig
+import terret.config.{CommandBudget, TerretConfig}
 import terret.error.TerretError
 import terret.event.{Event, TurnOutcome}
 import terret.git.{SessionWorktree, WorktreeRequest}
@@ -14,7 +14,7 @@ import terret.session.{Session, SessionId, SessionState}
 import terret.transcript.{Entry, Page, Transcript}
 import terret.workspace.Workspace
 import zio.stream.ZStream
-import zio.{Chunk, Exit, Fiber, IO, Ref, Scope, UIO, URIO, ZIO, ZLayer}
+import zio.{Chunk, Duration, Exit, Fiber, IO, Ref, Scope, UIO, URIO, ZIO, ZLayer}
 
 final class Terret private (
     harness: Harness,
@@ -25,6 +25,7 @@ final class Terret private (
     closed: Ref[Boolean],
     sink: MilestoneSink,
     catalog: ModelCatalog,
+    stall: Duration,
 ):
   def open(
       workspace: Workspace,
@@ -142,7 +143,7 @@ final class Terret private (
     yield (session, live(session, revised, epoch))
 
   private def live(session: Session, prompt: Prompt, epoch: Long): ZStream[Any, TerretError, Event] =
-    harness
+    val ran = harness
       .prompt(session.id, prompt)
       .mapError(TerretError.Harness(_))
       .tap(event => observe(session, event, epoch))
@@ -155,6 +156,10 @@ final class Terret private (
           }
         } *> ZStream.fail(error)
       }
+    TurnStall.attach(ran, stall).tap {
+      case stalled: Event.Stalled => harness.note(session.id, stalled)
+      case _                      => ZIO.unit
+    }
 
   private def observe(session: Session, event: Event, epoch: Long): UIO[Unit] =
     val state = event match
@@ -275,12 +280,13 @@ object Terret:
       hooks: Hooks,
       milestones: MilestoneSink = MilestoneSink.discard,
       catalog: ModelCatalog = ModelCatalog.empty,
+      stall: Duration = CommandBudget.stallDefault,
   ): URIO[Scope, Terret] =
     for
       sessions <- Ref.make(Map.empty[SessionId, Held])
       scope    <- ZIO.scope
       closed   <- Ref.make(false)
-    yield Terret(harness, config, hooks, sessions, scope, closed, milestones, catalog)
+    yield Terret(harness, config, hooks, sessions, scope, closed, milestones, catalog, stall)
 
   val layer: ZLayer[Harness & TerretConfig & Hooks & ModelCatalog, Nothing, Terret] =
     ZLayer.scoped {

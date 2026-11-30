@@ -22,6 +22,7 @@ enum MilestoneKind:
   case PrState
   case Error
   case WaitingOnPermission
+  case Stalled
 
 /** A classified journal event: the kind, the short text a notification carries, and the dedupe key. */
 final case class Notice(kind: MilestoneKind, summary: String, key: String)
@@ -80,6 +81,8 @@ object Milestones:
       case Event.Pushed(branch, sha)       =>
         val summary = clip(s"$branch $sha")
         Chunk(Notice(MilestoneKind.Push, summary, s"push:$branch:$sha"))
+      case Event.Stalled(summary, at) =>
+        Chunk(Notice(MilestoneKind.Stalled, clip(summary), s"stalled:${at.toEpochMilli}"))
 
   def turnStarted: Notice = Notice(MilestoneKind.TurnStarted, "started", "turn-started")
 

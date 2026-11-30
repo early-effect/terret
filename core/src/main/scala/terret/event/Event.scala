@@ -21,4 +21,7 @@ enum Event:
   case SessionResumed(actor: String, at: Instant)
   case SessionOpened(actor: String, workspace: String, model: Option[String], at: Instant)
   case Pushed(branch: String, sha: String)
+
+  /** The turn produced no new output for the stall window. `at` keeps each notice distinct. */
+  case Stalled(summary: String, at: Instant)
 end Event

@@ -99,6 +99,7 @@ object Activity:
         val shown = model.fold(workspace)(name => s"$workspace $name")
         noted(memory, "SessionOpened", s"$actor $shown")
       case Event.Pushed(branch, sha) => noted(memory, "Push", s"$branch $sha")
+      case Event.Stalled(summary, _) => noted(memory, "Stalled", summary)
 
   private def started(memory: ActivityMemory, call: ToolCall): (ActivityMemory, Chunk[ActivityNote]) =
     val name = call.name.value
