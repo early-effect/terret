@@ -15,8 +15,9 @@ session records what was dropped. The [Ceiling](ceiling.html) page covers how th
 
 ## Sandbox
 
-File tools resolve inside a granted root. `terret.readRoots` and `terret.writeRoots` add roots,
-separately, and both default to empty. `ReadWorkspace` never grants a write. The shell stays off
+File tools resolve inside a granted root. `terret.readRoots` and `terret.writeRoots` add roots.
+Both default to empty. A write root is included in the read roots. A read root does not grant a
+write, and `ReadWorkspace` never grants a write. The shell stays off
 unless `RunCommands` is granted. When it is, its cwd is the workspace. A host that cannot apply a
 profile refuses the command. Grok's own process is not sandboxed.
 
@@ -24,7 +25,7 @@ profile refuses the command. Grok's own process is not sandboxed.
 
 A command may read:
 
-- The workspace and `readRoots`.
+- The workspace, `readRoots`, and every `writeRoots` path.
 - The fixed system roots a shell needs: `/usr`, `/bin`, `/sbin`, `/System`, `/Library`, `/dev`,
   `/opt/homebrew`, `/usr/local`, `/private/var/select`, and `/var/select`. A root that is not
   present is omitted.

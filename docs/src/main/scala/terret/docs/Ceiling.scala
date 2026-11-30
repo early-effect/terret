@@ -19,7 +19,8 @@ On Grok, `Ask` under `Closed` or `Clamp` is ACP stdio. The ceiling removes every
 grant, and terret answers `session/request_permission`. A file tool is allowed only when its path,
 after `~` and `..` and symlink resolution, sits inside a granted root. With no extra config the only
 root is the session workspace. `readRoots` adds read roots and `writeRoots` adds write roots. Both
-default to empty, and neither grant implies the other: `ReadWorkspace` never grants a write. The
+default to empty. A write root is included in the read roots. A read root does not grant a write,
+and `ReadWorkspace` never grants a write. The
 check runs when the call arrives, against the real path. A path that is already outside every root
 is refused without resolving it. A refusal names the missing grant, or `terret.readRoots` /
 `terret.writeRoots`, and it is recorded as an activity message. When server policy removed the
@@ -27,8 +28,8 @@ grant, the refusal says it was clamped by server policy, and the turn continues.
 A ceiling without `RunCommands` removes the shell, including both names Grok uses for it. When the
 shell is granted, its cwd is the workspace. The scan refuses a write the command line shows unless
 `WriteWorkspace` covers that path. A command terret starts is confined: it may write in the workspace
-and `writeRoots` only when `WriteWorkspace` is granted, it may read the workspace and `readRoots`,
-and network follows `Network`. The SDKMAN JDK is readable when `current` resolves to a directory
+and `writeRoots` only when `WriteWorkspace` is granted, it may read the workspace, `readRoots`, and
+every write root, and network follows `Network`. The SDKMAN JDK is readable when `current` resolves to a directory
 strictly inside `~/.sdkman/candidates/java/`. The link is only a literal, so lookup can lstat and
 readlink it, and a symlink at `.sdkman` is not granted. A symlink inside that directory that
 points outside it is denied. SDKMAN sbt is the same kind of grant: `candidates/sbt/current` and the
