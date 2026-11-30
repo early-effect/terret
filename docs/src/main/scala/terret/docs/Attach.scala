@@ -28,7 +28,7 @@ pipe stays forbidden.
       ZIO
         .config(ProcessConfig.raw)
         .mapError(ProcessError.Config(_))
-        .flatMap(raw => ZIO.fromEither(ProcessConfig.load(raw)))
+        .flatMap(raw => ProcessConfig.load(raw))
         .withConfigProvider(ConfigProvider.fromMap(Map.empty))
     }.assert { config =>
       val url = config.listen match

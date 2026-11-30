@@ -63,6 +63,7 @@ final class InMemory private (
       ceiling: Ceiling,
       policy: PermissionPolicy,
       model: Option[ModelKey],
+      tools: SessionTools = SessionTools.Unset,
   ): IO[HarnessFailure, Unit] =
     sessions.get.flatMap { rows =>
       if rows.contains(session) then ZIO.unit
@@ -70,7 +71,7 @@ final class InMemory private (
         journal.open(session) *>
           sessions.update { current =>
             if current.contains(session) then current
-            else current.updated(session, InMemory.Slot(workspace, ceiling, policy, model, SessionTools.Unset, grok))
+            else current.updated(session, InMemory.Slot(workspace, ceiling, policy, model, tools, grok))
           }
     }
 

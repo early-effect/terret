@@ -119,6 +119,12 @@ object Milestones:
           case ProtocolFault.Incomplete       => "incomplete"
           case ProtocolFault.Refused          => "refused"
           case ProtocolFault.PermissionDenied => "permission denied"
+      case HarnessFailure.BadResume       => "bad resume"
+      case HarnessFailure.Sessions(error) =>
+        error match
+          case terret.session.SessionIndexError.Unreadable => "sessions unreadable"
+          case terret.session.SessionIndexError.Unwritable => "sessions unwritable"
+          case terret.session.SessionIndexError.Malformed  => "sessions malformed"
 
   def clip(text: String): String =
     if text.length <= SummaryLimit then text else text.take(SummaryLimit)

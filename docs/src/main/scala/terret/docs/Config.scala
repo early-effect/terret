@@ -213,7 +213,7 @@ and `open`).
 | `launchd.labels` | `TERRET_LAUNCHD_LABELS` | unset | Comma-separated launchd job labels. There is no built-in job label. `launchd` also needs `launchd.plistDir`. |
 | `foreground.command` | | unset | One executable path for the `foreground` supervisor. |
 | `pidFile` | | the default pid path | Written when the server starts. `subscriptions.json` is stored beside it. |
-| `state` | `TERRET_STATE` | the pid file's directory | Absolute directory for `sessions.json`. When omitted, the server uses the pid file's directory. A relative path is rejected. The file maps each terret session to its Grok session id, plus the workspace, the effective allow list, and the model. Mode 0600. It holds no transcript and no secrets. After a restart, `run` on a known session starts grok with `--resume` and that id. |
+| `state` | `TERRET_STATE` | the pid file's directory | Absolute directory for `sessions.json`. When omitted, the server uses the pid file's directory. A relative path is rejected, including a pid file with no absolute parent. The directory is created at mode 0700 and the file is mode 0600. Each row is the session id, the workspace, the effective allow list, the model, and the session MCP grant (`narrowed` false keeps the harness grant, `narrowed` true is only those servers). A bad row is skipped. The file holds no transcript and no secrets. |
 | `restart.pace`, `restart.exit`, `restart.port`, `restart.listen` | | 250 ms, 20 s, 20 s, 2 min | Restart waits. |
 
 Restart and launchd install steps are on the [Operations](operations.html) page. Milestone and
@@ -236,26 +236,26 @@ activity events are on the [Events](events.html) page.
     ).assert { built =>
       assertTrue(built.map(_.transport) == Right(GrokTransport.AcpWebSocket))
     },
-    exampleValue(ProcessConfig.load(base.copy(listen = "stdio")).map(_.listen))
+    exampleZIO(ProcessConfig.load(base.copy(listen = "stdio")).either.map(_.map(_.listen)))
       .assert { listen =>
         assertTrue(listen == Right(Listen.Stdio))
       },
-    exampleValue(ProcessConfig.load(base.copy(version = ""))).assert { loaded =>
+    exampleZIO(ProcessConfig.load(base.copy(version = "")).either).assert { loaded =>
       assertTrue(loaded == Left(ProcessError.Version))
     },
-    exampleValue(ProcessConfig.load(base.copy(root = Some("work")))).assert { loaded =>
+    exampleZIO(ProcessConfig.load(base.copy(root = Some("work"))).either).assert { loaded =>
       assertTrue(
         loaded == Left(
           ProcessError.Workspace(WorkspaceError.Relative("work"))
         )
       )
     },
-    exampleValue(
-      ProcessConfig.load(base.copy(transport = Some("AcpWebSocket")))
+    exampleZIO(
+      ProcessConfig.load(base.copy(transport = Some("AcpWebSocket"))).either
     ).assert { loaded =>
       assertTrue(loaded == Left(ProcessError.BindIncomplete))
     },
-    exampleValue(
+    exampleZIO(
       ProcessConfig
         .load(
           base.copy(
@@ -266,22 +266,23 @@ activity events are on the [Events](events.html) page.
             approval = None,
           )
         )
-        .map(_.harness)
+        .either
+        .map(_.map(_.harness))
     ).assert { harness =>
       assertTrue(harness == Right(ProcessHarness.Dsh(DshConfig.headless)))
     },
-    exampleValue(ProcessConfig.load(base.copy(profile = Some("headless"))))
+    exampleZIO(ProcessConfig.load(base.copy(profile = Some("headless"))).either)
       .assert { loaded =>
         assertTrue(loaded == Left(ProcessError.ProfileUnexpected))
       },
-    exampleValue(ProcessConfig.load(base.copy(harness = "dsh"))).assert { loaded =>
+    exampleZIO(ProcessConfig.load(base.copy(harness = "dsh")).either).assert { loaded =>
       assertTrue(loaded == Left(ProcessError.GrokKeys))
     },
-    exampleValue(ProcessConfig.load(base.copy(transport = Some("Cli"))))
+    exampleZIO(ProcessConfig.load(base.copy(transport = Some("Cli"))).either)
       .assert { loaded =>
         assertTrue(loaded == Left(ProcessError.CliAsk))
       },
-    exampleValue(ProcessConfig.load(base.copy(writeRoots = Some("work"))))
+    exampleZIO(ProcessConfig.load(base.copy(writeRoots = Some("work"))).either)
       .assert { loaded =>
         assertTrue(
           loaded == Left(
@@ -289,7 +290,7 @@ activity events are on the [Events](events.html) page.
           )
         )
       },
-    exampleValue(ProcessConfig.load(base.copy(readRoots = Some("work"))))
+    exampleZIO(ProcessConfig.load(base.copy(readRoots = Some("work"))).either)
       .assert { loaded =>
         assertTrue(
           loaded == Left(
@@ -297,16 +298,16 @@ activity events are on the [Events](events.html) page.
           )
         )
       },
-    exampleValue(
-      ProcessConfig.load(base.copy(writeRoots = Some("/tmp/write"))).map(_.readRoots.map(_.path))
+    exampleZIO(
+      ProcessConfig.load(base.copy(writeRoots = Some("/tmp/write"))).either.map(_.map(_.readRoots.map(_.path)))
     ).assert { roots =>
       assertTrue(roots == Right(Chunk(Path.of("/tmp/write"))))
     },
-    exampleValue(ProcessConfig.load(base.copy(root = Some("~/.grok")))).assert { loaded =>
+    exampleZIO(ProcessConfig.load(base.copy(root = Some("~/.grok"))).either).assert { loaded =>
       assertTrue(loaded == Left(ProcessError.Workspace(WorkspaceError.Relative("~/.grok"))))
     },
-    exampleValue(
-      ProcessConfig.load(base.copy(mcp = Some("histos:version"))).map(_.mcp)
+    exampleZIO(
+      ProcessConfig.load(base.copy(mcp = Some("histos:version"))).either.map(_.map(_.mcp))
     ).assert { policy =>
       assertTrue(
         policy == Right(
@@ -314,21 +315,22 @@ activity events are on the [Events](events.html) page.
         )
       )
     },
-    exampleValue(ProcessConfig.load(base.copy(mcp = Some("histos:")))).assert { loaded =>
+    exampleZIO(ProcessConfig.load(base.copy(mcp = Some("histos:"))).either).assert { loaded =>
       assertTrue(
         loaded == Left(
           ProcessError.McpGrant(McpGrantError.EmptyTool("histos"))
         )
       )
     },
-    exampleValue(
+    exampleZIO(
       ProcessConfig
         .load(base.copy(network = Some("example.com")))
-        .map(_.network)
+        .either
+        .map(_.map(_.network))
     ).assert { policy =>
       assertTrue(policy == Right(NetworkPolicy(Set("example.com"))))
     },
-    exampleValue(ProcessConfig.load(base.copy(network = Some("example.com,"))))
+    exampleZIO(ProcessConfig.load(base.copy(network = Some("example.com,"))).either)
       .assert { loaded =>
         assertTrue(
           loaded == Left(
@@ -336,37 +338,39 @@ activity events are on the [Events](events.html) page.
           )
         )
       },
-    exampleValue(ProcessConfig.load(base.copy(gh = Some("read"))).map(_.gh))
+    exampleZIO(ProcessConfig.load(base.copy(gh = Some("read"))).either.map(_.map(_.gh)))
       .assert { access =>
         assertTrue(access == Right(GhAccess(Set(GhGrant.Read))))
       },
-    exampleValue(ProcessConfig.load(base.copy(gh = Some("merge")))).assert { loaded =>
+    exampleZIO(ProcessConfig.load(base.copy(gh = Some("merge"))).either).assert { loaded =>
       assertTrue(
         loaded == Left(ProcessError.GhGrant(GhGrantError.BadToken("merge")))
       )
     },
-    exampleValue(ProcessConfig.load(base.copy(githubRepo = Some("early-effect/terret"))).map(_.github))
+    exampleZIO(ProcessConfig.load(base.copy(githubRepo = Some("early-effect/terret"))).either.map(_.map(_.github)))
       .assert { found =>
         assertTrue(found == Right(Some(GhCoordinates("early-effect", "terret"))))
       },
-    exampleValue(ProcessConfig.load(base.copy(githubRepo = Some("https://github.com/evil/other")))).assert { loaded =>
-      assertTrue(loaded == Left(ProcessError.GhRepo))
+    exampleZIO(ProcessConfig.load(base.copy(githubRepo = Some("https://github.com/evil/other"))).either).assert {
+      loaded =>
+        assertTrue(loaded == Left(ProcessError.GhRepo))
     },
-    exampleValue(
+    exampleZIO(
       ProcessConfig
         .load(base.copy(grokConfig = Some("/var/terret/grok.toml")))
-        .map(_.grokConfig)
+        .either
+        .map(_.map(_.grokConfig))
     ).assert { path =>
       assertTrue(path == Right(java.nio.file.Path.of("/var/terret/grok.toml")))
     },
-    exampleValue(ProcessConfig.load(base.copy(grokConfig = Some("")))).assert { loaded =>
+    exampleZIO(ProcessConfig.load(base.copy(grokConfig = Some(""))).either).assert { loaded =>
       assertTrue(loaded == Left(ProcessError.GrokConfigPath))
     },
     exampleZIO {
       ZIO
         .config(ProcessConfig.raw)
         .mapError(ProcessError.Config(_))
-        .flatMap(raw => ZIO.fromEither(ProcessConfig.load(raw)))
+        .flatMap(raw => ProcessConfig.load(raw))
         .withConfigProvider(
           ConfigProvider.fromMap(
             Map("terret.grok.config" -> "/var/terret/grok.toml")
@@ -377,7 +381,7 @@ activity events are on the [Events](events.html) page.
         config.grokConfig == java.nio.file.Path.of("/var/terret/grok.toml")
       )
     },
-    exampleValue(ProcessConfig.load(base).map(_.events)).assert { events =>
+    exampleZIO(ProcessConfig.load(base).either.map(_.map(_.events))).assert { events =>
       assertTrue(
         events == Right(EventPolicy.terret),
         EventPolicy.terret.verification == VerificationPolicy.Skip,
@@ -390,7 +394,7 @@ activity events are on the [Events](events.html) page.
       ZIO
         .config(ProcessConfig.raw)
         .mapError(ProcessError.Config(_))
-        .flatMap(raw => ZIO.fromEither(ProcessConfig.load(raw)))
+        .flatMap(raw => ProcessConfig.load(raw))
         .withConfigProvider(
           ConfigProvider.fromMap(
             Map(
@@ -411,7 +415,7 @@ activity events are on the [Events](events.html) page.
         )
       )
     },
-    exampleValue(
+    exampleZIO(
       ProcessConfig
         .load(
           base.copy(
@@ -421,7 +425,8 @@ activity events are on the [Events](events.html) page.
             eventCap = 45.minutes,
           )
         )
-        .map(_.events)
+        .either
+        .map(_.map(_.events))
     ).assert { events =>
       assertTrue(
         events == Right(
@@ -434,7 +439,7 @@ activity events are on the [Events](events.html) page.
         )
       )
     },
-    exampleValue(ProcessConfig.load(base.copy(eventVerification = "Ask")))
+    exampleZIO(ProcessConfig.load(base.copy(eventVerification = "Ask")).either)
       .assert { loaded =>
         assertTrue(
           loaded == Left(
@@ -442,23 +447,23 @@ activity events are on the [Events](events.html) page.
           )
         )
       },
-    exampleValue(ProcessConfig.load(base.copy(eventFloor = 3.hours))).assert { loaded =>
+    exampleZIO(ProcessConfig.load(base.copy(eventFloor = 3.hours)).either).assert { loaded =>
       assertTrue(loaded == Left(ProcessError.Events(EventPolicyError.Order)))
     },
-    exampleValue(ProcessConfig.load(base.copy(eventCap = Duration.Zero)))
+    exampleZIO(ProcessConfig.load(base.copy(eventCap = Duration.Zero)).either)
       .assert { loaded =>
         assertTrue(
           loaded == Left(ProcessError.Events(EventPolicyError.Duration("cap")))
         )
       },
-    exampleValue(ProcessConfig.load(base).map(_.key)).assert { key =>
+    exampleZIO(ProcessConfig.load(base).either.map(_.map(_.key))).assert { key =>
       assertTrue(key == Right(None))
     },
     exampleZIO {
       ZIO
         .config(ProcessConfig.raw)
         .mapError(ProcessError.Config(_))
-        .flatMap(raw => ZIO.fromEither(ProcessConfig.load(raw)))
+        .flatMap(raw => ProcessConfig.load(raw))
         .withConfigProvider(
           ConfigProvider.fromMap(
             Map("terret.key.file" -> "/var/terret/key.env")
@@ -474,7 +479,7 @@ activity events are on the [Events](events.html) page.
       ZIO
         .config(ProcessConfig.raw)
         .mapError(ProcessError.Config(_))
-        .flatMap(raw => ZIO.fromEither(ProcessConfig.load(raw)))
+        .flatMap(raw => ProcessConfig.load(raw))
         .withConfigProvider(
           ConfigProvider.fromMap(Map("terret.key.file" -> ""))
         )
@@ -485,7 +490,7 @@ activity events are on the [Events](events.html) page.
       ZIO
         .config(ProcessConfig.raw)
         .mapError(ProcessError.Config(_))
-        .flatMap(raw => ZIO.fromEither(ProcessConfig.load(raw)))
+        .flatMap(raw => ProcessConfig.load(raw))
         .withConfigProvider(
           ConfigProvider.fromMap(Map("TERRET_KEY" -> "example-events-key"))
         )
@@ -495,22 +500,24 @@ activity events are on the [Events](events.html) page.
         !config.toString.contains("example-events-key"),
       )
     },
-    exampleValue(ProcessConfig.load(base.copy(keyFile = Some("key.env"))))
+    exampleZIO(ProcessConfig.load(base.copy(keyFile = Some("key.env"))).either)
       .assert { loaded =>
         assertTrue(loaded == Left(ProcessError.KeyPath))
       },
-    exampleValue(
-      ProcessConfig.load(
-        base.copy(
-          keyFile = Some("/var/terret/key.env"),
-          keyService = Some("terret"),
-          keyAccount = Some("mcp"),
+    exampleZIO(
+      ProcessConfig
+        .load(
+          base.copy(
+            keyFile = Some("/var/terret/key.env"),
+            keyService = Some("terret"),
+            keyAccount = Some("mcp"),
+          )
         )
-      )
+        .either
     ).assert { loaded =>
       assertTrue(loaded == Left(ProcessError.KeyBoth))
     },
-    exampleValue(ProcessConfig.load(base.copy(keyService = Some("terret"))))
+    exampleZIO(ProcessConfig.load(base.copy(keyService = Some("terret"))).either)
       .assert { loaded =>
         assertTrue(loaded == Left(ProcessError.KeyPair))
       },
@@ -525,26 +532,26 @@ activity events are on the [Events](events.html) page.
     exampleValue(CommandBudget.default).assert { budget =>
       assertTrue(budget.command == 15.minutes, budget.stall == 10.minutes)
     },
-    exampleValue(ProcessConfig.load(base.copy(state = Some("/var/terret"))).map(_.state.map(_.toString))).assert {
-      state =>
+    exampleZIO(ProcessConfig.load(base.copy(state = Some("/var/terret"))).either.map(_.map(_.state.map(_.toString))))
+      .assert { state =>
         assertTrue(state == Right(Some("/var/terret")))
-    },
+      },
     exampleZIO {
       ZIO
         .config(ProcessConfig.raw)
         .mapError(ProcessError.Config(_))
-        .flatMap(raw => ZIO.fromEither(ProcessConfig.load(raw)))
+        .flatMap(raw => ProcessConfig.load(raw))
         .withConfigProvider(ConfigProvider.fromMap(Map("terret.state" -> "/var/terret")))
     }.assert { config =>
       assertTrue(config.state == Some(java.nio.file.Path.of("/var/terret")))
     },
-    exampleValue(ProcessConfig.load(base.copy(state = Some("relative")))).assert { loaded =>
+    exampleZIO(ProcessConfig.load(base.copy(state = Some("relative"))).either).assert { loaded =>
       assertTrue(loaded == Left(ProcessError.State))
     },
-    exampleValue(ProcessConfig.load(base).map(_.journal.limit)).assert { limit =>
+    exampleZIO(ProcessConfig.load(base).either.map(_.map(_.journal.limit))).assert { limit =>
       assertTrue(limit == Right(4096))
     },
-    exampleValue(ProcessConfig.load(base.copy(journalLimit = 0))).assert { loaded =>
+    exampleZIO(ProcessConfig.load(base.copy(journalLimit = 0)).either).assert { loaded =>
       assertTrue(
         loaded == Left(
           ProcessError.Journal(
@@ -553,52 +560,60 @@ activity events are on the [Events](events.html) page.
         )
       )
     },
-    exampleValue(
-      ProcessConfig.load(
-        base.copy(accessTeam = Some("example.cloudflareaccess.com"))
-      )
+    exampleZIO(
+      ProcessConfig
+        .load(
+          base.copy(accessTeam = Some("example.cloudflareaccess.com"))
+        )
+        .either
     ).assert { loaded =>
       assertTrue(
         loaded == Left(ProcessError.Access(AccessConfigError.Incomplete))
       )
     },
-    exampleValue(ProcessConfig.load(base.copy(accessPort = Some(8081))))
+    exampleZIO(ProcessConfig.load(base.copy(accessPort = Some(8081))).either)
       .assert { loaded =>
         assertTrue(
           loaded == Left(ProcessError.Access(AccessConfigError.Incomplete))
         )
       },
-    exampleValue(
-      ProcessConfig.load(
-        base.copy(
-          accessTeam = Some("example.cloudflareaccess.com"),
-          accessAudience = Some("aud"),
+    exampleZIO(
+      ProcessConfig
+        .load(
+          base.copy(
+            accessTeam = Some("example.cloudflareaccess.com"),
+            accessAudience = Some("aud"),
+          )
         )
-      )
+        .either
     ).assert { loaded =>
       assertTrue(
         loaded == Left(ProcessError.Access(AccessConfigError.Incomplete))
       )
     },
-    exampleValue(
-      ProcessConfig.load(
-        base.copy(
-          accessTeam = Some("example.cloudflareaccess.com"),
-          accessAudience = Some("aud"),
-          accessOwner = Some("not-an-email"),
+    exampleZIO(
+      ProcessConfig
+        .load(
+          base.copy(
+            accessTeam = Some("example.cloudflareaccess.com"),
+            accessAudience = Some("aud"),
+            accessOwner = Some("not-an-email"),
+          )
         )
-      )
+        .either
     ).assert { loaded =>
       assertTrue(loaded == Left(ProcessError.Access(AccessConfigError.Owner)))
     },
-    exampleValue(
-      ProcessConfig.load(
-        base.copy(
-          accessTeam = Some("example.cloudflareaccess.com"),
-          accessAudience = Some("aud"),
-          accessOwner = Some("owner@example.com"),
+    exampleZIO(
+      ProcessConfig
+        .load(
+          base.copy(
+            accessTeam = Some("example.cloudflareaccess.com"),
+            accessAudience = Some("aud"),
+            accessOwner = Some("owner@example.com"),
+          )
         )
-      )
+        .either
     ).assert { loaded =>
       assertTrue(
         loaded.map(_.access.map(_.audience.value)) == Right(Some("aud")),
@@ -608,15 +623,17 @@ activity events are on the [Events](events.html) page.
         loaded.map(_.access.map(_.port)) == Right(Some(AccessConfig.TunnelPort)),
       )
     },
-    exampleValue(
-      ProcessConfig.load(
-        base.copy(
-          accessTeam = Some("example.cloudflareaccess.com"),
-          accessAudience = Some("aud"),
-          accessOwner = Some("owner@example.com"),
-          accessPort = Some(8080),
+    exampleZIO(
+      ProcessConfig
+        .load(
+          base.copy(
+            accessTeam = Some("example.cloudflareaccess.com"),
+            accessAudience = Some("aud"),
+            accessOwner = Some("owner@example.com"),
+            accessPort = Some(8080),
+          )
         )
-      )
+        .either
     ).assert { loaded =>
       assertTrue(
         loaded == Left(ProcessError.Access(AccessConfigError.SamePort(8080)))

@@ -26,7 +26,7 @@ object ProcessSpec extends ZIOSpecDefault:
       ZIO
         .config(ProcessConfig.raw)
         .mapError(ProcessError.Config(_))
-        .flatMap(raw => ZIO.fromEither(ProcessConfig.load(raw)))
+        .flatMap(raw => ProcessConfig.load(raw))
         .withConfigProvider(ConfigProvider.fromMap(Map.empty))
         .map { config =>
           assertTrue(
@@ -42,13 +42,10 @@ object ProcessSpec extends ZIOSpecDefault:
     },
     test("command timeout, stall, and progress reject a non-positive duration") {
       val base     = defaults.copy(transport = None)
-      val zero     = ProcessConfig.load(base.copy(commandTimeout = zio.Duration.Zero))
-      val negative = ProcessConfig.load(base.copy(commandStall = (-1).seconds))
-      val pace     = ProcessConfig.load(base.copy(commandProgress = zio.Duration.Zero))
       val provided = ZIO
         .config(ProcessConfig.raw)
         .mapError(ProcessError.Config(_))
-        .flatMap(raw => ZIO.fromEither(ProcessConfig.load(raw)))
+        .flatMap(raw => ProcessConfig.load(raw))
         .withConfigProvider(
           ConfigProvider.fromMap(Map("terret.command.timeout" -> "20 minutes", "terret.command.stall" -> "0 seconds"))
         )
@@ -56,94 +53,106 @@ object ProcessSpec extends ZIOSpecDefault:
       val decodedPace = ZIO
         .config(ProcessConfig.raw)
         .mapError(ProcessError.Config(_))
-        .flatMap(raw => ZIO.fromEither(ProcessConfig.load(raw)))
+        .flatMap(raw => ProcessConfig.load(raw))
         .withConfigProvider(ConfigProvider.fromMap(Map("terret.command.progress" -> "2 minutes")))
-      provided.zip(decodedPace).map { (decoded, config) =>
-        assertTrue(
-          zero == Left(ProcessError.Command(CommandBudgetError.NonPositive("command.timeout"))),
-          negative == Left(ProcessError.Command(CommandBudgetError.NonPositive("command.stall"))),
-          pace == Left(ProcessError.Command(CommandBudgetError.NonPositive("command.progress"))),
-          decoded == Left(ProcessError.Command(CommandBudgetError.NonPositive("command.stall"))),
-          config.budget.progress == 2.minutes,
-          config.budget.command == CommandBudget.commandDefault,
-        )
-      }
+      for
+        zero     <- ProcessConfig.load(base.copy(commandTimeout = zio.Duration.Zero)).either
+        negative <- ProcessConfig.load(base.copy(commandStall = (-1).seconds)).either
+        pace     <- ProcessConfig.load(base.copy(commandProgress = zio.Duration.Zero)).either
+        decoded  <- provided
+        config   <- decodedPace
+      yield assertTrue(
+        zero == Left(ProcessError.Command(CommandBudgetError.NonPositive("command.timeout"))),
+        negative == Left(ProcessError.Command(CommandBudgetError.NonPositive("command.stall"))),
+        pace == Left(ProcessError.Command(CommandBudgetError.NonPositive("command.progress"))),
+        decoded == Left(ProcessError.Command(CommandBudgetError.NonPositive("command.stall"))),
+        config.budget.progress == 2.minutes,
+        config.budget.command == CommandBudget.commandDefault,
+      )
     },
     test("stdio, a clamp, and a socket bind decode") {
-      val parsed = ProcessConfig.load(
-        ProcessConfig.Raw(
-          listen = "stdio",
-          host = WarpLocal.Host,
-          port = WarpLocal.Port,
-          policy = "Clamp",
-          allow = "ReadWorkspace, Network",
-          root = Some("/work"),
-          version = "dev",
-          harness = "grok",
-          command = Some("grok"),
-          profile = None,
-          transport = Some("AcpWebSocket"),
-          approval = Some("Always"),
-          bindHost = Some("127.0.0.1"),
-          bindPort = Some(6767),
-          bindSecret = Some("secret"),
-        )
-      )
-      assertTrue(
-        parsed.map(_.listen) == Right(Listen.Stdio),
-        parsed.map(_.policy) == Right(
-          PermissionPolicy.Clamp(
-            terret.permission.Ceiling(
-              Set(
-                terret.permission.Permission.ReadWorkspace,
-                terret.permission.Permission.Network,
-              )
-            )
+      ProcessConfig
+        .load(
+          ProcessConfig.Raw(
+            listen = "stdio",
+            host = WarpLocal.Host,
+            port = WarpLocal.Port,
+            policy = "Clamp",
+            allow = "ReadWorkspace, Network",
+            root = Some("/work"),
+            version = "dev",
+            harness = "grok",
+            command = Some("grok"),
+            profile = None,
+            transport = Some("AcpWebSocket"),
+            approval = Some("Always"),
+            bindHost = Some("127.0.0.1"),
+            bindPort = Some(6767),
+            bindSecret = Some("secret"),
           )
-        ),
-        parsed.map(_.root) == Workspace.from("/work").map(Some(_)),
-        parsed.map(_.harness) == terret.grok.AcpBind
-          .make("127.0.0.1", 6767, "secret")
-          .map { bind =>
-            ProcessHarness.Grok(
-              terret.grok.GrokConfig
-                .socket(bind)
-                .withApproval(terret.grok.GrokApproval.Always)
-            )
-          }
-          .left
-          .map(ProcessError.Grok(_)),
-      )
+        )
+        .either
+        .map { parsed =>
+          assertTrue(
+            parsed.map(_.listen) == Right(Listen.Stdio),
+            parsed.map(_.policy) == Right(
+              PermissionPolicy.Clamp(
+                terret.permission.Ceiling(
+                  Set(
+                    terret.permission.Permission.ReadWorkspace,
+                    terret.permission.Permission.Network,
+                  )
+                )
+              )
+            ),
+            parsed.map(_.root) == Workspace.from("/work").map(Some(_)),
+            parsed.map(_.harness) == terret.grok.AcpBind
+              .make("127.0.0.1", 6767, "secret")
+              .map { bind =>
+                ProcessHarness.Grok(
+                  terret.grok.GrokConfig
+                    .socket(bind)
+                    .withApproval(terret.grok.GrokApproval.Always)
+                )
+              }
+              .left
+              .map(ProcessError.Grok(_)),
+          )
+        }
     },
     test("dsh is the other harness, and the other harness's keys are refused") {
-      val selected = ProcessConfig.load(
-        defaults.copy(
-          harness = "dsh",
-          command = None,
-          profile = Some("sdk"),
-          transport = None,
-          approval = None,
-        )
-      )
-      val blank = ProcessConfig.load(
-        defaults.copy(
-          harness = "dsh",
-          command = None,
-          profile = Some(""),
-          transport = None,
-          approval = None,
-        )
-      )
-      val profile =
-        ProcessConfig.load(defaults.copy(profile = Some("headless")))
-      val keys    = ProcessConfig.load(defaults.copy(harness = "dsh"))
-      val unknown = ProcessConfig.load(defaults.copy(harness = "codex"))
-      val made    = terret.dsh.DshConfig
+      val made = terret.dsh.DshConfig
         .make("dsh", "sdk")
         .map(ProcessHarness.Dsh(_))
         .left
         .map(ProcessError.Dsh(_))
-      assertTrue(
+      for
+        selected <- ProcessConfig
+          .load(
+            defaults.copy(
+              harness = "dsh",
+              command = None,
+              profile = Some("sdk"),
+              transport = None,
+              approval = None,
+            )
+          )
+          .either
+        blank <- ProcessConfig
+          .load(
+            defaults.copy(
+              harness = "dsh",
+              command = None,
+              profile = Some(""),
+              transport = None,
+              approval = None,
+            )
+          )
+          .either
+        profile <- ProcessConfig.load(defaults.copy(profile = Some("headless"))).either
+        keys    <- ProcessConfig.load(defaults.copy(harness = "dsh")).either
+        unknown <- ProcessConfig.load(defaults.copy(harness = "codex")).either
+      yield assertTrue(
         selected.map(_.harness) == made,
         blank == Left(ProcessError.Dsh(terret.dsh.DshConfigError.EmptyProfile)),
         profile == Left(ProcessError.ProfileUnexpected),
@@ -152,17 +161,15 @@ object ProcessSpec extends ZIOSpecDefault:
       )
     },
     test("ask under a ceiling uses stdio, and an explicit cli ask is refused") {
-      val omitted   = ProcessConfig.load(defaults.copy(transport = None))
-      val explicit  = ProcessConfig.load(defaults)
-      val inherited =
-        ProcessConfig.load(defaults.copy(policy = "Inherit", transport = None))
-      val roots = ProcessConfig.load(
-        defaults.copy(transport = None, writeRoots = Some("work"))
-      )
-      val scratch = ProcessConfig.load(
-        defaults.copy(transport = None, writeRoots = Some("/tmp"))
-      )
-      assertTrue(
+      for
+        omitted   <- ProcessConfig.load(defaults.copy(transport = None)).either
+        explicit  <- ProcessConfig.load(defaults).either
+        inherited <- ProcessConfig.load(defaults.copy(policy = "Inherit", transport = None)).either
+        roots     <- ProcessConfig.load(defaults.copy(transport = None, writeRoots = Some("work"))).either
+        scratch   <- ProcessConfig.load(defaults.copy(transport = None, writeRoots = Some("/tmp"))).either
+        readWork  <- ProcessConfig.load(defaults.copy(transport = None, readRoots = Some("work"))).either
+        readTmp   <- ProcessConfig.load(defaults.copy(transport = None, readRoots = Some("/tmp"))).either
+      yield assertTrue(
         omitted.map(_.harness) == Right(
           ProcessHarness.Grok(terret.grok.GrokConfig.stdio)
         ),
@@ -180,17 +187,13 @@ object ProcessSpec extends ZIOSpecDefault:
           .map(root => zio.Chunk(root))
           .left
           .map(ProcessError.Workspace(_)),
-        ProcessConfig.load(
-          defaults.copy(transport = None, readRoots = Some("work"))
-        ) ==
+        readWork ==
           Left(
             ProcessError.Workspace(
               terret.workspace.WorkspaceError.Relative("work")
             )
           ),
-        ProcessConfig
-          .load(defaults.copy(transport = None, readRoots = Some("/tmp")))
-          .map(_.readRoots) ==
+        readTmp.map(_.readRoots) ==
           terret.workspace.Workspace
             .from("/tmp")
             .map(root => zio.Chunk(root))
@@ -199,19 +202,26 @@ object ProcessSpec extends ZIOSpecDefault:
       )
     },
     test("a write root is readable, normalized, and not duplicated") {
-      val both = ProcessConfig.load(
-        defaults.copy(transport = None, readRoots = Some("/tmp/r"), writeRoots = Some("/tmp/w"))
-      )
-      val same = ProcessConfig.load(
-        defaults.copy(transport = None, readRoots = Some("/tmp/w"), writeRoots = Some("/tmp/w"))
-      )
-      val normalized = ProcessConfig.load(
-        defaults.copy(transport = None, writeRoots = Some("/tmp/foo/../bar"))
-      )
-      val tilde             = ProcessConfig.load(defaults.copy(transport = None, root = Some("~/.grok")))
       def root(raw: String) =
         terret.workspace.Workspace.from(raw).left.map(ProcessError.Workspace(_))
-      assertTrue(
+      for
+        both <- ProcessConfig
+          .load(
+            defaults.copy(transport = None, readRoots = Some("/tmp/r"), writeRoots = Some("/tmp/w"))
+          )
+          .either
+        same <- ProcessConfig
+          .load(
+            defaults.copy(transport = None, readRoots = Some("/tmp/w"), writeRoots = Some("/tmp/w"))
+          )
+          .either
+        normalized <- ProcessConfig
+          .load(
+            defaults.copy(transport = None, writeRoots = Some("/tmp/foo/../bar"))
+          )
+          .either
+        tilde <- ProcessConfig.load(defaults.copy(transport = None, root = Some("~/.grok"))).either
+      yield assertTrue(
         both.map(_.readRoots) ==
           (for
             read  <- root("/tmp/r")
@@ -226,9 +236,10 @@ object ProcessSpec extends ZIOSpecDefault:
       )
     },
     test("an empty version and a relative root are refused") {
-      val empty    = ProcessConfig.load(defaults.copy(version = ""))
-      val relative = ProcessConfig.load(defaults.copy(root = Some("work")))
-      assertTrue(
+      for
+        empty    <- ProcessConfig.load(defaults.copy(version = "")).either
+        relative <- ProcessConfig.load(defaults.copy(root = Some("work"))).either
+      yield assertTrue(
         empty == Left(ProcessError.Version),
         relative == Left(
           ProcessError.Workspace(
@@ -238,21 +249,20 @@ object ProcessSpec extends ZIOSpecDefault:
       )
     },
     test("terret.grok.config selects the model file") {
-      val stdio    = defaults.copy(transport = None)
-      val selected = ProcessConfig.load(
-        stdio.copy(grokConfig = Some("/var/terret/grok.toml"))
-      )
-      val empty      = ProcessConfig.load(stdio.copy(grokConfig = Some("")))
+      val stdio      = defaults.copy(transport = None)
       val overridden = ZIO
         .config(ProcessConfig.raw)
         .mapError(ProcessError.Config(_))
-        .flatMap(raw => ZIO.fromEither(ProcessConfig.load(raw)))
+        .flatMap(raw => ProcessConfig.load(raw))
         .withConfigProvider(
           ConfigProvider.fromMap(
             Map("terret.grok.config" -> "/var/terret/grok.toml")
           )
         )
-      for chosen <- overridden
+      for
+        selected <- ProcessConfig.load(stdio.copy(grokConfig = Some("/var/terret/grok.toml"))).either
+        empty    <- ProcessConfig.load(stdio.copy(grokConfig = Some(""))).either
+        chosen   <- overridden
       yield assertTrue(
         selected.map(_.grokConfig) == Right(
           java.nio.file.Path.of("/var/terret/grok.toml")
@@ -264,86 +274,65 @@ object ProcessSpec extends ZIOSpecDefault:
     test(
       "journal limit must be positive, and access is team, audience, and owner or none"
     ) {
-      val open = ProcessConfig.load(defaults.copy(transport = None))
-      val zero =
-        ProcessConfig.load(defaults.copy(transport = None, journalLimit = 0))
-      val half = ProcessConfig.load(
-        defaults.copy(
-          transport = None,
-          accessTeam = Some("example.cloudflareaccess.com"),
-        )
-      )
-      val pair = ProcessConfig.load(
-        defaults.copy(
-          transport = None,
-          accessTeam = Some("example.cloudflareaccess.com"),
-          accessAudience = Some("aud"),
-        )
-      )
-      val bad = ProcessConfig.load(
-        defaults.copy(
-          transport = None,
-          accessTeam = Some("https://example.cloudflareaccess.com"),
-          accessAudience = Some("aud"),
-          accessOwner = Some("owner@example.com"),
-        )
-      )
-      val enabled = ProcessConfig.load(
-        defaults.copy(
-          transport = None,
-          journalLimit = 128,
-          accessTeam = Some("example.cloudflareaccess.com"),
-          accessAudience = Some("aud"),
-          accessOwner = Some("owner@example.com"),
-        )
-      )
-      val spaced = ProcessConfig.load(
-        defaults.copy(
-          transport = None,
-          accessTeam = Some("example.cloudflareaccess.com"),
-          accessAudience = Some("two words"),
-          accessOwner = Some("owner@example.com"),
-        )
-      )
-      val mailbox = ProcessConfig.load(
-        defaults.copy(
-          transport = None,
-          accessTeam = Some("example.cloudflareaccess.com"),
-          accessAudience = Some("aud"),
-          accessOwner = Some("not-an-email"),
-        )
-      )
-      assertTrue(
-        open.map(_.journal.limit) == Right(4096),
-        open.map(_.access) == Right(None),
-        zero == Left(
-          ProcessError.Journal(
-            terret.transcript.JournalBoundError.NonPositive(0)
+      for
+        open <- ProcessConfig.load(defaults.copy(transport = None)).either
+        zero <- ProcessConfig.load(defaults.copy(transport = None, journalLimit = 0)).either
+        half <- ProcessConfig
+          .load(
+            defaults.copy(transport = None, accessTeam = Some("example.cloudflareaccess.com"))
           )
-        ),
-        half == Left(ProcessError.Access(AccessConfigError.Incomplete)),
-      ) &&
-      assertTrue(
-        pair == Left(ProcessError.Access(AccessConfigError.Incomplete)),
-        bad == Left(ProcessError.Access(AccessConfigError.Team)),
-        spaced == Left(ProcessError.Access(AccessConfigError.Audience)),
-        mailbox == Left(ProcessError.Access(AccessConfigError.Owner)),
-      ) &&
-      assertTrue(
-        enabled.map(_.journal.limit) == Right(128),
-        enabled.map(_.access.map(_.team.value)) == Right(
-          Some("example.cloudflareaccess.com")
-        ),
-        enabled.map(_.access.map(_.audience.value)) == Right(Some("aud")),
-        enabled.map(_.access.map(_.owner.value)) == Right(
-          Some("owner@example.com")
-        ),
-      ) &&
-      assertTrue(
-        enabled.map(_.access.map(_.port)) == Right(
-          Some(AccessConfig.TunnelPort)
-        ),
-        ProcessConfig
+          .either
+        pair <- ProcessConfig
+          .load(
+            defaults.copy(
+              transport = None,
+              accessTeam = Some("example.cloudflareaccess.com"),
+              accessAudience = Some("aud"),
+            )
+          )
+          .either
+        bad <- ProcessConfig
+          .load(
+            defaults.copy(
+              transport = None,
+              accessTeam = Some("https://example.cloudflareaccess.com"),
+              accessAudience = Some("aud"),
+              accessOwner = Some("owner@example.com"),
+            )
+          )
+          .either
+        enabled <- ProcessConfig
+          .load(
+            defaults.copy(
+              transport = None,
+              journalLimit = 128,
+              accessTeam = Some("example.cloudflareaccess.com"),
+              accessAudience = Some("aud"),
+              accessOwner = Some("owner@example.com"),
+            )
+          )
+          .either
+        spaced <- ProcessConfig
+          .load(
+            defaults.copy(
+              transport = None,
+              accessTeam = Some("example.cloudflareaccess.com"),
+              accessAudience = Some("two words"),
+              accessOwner = Some("owner@example.com"),
+            )
+          )
+          .either
+        mailbox <- ProcessConfig
+          .load(
+            defaults.copy(
+              transport = None,
+              accessTeam = Some("example.cloudflareaccess.com"),
+              accessAudience = Some("aud"),
+              accessOwner = Some("not-an-email"),
+            )
+          )
+          .either
+        samePort <- ProcessConfig
           .load(
             defaults.copy(
               transport = None,
@@ -353,14 +342,44 @@ object ProcessSpec extends ZIOSpecDefault:
               accessPort = Some(8080),
             )
           )
-          .left
-          .exists(_.render.contains("8080")),
-        !ProcessError
-          .Journal(terret.transcript.JournalBoundError.NonPositive(-3))
-          .render
-          .contains("secret"),
-        !ProcessError.Access(AccessConfigError.Owner).render.contains("@"),
-      )
+          .either
+      yield assertTrue(
+        open.map(_.journal.limit) == Right(4096),
+        open.map(_.access) == Right(None),
+        zero == Left(
+          ProcessError.Journal(
+            terret.transcript.JournalBoundError.NonPositive(0)
+          )
+        ),
+        half == Left(ProcessError.Access(AccessConfigError.Incomplete)),
+      ) &&
+        assertTrue(
+          pair == Left(ProcessError.Access(AccessConfigError.Incomplete)),
+          bad == Left(ProcessError.Access(AccessConfigError.Team)),
+          spaced == Left(ProcessError.Access(AccessConfigError.Audience)),
+          mailbox == Left(ProcessError.Access(AccessConfigError.Owner)),
+        ) &&
+        assertTrue(
+          enabled.map(_.journal.limit) == Right(128),
+          enabled.map(_.access.map(_.team.value)) == Right(
+            Some("example.cloudflareaccess.com")
+          ),
+          enabled.map(_.access.map(_.audience.value)) == Right(Some("aud")),
+          enabled.map(_.access.map(_.owner.value)) == Right(
+            Some("owner@example.com")
+          ),
+        ) &&
+        assertTrue(
+          enabled.map(_.access.map(_.port)) == Right(
+            Some(AccessConfig.TunnelPort)
+          ),
+          samePort.left.exists(_.render.contains("8080")),
+          !ProcessError
+            .Journal(terret.transcript.JournalBoundError.NonPositive(-3))
+            .render
+            .contains("secret"),
+          !ProcessError.Access(AccessConfigError.Owner).render.contains("@"),
+        )
     },
     test("subscriptions sit beside the pid file") {
       assertTrue(

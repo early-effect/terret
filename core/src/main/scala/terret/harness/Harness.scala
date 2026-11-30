@@ -21,7 +21,9 @@ trait Harness:
       tools: SessionTools = SessionTools.Unset,
   ): IO[HarnessFailure, SessionId]
 
-  /** Remember a session that already has a Grok id. The next prompt spawns grok. This does not. */
+  /** Remember a session that already has a Grok id. The next prompt spawns grok. This does not. `tools` is that
+    * session's grant. `Unset` keeps the harness grant. `Chosen` is not widened to it.
+    */
   def attach(
       @unused session: SessionId,
       @unused grok: SessionId,
@@ -29,6 +31,7 @@ trait Harness:
       @unused ceiling: Ceiling,
       @unused policy: PermissionPolicy,
       @unused model: Option[ModelKey],
+      @unused tools: SessionTools = SessionTools.Unset,
   ): IO[HarnessFailure, Unit] =
     ZIO.fail(HarnessFailure.Protocol(ProtocolFault.Incomplete))
 

@@ -84,8 +84,8 @@ private[mcp] object Jobs:
       "The result reports the chosen model. Omit model to keep grok's default. " +
       "worktree is optional, with a branch and a base ref. Terret creates <repo>-<slug> beside the repository, " +
       "under the configured root, and opens that worktree. main, master, and the default branch are refused. " +
-      "resume is an optional Grok session id. When set, the session continues that conversation, and a later run " +
-      "starts grok with --resume and that id."
+      "resume is optional. When set, it must be a session id already stored for this server. An unknown id is " +
+      "rejected. A later run on that session points grok at the stored id."
 
   private val open =
     fallible(Endpoint.post("sessions").in[OpenJob].out[Opened])

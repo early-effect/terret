@@ -21,9 +21,12 @@ object Main extends ZIOAppDefault:
         loaded <- ConfigFile.load(configPath)
         _      <- PidFile.write(loaded.service.pidFile).mapError(AppFailure.Service(_))
         gate   <- MilestoneGate.make
+        state  <- ZIO
+          .fromEither(SessionFiles.directory(loaded.process.state, loaded.service.pidFile))
+          .mapError(AppFailure.Process(_))
         config = loaded.process.copy(
           subscriptions = Subscriptions.beside(loaded.service.pidFile),
-          state = Some(SessionFiles.directory(loaded.process.state, loaded.service.pidFile)),
+          state = Some(state),
         )
         _ <- Process
           .listen(config, gate)

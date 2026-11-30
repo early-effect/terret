@@ -7,7 +7,7 @@ import terret.event.{CallId, Event, ToolCall, ToolName, TurnOutcome}
 import terret.harness.HarnessFailure
 import terret.hooks.Hooks
 import terret.memory.{InMemory, Script}
-import terret.permission.{Ceiling, Permission, PermissionPolicy}
+import terret.permission.{Ceiling, Permission, PermissionPolicy, SessionTools, ToolGrant}
 import terret.prompt.Prompt
 import terret.session.{Session, SessionId, SessionIndex, SessionState}
 import terret.workspace.Workspace
@@ -379,7 +379,8 @@ object TerretSpec extends ZIOSpecDefault:
         ModelCatalog.emptyLayer,
       )
     },
-    test("a restart runs the stored session, and resume reopens that grok id") {
+    test("a restart runs the stored session, and resume reopens that id") {
+      val tools = SessionTools.Chosen(Chunk(ToolGrant("histos", Some(Set("version")))))
       ZIO.scoped {
         for
           dir       <- scratch
@@ -387,27 +388,38 @@ object TerretSpec extends ZIOSpecDefault:
           memory    <- InMemory.make(Script.echo)
           terret    <- Terret.make(memory, TerretConfig.closed, Hooks.identity, index = index)
           root      <- workspace("/work")
-          session   <- terret.open(root, Ceiling.all)
-          bound     <- terret.open(root, resume = Some("grok-session-9"))
+          session   <- terret.open(root, Ceiling.all, tools = tools)
           stored    <- index.get(session.id)
-          linked    <- index.byGrok(SessionId("grok-session-9"))
           blank     <- terret.open(root, resume = Some(" ")).either
+          unknown   <- terret.open(root, resume = Some("not-in-the-index")).either
           again     <- InMemory.make(Script.echo)
           restarted <- Terret.make(again, TerretConfig.closed, Hooks.identity, index = index)
           ran       <- restarted.start(session.id, Prompt("continue"))
           seen      <- again.applied(session.id)
-          reopened  <- restarted.open(root, resume = Some("grok-session-9"))
+          reopened  <- restarted.open(root, resume = Some(session.id.value))
           missing   <- restarted.start(SessionId("missing"), Prompt("no")).either
+          other     <- workspace("/other")
+          moved     <- InMemory.make(Script.echo)
+          confined  <- Terret.make(
+            moved,
+            TerretConfig(PermissionPolicy.Closed, Some(other)),
+            Hooks.identity,
+            index = index,
+          )
+          denied <- confined.start(session.id, Prompt("no")).either
         yield assertTrue(
-          stored.exists(row => row.grok == session.id && row.workspace == root && row.allow == Ceiling.closed),
-          linked.exists(row => row.session == bound.id && row.grok == SessionId("grok-session-9")),
-          bound.id != SessionId("grok-session-9"),
+          stored.exists(row =>
+            row.session == session.id && row.workspace == root && row.allow == Ceiling.closed && row.tools == tools
+          ),
           blank == Left(TerretError.BadResume),
+          unknown == Left(TerretError.BadResume),
           ran.id == session.id,
           seen.workspace == root,
           seen.ceiling == Ceiling.closed,
-          reopened.id == bound.id,
+          seen.tools == tools,
+          reopened.id == session.id,
           missing == Left(TerretError.UnknownSession(SessionId("missing"))),
+          denied == Left(TerretError.WorkspaceDenied(root, other)),
         )
       }
     },

@@ -55,6 +55,10 @@ enum WireFailure derives Schema, JsonCodec:
   case Cancelled
   case Exited(code: Int)
   case Protocol(fault: WireFault)
+  case BadResume
+  case SessionsUnreadable
+  case SessionsUnwritable
+  case SessionsMalformed
 
 object WireFailure:
   def from(failure: HarnessFailure): WireFailure =
@@ -63,6 +67,12 @@ object WireFailure:
       case HarnessFailure.Cancelled          => Cancelled
       case HarnessFailure.Exited(code)       => Exited(code)
       case HarnessFailure.Protocol(fault)    => Protocol(WireFault.from(fault))
+      case HarnessFailure.BadResume          => BadResume
+      case HarnessFailure.Sessions(error)    =>
+        error match
+          case terret.session.SessionIndexError.Unreadable => SessionsUnreadable
+          case terret.session.SessionIndexError.Unwritable => SessionsUnwritable
+          case terret.session.SessionIndexError.Malformed  => SessionsMalformed
 
 enum WireOutcome derives Schema, JsonCodec:
   case Completed

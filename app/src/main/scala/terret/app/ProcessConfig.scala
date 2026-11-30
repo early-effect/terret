@@ -21,7 +21,7 @@ import terret.mcp.{EventPolicy, EventPolicyError}
 import terret.permission.{Ceiling, Permission, PermissionPolicy}
 import terret.transcript.{JournalBound, JournalBoundError}
 import terret.workspace.{Workspace, WorkspaceError}
-import zio.{Chunk, Config, Duration}
+import zio.{Chunk, Config, Duration, IO, ZIO}
 
 import java.nio.file.Path
 
@@ -248,7 +248,12 @@ object ProcessConfig:
         )
     }
 
-  def load(raw: Raw): Either[ProcessError, ProcessConfig] =
+  def load(raw: Raw): IO[ProcessError, ProcessConfig] =
+    ZIO.fromEither(decode(raw)).flatMap { config =>
+      stateOf(raw.state).map(state => config.copy(state = state))
+    }
+
+  private def decode(raw: Raw): Either[ProcessError, ProcessConfig] =
     for
       listen  <- listenOf(raw)
       policy  <- policyOf(raw.policy, raw.allow)
@@ -277,7 +282,6 @@ object ProcessConfig:
         .from(raw.commandTimeout, raw.commandStall, raw.commandProgress)
         .left
         .map(ProcessError.Command(_))
-      state <- stateOf(raw.state)
     yield ProcessConfig(
       listen,
       policy,
@@ -295,8 +299,8 @@ object ProcessConfig:
       journal = journal,
       access = access,
       github = github,
+      state = None,
       budget = budget,
-      state = state,
     )
 
   private def listenOf(raw: Raw): Either[ProcessError, Listen] =
@@ -569,17 +573,20 @@ object ProcessConfig:
         case Listen.Http(_, local) if local == port => Left(ProcessError.Access(AccessConfigError.SamePort(port)))
         case _                                      => Right(port)
 
-  private def stateOf(raw: Option[String]): Either[ProcessError, Option[Path]] =
+  private def stateOf(raw: Option[String]): IO[ProcessError, Option[Path]] =
     raw match
-      case None       => Right(None)
+      case None       => ZIO.succeed(None)
       case Some(text) =>
         val trimmed = text.trim
-        if trimmed.isEmpty then Left(ProcessError.State)
+        if trimmed.isEmpty then ZIO.fail(ProcessError.State)
         else
-          try
-            val path = Path.of(trimmed)
-            if path.isAbsolute then Right(Some(path.normalize)) else Left(ProcessError.State)
-          catch case _: java.nio.file.InvalidPathException => Left(ProcessError.State)
+          ZIO
+            .attemptBlocking(Path.of(trimmed))
+            .refineOrDie { case _: java.nio.file.InvalidPathException => ProcessError.State }
+            .flatMap { path =>
+              if path.isAbsolute then ZIO.succeed(Some(path.normalize))
+              else ZIO.fail(ProcessError.State)
+            }
 
   private def present(raw: Option[String]): Option[String] =
     raw.map(_.trim).filter(_.nonEmpty)

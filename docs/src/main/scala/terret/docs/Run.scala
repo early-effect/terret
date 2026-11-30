@@ -54,7 +54,7 @@ dep"rocks.earlyeffect::terret-app:<terret ship>"
         WarpLocal.File == ".warp/.mcp.json",
       )
     },
-    exampleValue(ProcessConfig.load(dsh).map(_.harness)).assert { harness =>
+    exampleZIO(ProcessConfig.load(dsh).either.map(_.map(_.harness))).assert { harness =>
       assertTrue(harness == Right(ProcessHarness.Dsh(DshConfig.headless)))
     },
     exampleValue(Command.parse(Chunk.empty)).assert { parsed =>

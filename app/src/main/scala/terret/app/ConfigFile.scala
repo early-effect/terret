@@ -129,7 +129,7 @@ object ConfigFile:
       .config(ProcessConfig.raw)
       .withConfigProvider(provider)
       .mapError(error => AppFailure.Process(ProcessError.Config(error)))
-      .flatMap(raw => ZIO.fromEither(ProcessConfig.load(raw)).mapError(AppFailure.Process(_)))
+      .flatMap(raw => ProcessConfig.load(raw).mapError(AppFailure.Process(_)))
 
   private def readService(provider: ConfigProvider): ZIO[Any, AppFailure, ServiceConfig] =
     ZIO

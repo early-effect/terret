@@ -1,7 +1,7 @@
 package terret.grok
 
 import terret.harness.HarnessFailure
-import terret.permission.{Ceiling, PermissionPolicy}
+import terret.permission.{Ceiling, PermissionPolicy, SessionTools}
 import terret.prompt.Prompt
 import terret.session.SessionId
 import terret.workspace.Workspace
@@ -15,7 +15,7 @@ object ResumeSpawnSpec extends ZIOSpecDefault:
   private val id     = SessionId("33333333-3333-3333-3333-333333333333")
 
   def spec = suite("resume spawn")(
-    test("a run on an attached session spawns grok with --resume and the grok id") {
+    test("a restarted session loads by id and does not pass --resume") {
       ZIO.scoped {
         for
           calls   <- Ref.make(Chunk.empty[Chunk[String]])
@@ -34,11 +34,44 @@ object ResumeSpawnSpec extends ZIOSpecDefault:
             GrokConfig.stdio,
             PermissionPolicy.Closed,
             Ceiling.closed,
-            resume = Some(grokId),
           )
-        yield assertTrue(exit.isFailure, spawned.lift(0) == Some(expected.rendered))
+        yield assertTrue(
+          exit.isFailure,
+          spawned.lift(0) == Some(expected.rendered),
+          !expected.rendered.contains("--resume"),
+        )
       }
-    }
+    },
+    test("a restored session keeps its own MCP grant") {
+      ZIO.scoped {
+        val wide = McpPolicy(Chunk(McpGrant("histos", None)))
+        for
+          calls   <- Ref.make(Chunk.empty[Chunk[String]])
+          spawner <- ZIO.succeed(recording(calls))
+          harness <- GrokHarness.make(
+            GrokConfig.stdio,
+            spawner,
+            AcpOpen.live(GrokConfig.stdio, spawner),
+            mcp = wide,
+            sandbox = ShellSandbox.missing,
+          )
+          root <- ZIO.fromEither(Workspace.from("/work")).orDieWith(_ => new IllegalArgumentException("workspace"))
+          _    <- harness.attach(
+            id,
+            grokId,
+            root,
+            Ceiling.closed,
+            PermissionPolicy.Closed,
+            None,
+            SessionTools.refused,
+          )
+          _       <- harness.prompt(id, Prompt("continue")).runDrain.exit
+          spawned <- calls.get
+          expected = Launch.stdio(GrokConfig.stdio, PermissionPolicy.Closed, Ceiling.closed, McpPolicy.empty)
+          widened  = Launch.stdio(GrokConfig.stdio, PermissionPolicy.Closed, Ceiling.closed, wide)
+        yield assertTrue(spawned.lift(0) == Some(expected.rendered), spawned.lift(0) != Some(widened.rendered))
+      }
+    },
   )
 
   private def recording(calls: Ref[Chunk[Chunk[String]]]): Spawner = new:

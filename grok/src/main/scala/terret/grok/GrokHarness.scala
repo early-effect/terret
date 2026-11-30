@@ -221,6 +221,7 @@ final class GrokHarness private (
       ceiling: Ceiling,
       policy: PermissionPolicy,
       model: Option[ModelKey],
+      tools: SessionTools = SessionTools.Unset,
   ): IO[HarnessFailure, Unit] =
     sessions.get.flatMap { rows =>
       if rows.contains(session) then ZIO.unit
@@ -253,7 +254,7 @@ final class GrokHarness private (
                     helpers,
                     grok,
                   )
-                  .copy(prompted = true, network = network, model = model, grants = mcp),
+                  .copy(prompted = true, network = network, model = model, grants = grantsOf(tools)),
               )
           }
         yield ()
@@ -368,6 +369,7 @@ final class GrokHarness private (
       for
         loaded <- catalog.load(slot.workspace).mapError(_ => HarnessFailure.Protocol(ProtocolFault.Malformed))
         passed = slot.grants.granted(loaded)
+        // The session id is loaded with session/load. The process is not also started with --resume.
         pipe <- acp.open(
           slot.workspace,
           slot.policy,
@@ -375,7 +377,6 @@ final class GrokHarness private (
           slot.grants,
           slot.network,
           slot.model,
-          Some(slot.grok),
         )
         _ <- loadSession(id, pipe, slot.copy(mcpServers = passed)).tapError(_ => pipe.close)
         _ <- sessions.update { rows =>

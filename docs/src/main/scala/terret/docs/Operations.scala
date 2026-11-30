@@ -25,7 +25,8 @@ not call a service manager. `launchd` reads `terret.launchd.labels` (`TERRET_LAU
 `terret.launchd.plistDir`. There is no built-in job label. `foreground` reads
 `terret.foreground.command`, one executable path. The server writes `pidFile` when it starts.
 Webhook subscriptions and ring heads are stored in `subscriptions.json` beside that file.
-`sessions.json` is stored in `terret.state`, which defaults to that same directory. A
+`sessions.json` is stored in `terret.state`, which defaults to that same directory. The directory is mode 0700 and the file is mode 0600. Each row is the session id, the workspace, the effective allow list, the model, and the session MCP grant. A bad row is skipped. A
+restart of a known session points grok at that id. An id that is not in the file is not attached to a workspace. A
 restart keeps each subscription that still restores, with the same id and cursor, and the next
 event is one past the saved head. A subscription that names a session this process does not
 hold, or that cannot be restored, is skipped and logged, and startup continues. A subscription

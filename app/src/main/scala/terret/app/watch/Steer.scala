@@ -3,7 +3,7 @@ package terret.app.watch
 import terret.Terret
 import terret.error.TerretError
 import terret.event.Event
-import terret.harness.{HarnessFailure, ProtocolFault}
+import terret.harness.HarnessFailure
 import terret.permission.{Ceiling, SessionTools}
 import terret.prompt.Prompt
 import terret.session.{Session, SessionId, SessionState}
@@ -241,6 +241,6 @@ private final class SteerLive(
       case TerretError.Models(_)                 => SteerError.Models
       case TerretError.Harness(failure)          => SteerError.Harness(failure)
       case TerretError.Worktree(_)               => SteerError.Workspace(WatchPathError.Invalid)
-      case TerretError.BadResume   => SteerError.Harness(HarnessFailure.Protocol(ProtocolFault.Incomplete))
-      case TerretError.Sessions(_) => SteerError.Harness(HarnessFailure.Protocol(ProtocolFault.Incomplete))
+      case TerretError.BadResume                 => SteerError.Harness(HarnessFailure.BadResume)
+      case TerretError.Sessions(error)           => SteerError.Harness(HarnessFailure.Sessions(error))
 end SteerLive
