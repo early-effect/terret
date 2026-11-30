@@ -1,5 +1,6 @@
 package terret.grok
 
+import terret.config.CommandBudget
 import terret.permission.{Ceiling, Permission, PermissionPolicy}
 import terret.workspace.Workspace
 import zio.json.ast.Json
@@ -317,6 +318,35 @@ object PermissionChoiceSpec extends ZIOSpecDefault:
         ),
       )
     },
+    test("a watch is refused under inherit and under a command grant") {
+      val follow     = shell("tail -F target/assembly.log | grep done")
+      val tool       = named("monitor")
+      val background = shell("echo hi", "block_until_ms" -> Json.Num(java.math.BigDecimal.ZERO))
+      val capped     = shell(
+        "echo hi",
+        "timeout_ms" -> Json.Num(java.math.BigDecimal.valueOf(CommandBudget.commandDefault.toMillis + 1)),
+      )
+      val textual = shell("echo hi", "timeout_ms" -> Json.Str("999999999"))
+      val hidden  = shell("echo hi", "block_until_ms" -> Json.Str("soon"))
+      val finite  = shell("echo hi", "block_until_ms" -> Json.Num(java.math.BigDecimal.valueOf(1000)))
+      for
+        command <- checked(PermissionPolicy.Inherit, Ceiling.all, follow)
+        watched <- checked(PermissionPolicy.Inherit, Ceiling.all, tool)
+        zero    <- checked(PermissionPolicy.Clamp(commands), commands, background)
+        over    <- checked(PermissionPolicy.Clamp(commands), commands, capped)
+        text    <- checked(PermissionPolicy.Clamp(commands), commands, textual)
+        bad     <- checked(PermissionPolicy.Clamp(commands), commands, hidden)
+        kept    <- checked(PermissionPolicy.Clamp(commands), commands, finite)
+      yield assertTrue(
+        reason(command).exists(text => text.contains("foreground") && text.contains("exit code")),
+        reason(watched).exists(_.contains("monitor")),
+        reason(zero).exists(_.contains("background")),
+        reason(over).exists(_.contains("terret") == false) && reason(over).exists(_.contains("foreground")),
+        reason(text).exists(_.contains("foreground")),
+        reason(bad).exists(_.contains("hides")),
+        kept == PermissionAnswer.Selected("allow-once"),
+      )
+    },
     test("a missing matching option cancels") {
       val allowOnly = Json.Obj(
         "toolCall" -> Json.Obj("kind" -> Json.Str("edit")),
@@ -353,15 +383,30 @@ object PermissionChoiceSpec extends ZIOSpecDefault:
       "options" -> options,
     )
 
-  private def shell(command: String): Json =
+  private def shell(command: String, extra: (String, Json)*): Json =
     Json.Obj(
       "toolCall" -> Json.Obj(
         "toolCallId" -> Json.Str("call_1"),
         "kind"       -> Json.Str("execute"),
-        "rawInput"   -> Json.Obj("command" -> Json.Str(command)),
+        "rawInput"   -> Json.Obj(("command" -> Json.Str(command)) +: extra.toList*),
       ),
       "options" -> options,
     )
+
+  private def named(tool: String): Json =
+    Json.Obj(
+      "toolCall" -> Json.Obj(
+        "toolCallId" -> Json.Str("call_1"),
+        "kind"       -> Json.Str("other"),
+        "name"       -> Json.Str(tool),
+      ),
+      "options" -> options,
+    )
+
+  private def reason(answer: PermissionAnswer): Option[String] =
+    answer match
+      case PermissionAnswer.Refused(_, _, text) => Some(text)
+      case _                                    => None
 
   private def writeFile(path: String, content: String): Json =
     Json.Obj(

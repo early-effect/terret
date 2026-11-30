@@ -1,6 +1,7 @@
 package terret.app
 
 import heddle.mcp.events.StoreError
+import terret.config.{CommandBudget, CommandBudgetError}
 import terret.dsh.{DshConfig, DshConfigError}
 import terret.grok.{
   AcpBind,
@@ -46,6 +47,7 @@ final case class ProcessConfig(
     journal: JournalBound = JournalBound.default,
     access: Option[AccessConfig] = None,
     github: Option[GhCoordinates] = None,
+    budget: CommandBudget = CommandBudget.default,
 )
 
 object ProcessConfig:
@@ -98,14 +100,24 @@ object ProcessConfig:
       keyFile: Option[String],
       keyService: Option[String],
       keyAccount: Option[String],
+      commandTimeout: Duration,
+      commandStall: Duration,
   )
 
   /** One value so the process config product stays inside what `Config.++` flattens. */
+  private val commandTimeout: Config[Duration] =
+    Config.duration("timeout").withDefault(CommandBudget.commandDefault).nested("command")
+
+  private val commandStall: Config[Duration] =
+    Config.duration("stall").withDefault(CommandBudget.stallDefault).nested("command")
+
   private val boundRaw: Config[BoundRaw] =
-    (journalLimit ++ accessTeam ++ accessAudience ++ accessOwner ++ accessPort ++ keyFile ++ keyService ++ keyAccount)
-      .map { (journal, team, audience, owner, port, file, service, account) =>
-        BoundRaw(journal, team, audience, owner, port, file, service, account)
-      }
+    (
+      journalLimit ++ accessTeam ++ accessAudience ++ accessOwner ++ accessPort ++ keyFile ++ keyService ++
+        keyAccount ++ commandTimeout ++ commandStall
+    ).map { (journal, team, audience, owner, port, file, service, account, timeout, stall) =>
+      BoundRaw(journal, team, audience, owner, port, file, service, account, timeout, stall)
+    }
 
   private final case class OptInRaw(
       mcp: Option[String],
@@ -223,6 +235,8 @@ object ProcessConfig:
           bound.owner,
           bound.port,
           grokConfig,
+          commandTimeout = bound.commandTimeout,
+          commandStall = bound.commandStall,
         )
     }
 
@@ -249,7 +263,8 @@ object ProcessConfig:
         raw.accessPort,
         listen,
       )
-      key <- KeySource.parse(raw.keyFile, raw.keyService, raw.keyAccount)
+      key    <- KeySource.parse(raw.keyFile, raw.keyService, raw.keyAccount)
+      budget <- CommandBudget.from(raw.commandTimeout, raw.commandStall).left.map(ProcessError.Command(_))
     yield ProcessConfig(
       listen,
       policy,
@@ -267,6 +282,7 @@ object ProcessConfig:
       journal = journal,
       access = access,
       github = github,
+      budget = budget,
     )
 
   private def listenOf(raw: Raw): Either[ProcessError, Listen] =
@@ -465,6 +481,8 @@ object ProcessConfig:
       accessOwner: Option[String] = None,
       accessPort: Option[Int] = None,
       grokConfig: Option[String] = None,
+      commandTimeout: Duration = CommandBudget.commandDefault,
+      commandStall: Duration = CommandBudget.stallDefault,
   )
 
   private def grantsOf(raw: Option[String]): Either[ProcessError, McpPolicy] =
@@ -570,6 +588,7 @@ enum ProcessError:
   case KeyBoth
   case KeyPair
   case KeyPath
+  case Command(error: CommandBudgetError)
 
   def render: String = this match
     case Listen(value)     => s"listen is http or stdio, got $value"
@@ -606,10 +625,11 @@ enum ProcessError:
     case Config(error)        => error.toString
     case KeyMissing           =>
       "HTTP needs a key: set terret.key.file to a mode 600 env file, or terret.key.service and terret.key.account"
-    case Key(error) => error.render
-    case KeyBoth    => "set terret.key.file or the keychain item, not both"
-    case KeyPair    => "terret.key.service and terret.key.account are set together"
-    case KeyPath    => "terret.key.file must be an absolute path"
+    case Key(error)     => error.render
+    case KeyBoth        => "set terret.key.file or the keychain item, not both"
+    case KeyPair        => "terret.key.service and terret.key.account are set together"
+    case KeyPath        => "terret.key.file must be an absolute path"
+    case Command(error) => error.render
 
   private def journalMessage(error: JournalBoundError): String =
     error match

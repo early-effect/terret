@@ -167,6 +167,7 @@ object AcpTerminal:
         scope.mcp,
         scope.network,
         sandbox = scope.sandbox,
+        budget = scope.budget,
       )
       .map {
         case PermissionAnswer.Selected(_)           => None

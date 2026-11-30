@@ -78,7 +78,10 @@ object Launch:
       mcp: McpPolicy = McpPolicy.empty,
       network: NetworkPolicy = NetworkPolicy.empty,
   ): Chunk[String] =
-    val names = gates.filterNot(gate => open(ceiling, network, gate)).flatMap(_.deny) ++ ungoverned(mcp)
+    val names =
+      gates.filterNot(gate => open(ceiling, network, gate)).flatMap(_.deny) ++ ungoverned(
+        mcp
+      ) ++ CommandWait.deniedTools
     Chunk.fromIterable(names.distinct.sorted)
 
   private def open(ceiling: Ceiling, network: NetworkPolicy, gate: Gate): Boolean =
@@ -90,11 +93,8 @@ object Launch:
   // Ids and the names the model sees both have to be listed. Grok removes a tool by either spelling.
   private val commandTools = Chunk(
     "Agent",
-    "get_command_or_subagent_output",
-    "get_task_output",
     "kill_command_or_subagent",
     "kill_task",
-    "monitor",
     "run_terminal_cmd",
     "run_terminal_command",
     "scheduler_create",
@@ -102,8 +102,6 @@ object Launch:
     "scheduler_list",
     "spawn_subagent",
     "task",
-    "wait_commands_or_subagents",
-    "wait_tasks",
     "workflow",
   )
 

@@ -1,5 +1,6 @@
 package terret.grok
 
+import terret.config.CommandBudget
 import terret.event.{Event, ToolName, TurnOutcome}
 import terret.harness.{HarnessFailure, ProtocolFault}
 import terret.permission.{Ceiling, PermissionPolicy}
@@ -24,6 +25,7 @@ object AcpTurn:
       network: NetworkPolicy,
       sandbox: ShellSandbox,
       terminals: ShellTerminals,
+      budget: CommandBudget = CommandBudget.default,
   )
 
   def await(pipe: RpcPipe, id: Int): IO[HarnessFailure, Json] =
@@ -82,6 +84,7 @@ object AcpTurn:
           scope.mcp,
           scope.network,
           sandbox = scope.sandbox,
+          budget = scope.budget,
         )
         .flatMap { decision =>
           remember(scope, decision) *>

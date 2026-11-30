@@ -10,6 +10,7 @@ import terret.workspace.Workspace
 import zio.json.ast.Json
 import zio.json.*
 import zio.test.*
+import terret.config.{CommandBudget, CommandBudgetError}
 import zio.durationInt
 import zio.{Chunk, ConfigProvider, Exit, Scope, ZIO, ZLayer}
 import java.net.URI
@@ -30,6 +31,7 @@ object ProcessSpec extends ZIOSpecDefault:
         .map { config =>
           assertTrue(
             config == ProcessConfig.local,
+            config.budget == CommandBudget.default,
             config.listen match
               case http: Listen.Http =>
                 WarpLocal
@@ -37,6 +39,26 @@ object ProcessSpec extends ZIOSpecDefault:
               case Listen.Stdio => false,
           )
         }
+    },
+    test("command timeout and stall reject a non-positive duration") {
+      val base     = defaults.copy(transport = None)
+      val zero     = ProcessConfig.load(base.copy(commandTimeout = zio.Duration.Zero))
+      val negative = ProcessConfig.load(base.copy(commandStall = (-1).seconds))
+      val provided = ZIO
+        .config(ProcessConfig.raw)
+        .mapError(ProcessError.Config(_))
+        .flatMap(raw => ZIO.fromEither(ProcessConfig.load(raw)))
+        .withConfigProvider(
+          ConfigProvider.fromMap(Map("terret.command.timeout" -> "20 minutes", "terret.command.stall" -> "0 seconds"))
+        )
+        .either
+      provided.map { decoded =>
+        assertTrue(
+          zero == Left(ProcessError.Command(CommandBudgetError.NonPositive("command.timeout"))),
+          negative == Left(ProcessError.Command(CommandBudgetError.NonPositive("command.stall"))),
+          decoded == Left(ProcessError.Command(CommandBudgetError.NonPositive("command.stall"))),
+        )
+      }
     },
     test("stdio, a clamp, and a socket bind decode") {
       val parsed = ProcessConfig.load(

@@ -62,7 +62,8 @@ object Spawner:
 
   private def refused(error: SandboxError): HarnessFailure =
     error match
-      case SandboxError.Unavailable | SandboxError.BadPath(_) | SandboxError.Rejected | SandboxError.TooLarge =>
+      case SandboxError.Unavailable | SandboxError.BadPath(_) | SandboxError.Rejected | SandboxError.TooLarge |
+          SandboxError.TimedOut =>
         HarnessFailure.Protocol(ProtocolFault.Incomplete)
 
   private object Isolated extends Spawner:

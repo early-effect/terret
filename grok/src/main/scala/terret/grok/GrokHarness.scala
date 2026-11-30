@@ -1,6 +1,7 @@
 package terret.grok
 
 import heddle.LinePipe
+import terret.config.CommandBudget
 import terret.event.{Event, ToolName, TurnOutcome}
 import terret.harness.{Harness, HarnessFailure, ProtocolFault}
 import terret.milestone.MilestoneSink
@@ -30,6 +31,7 @@ final class GrokHarness private (
     readRoots: Chunk[Workspace],
     files: FileRoots,
     sandboxes: SessionSandboxes,
+    budget: CommandBudget,
 ) extends Harness:
 
   def open(
@@ -323,6 +325,7 @@ final class GrokHarness private (
       slot.network,
       slot.sandbox,
       slot.terminals,
+      budget,
     )
 
   private def bindSession: IO[HarnessFailure, SessionBound] =
@@ -333,7 +336,8 @@ final class GrokHarness private (
 
   private def sandboxOpened(error: SandboxError): HarnessFailure =
     error match
-      case SandboxError.Unavailable | SandboxError.BadPath(_) | SandboxError.Rejected | SandboxError.TooLarge =>
+      case SandboxError.Unavailable | SandboxError.BadPath(_) | SandboxError.Rejected | SandboxError.TooLarge |
+          SandboxError.TimedOut =>
         HarnessFailure.Protocol(ProtocolFault.Incomplete)
 
   private def grantsOf(tools: SessionTools): McpPolicy =
@@ -412,12 +416,13 @@ object GrokHarness:
       files: FileRoots = FileRoots.live,
       sandbox: ShellSandbox,
       denials: SandboxLog = SandboxLog.quiet,
+      budget: CommandBudget = CommandBudget.default,
   ): ZIO[Scope, Nothing, GrokHarness] =
     build(
       config,
       spawner,
       acp,
-      SessionSandboxes.shared(sandbox, denials),
+      SessionSandboxes.shared(sandbox, denials, budget),
       writeRoots,
       mcp,
       catalog,
@@ -426,6 +431,7 @@ object GrokHarness:
       journalBound,
       readRoots,
       files,
+      budget,
     )
 
   private[grok] def build(
@@ -441,6 +447,7 @@ object GrokHarness:
       journalBound: JournalBound = JournalBound.default,
       readRoots: Chunk[Workspace] = Chunk.empty,
       files: FileRoots = FileRoots.live,
+      budget: CommandBudget = CommandBudget.default,
   ): ZIO[Scope, Nothing, GrokHarness] =
     for
       scope    <- ZIO.scope
@@ -462,6 +469,7 @@ object GrokHarness:
         readRoots,
         files,
         sandboxes,
+        budget,
       )
       _ <- ZIO.addFinalizer(harness.close)
     yield harness
@@ -476,6 +484,7 @@ object GrokHarness:
       journal: JournalBound = JournalBound.default,
       readRoots: Chunk[Workspace] = Chunk.empty,
       root: Option[Workspace] = None,
+      budget: CommandBudget = CommandBudget.default,
   ): ZLayer[Scope, SandboxError, Harness] =
     val services = ZLayer.succeed(config) ++ Spawner.layer
     (services ++ (services >>> AcpOpen.layer)) >>> ZLayer.scoped {
@@ -487,7 +496,7 @@ object GrokHarness:
           config,
           spawner,
           acp,
-          SessionSandboxes.fresh(FileRoots.home, root.map(_.path), denials),
+          SessionSandboxes.fresh(FileRoots.home, root.map(_.path), denials, budget),
           writeRoots,
           mcp,
           catalog,
@@ -495,6 +504,7 @@ object GrokHarness:
           milestones,
           journal,
           readRoots,
+          budget = budget,
         )
       yield harness: Harness
     }

@@ -1,9 +1,10 @@
 package terret.grok
 
+import terret.config.CommandBudget
 import zio.json.*
 import zio.json.ast.Json
-import zio.test.*
-import zio.{Chunk, Ref, ZIO}
+import zio.test.{TestClock, *}
+import zio.{Chunk, Promise, Ref, ZIO, durationInt}
 
 import java.nio.file.Path
 
@@ -55,6 +56,30 @@ object ShellTerminalsSpec extends ZIOSpecDefault:
         )
       }
     },
+    test("completion is the process exit code") {
+      ZIO.scoped {
+        for
+          terms <- ShellTerminals.make(holding("BUILD SUCCESS", 7))
+          id    <- terms.create(Chunk("/bin/echo"), bounds, 1000, "echo")
+          exit  <- terms.wait(id)
+        yield assertTrue(exit.code == 7)
+      }
+    },
+    test("a command still running at the cap is killed") {
+      val budget = CommandBudget(2.minutes, 10.minutes)
+      ZIO.scoped {
+        for
+          killed <- Ref.make(false)
+          terms  <- ShellTerminals.make(parked(killed), SandboxLog.quiet, budget)
+          id     <- terms.create(Chunk("/bin/sleep"), bounds, 1000, "sleep")
+          fiber  <- terms.wait(id).either.fork
+          _      <- (ZIO.yieldNow *> TestClock.sleeps).repeatUntil(_.nonEmpty)
+          _      <- TestClock.adjust(2.minutes)
+          result <- fiber.join
+          saw    <- killed.get
+        yield assertTrue(result == Left(SandboxError.TimedOut), saw)
+      }
+    },
   )
 
   private val bounds: ShellBounds =
@@ -81,4 +106,15 @@ object ShellTerminalsSpec extends ZIOSpecDefault:
     def snapshot  = ZIO.succeed((text, false, Some(code)))
     def awaitExit = ZIO.succeed(code)
     def kill      = ZIO.unit
+
+  private def parked(killed: Ref[Boolean]): ShellSandbox = new:
+    def profile(bounds: ShellBounds)                                                = ZIO.succeed("profile")
+    def run(argv: Chunk[String], bounds: ShellBounds)                               = ZIO.dieMessage("not used")
+    def start(argv: Chunk[String], bounds: ShellBounds, limit: Int, tag: DenialTag) =
+      Promise.make[Nothing, Int].map { exit =>
+        new SandboxHandle:
+          def snapshot  = ZIO.succeed(("", false, None))
+          def awaitExit = exit.await
+          def kill      = killed.set(true) *> exit.succeed(137).unit
+      }
 end ShellTerminalsSpec

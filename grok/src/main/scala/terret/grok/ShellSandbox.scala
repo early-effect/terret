@@ -18,12 +18,17 @@ enum SandboxError:
   case Rejected
   case TooLarge
 
+  /** The command was still running when `terret.command.timeout` elapsed. */
+  case TimedOut
+
   def explain(name: String): String =
     this match
       case Unavailable   => s"$name cannot be sandboxed on this host"
       case BadPath(path) => s"$name cannot be sandboxed at $path"
       case Rejected      => s"$name cannot be sandboxed"
       case TooLarge      => s"$name cannot be sandboxed"
+      case TimedOut      =>
+        s"$name hit terret.command.timeout and was stopped. Run the command in the foreground and wait for its exit code."
 end SandboxError
 
 final case class ShellBounds(

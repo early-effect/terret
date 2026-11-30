@@ -1,5 +1,6 @@
 package terret.grok
 
+import terret.config.CommandBudget
 import zio.{Chunk, Exit, IO, Ref, Scope, UIO, ZIO}
 
 final case class TerminalView(output: String, truncated: Boolean, exit: Option[Int])
@@ -19,6 +20,7 @@ final class ShellTerminals private (
     parent: Scope,
     ids: Ref[Int],
     live: Ref[Map[String, ShellTerminals.Running]],
+    budget: CommandBudget,
 ):
   def create(argv: Chunk[String], bounds: ShellBounds, limit: Int, command: String): IO[SandboxError, String] =
     ZIO.uninterruptibleMask { restore =>
@@ -28,13 +30,21 @@ final class ShellTerminals private (
           case Some(minted) => ZIO.succeed(minted)
           case None         => ZIO.fail(SandboxError.Rejected)
         }
-        child  <- Scope.make
-        _      <- parent.addFinalizer(child.close(Exit.unit))
-        feed   <- child.extend(log.listen(tag))
-        handle <- restore(sandbox.start(argv, bounds, limit, tag)).tapError(_ => child.close(Exit.unit))
-        sent   <- Ref.make(0)
+        child   <- Scope.make
+        _       <- parent.addFinalizer(child.close(Exit.unit))
+        feed    <- child.extend(log.listen(tag))
+        handle  <- restore(sandbox.start(argv, bounds, limit, tag)).tapError(_ => child.close(Exit.unit))
+        sent    <- Ref.make(0)
+        stopped <- Ref.make(false)
         shown = if command.length <= ShellTerminals.CommandCap then command else command.take(ShellTerminals.CommandCap)
-        _ <- live.update(_.updated(id, ShellTerminals.Running(handle, feed, shown, child, id, sent)))
+        running = ShellTerminals.Running(handle, feed, shown, child, id, sent, stopped)
+        _ <- live.update(_.updated(id, running))
+        // The mask above is uninterruptible, and a fork copies that status. Scope close would then
+        // wait out the cap. The timer stays interruptible, and a command that already exited is left alone.
+        stop = ZIO.sleep(budget.command) *> handle.snapshot.flatMap { (_, _, code) =>
+          if code.isDefined then ZIO.unit else stopped.set(true) *> handle.kill
+        }
+        _ <- child.extend(restore(stop.forkScoped))
       yield id
     }
 
@@ -44,7 +54,10 @@ final class ShellTerminals private (
   def wait(id: String): IO[SandboxError, TerminalExit] =
     running(id).flatMap { found =>
       found.handle.awaitExit.flatMap { code =>
-        fresh(found, Some(code)).map(rows => TerminalExit(code, rows))
+        found.stopped.get.flatMap {
+          case true  => ZIO.fail(SandboxError.TimedOut)
+          case false => fresh(found, Some(code)).map(rows => TerminalExit(code, rows))
+        }
       }
     }
 
@@ -65,16 +78,18 @@ final class ShellTerminals private (
     }
 
   private def read(found: ShellTerminals.Running): IO[SandboxError, TerminalRead] =
-    found.handle.snapshot
-      .flatMap { (text, truncated, code) =>
-        found.feed.current.map { denials =>
-          val view = TerminalView(RefusalReport.annotate(text, code, denials), truncated, code)
-          (view, denials, code)
+    found.stopped.get.flatMap { stopped =>
+      found.handle.snapshot.flatMap { (text, truncated, code) =>
+        found.feed.current.flatMap { denials =>
+          val annotated = RefusalReport.annotate(text, code, denials)
+          val shown     =
+            if stopped then annotated + "\n" + SandboxError.TimedOut.explain("run_terminal_command")
+            else annotated
+          val view = TerminalView(shown, truncated, code)
+          fresh(found, code, denials).map(rows => TerminalRead(view, rows))
         }
       }
-      .flatMap { (view, denials, code) =>
-        fresh(found, code, denials).map(rows => TerminalRead(view, rows))
-      }
+    }
 
   private def fresh(found: ShellTerminals.Running, code: Option[Int]): IO[SandboxError, Chunk[FreshDenial]] =
     found.feed.current.flatMap(denials => fresh(found, code, denials))
@@ -117,14 +132,19 @@ object ShellTerminals:
       scope: Scope.Closeable,
       callId: String,
       sent: Ref[Int],
+      stopped: Ref[Boolean],
   )
 
-  def make(sandbox: ShellSandbox, log: SandboxLog): ZIO[Scope, Nothing, ShellTerminals] =
+  def make(
+      sandbox: ShellSandbox,
+      log: SandboxLog,
+      budget: CommandBudget = CommandBudget.default,
+  ): ZIO[Scope, Nothing, ShellTerminals] =
     for
       parent <- ZIO.scope
       ids    <- Ref.make(1)
       live   <- Ref.make(Map.empty[String, Running])
-    yield ShellTerminals(sandbox, log, parent, ids, live)
+    yield ShellTerminals(sandbox, log, parent, ids, live, budget)
 
   /** A terminal with no denial log. Tests that never start a command use this. */
   def make(sandbox: ShellSandbox): ZIO[Scope, Nothing, ShellTerminals] =

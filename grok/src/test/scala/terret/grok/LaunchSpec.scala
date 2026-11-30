@@ -113,7 +113,7 @@ object LaunchSpec extends ZIOSpecDefault:
           "--permission-mode",
           "default",
           "--disallowed-tools",
-          "WebFetch,WebSearch,image_edit,image_gen,image_to_video,reference_to_video,search_tool,use_tool,web_fetch,web_search",
+          "WebFetch,WebSearch,get_command_or_subagent_output,get_task_output,image_edit,image_gen,image_to_video,monitor,reference_to_video,search_tool,use_tool,wait_commands_or_subagents,wait_tasks,web_fetch,web_search",
           "--disable-web-search",
         ),
         !argv.args.contains("--allow"),
@@ -161,7 +161,7 @@ object LaunchSpec extends ZIOSpecDefault:
           "--permission-mode",
           "default",
           "--disallowed-tools",
-          "search_tool,use_tool",
+          "get_command_or_subagent_output,get_task_output,monitor,search_tool,use_tool,wait_commands_or_subagents,wait_tasks",
           "agent",
           "stdio",
         )
@@ -193,13 +193,21 @@ object LaunchSpec extends ZIOSpecDefault:
         network = hosts,
       )
       assertTrue(
-        withGrant.rendered == Chunk("grok", "--permission-mode", "default", "agent", "stdio"),
+        withGrant.rendered == Chunk(
+          "grok",
+          "--permission-mode",
+          "default",
+          "--disallowed-tools",
+          "get_command_or_subagent_output,get_task_output,monitor,wait_commands_or_subagents,wait_tasks",
+          "agent",
+          "stdio",
+        ),
         empty.rendered == Chunk(
           "grok",
           "--permission-mode",
           "default",
           "--disallowed-tools",
-          "search_tool,use_tool",
+          "get_command_or_subagent_output,get_task_output,monitor,search_tool,use_tool,wait_commands_or_subagents,wait_tasks",
           "agent",
           "stdio",
         ),

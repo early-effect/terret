@@ -74,6 +74,7 @@ object Main extends ZIOAppDefault:
           journal = config.journal,
           readRoots = config.readRoots,
           root = config.root,
+          budget = config.budget,
         )
       case ProcessHarness.Dsh(dsh) => DshHarness.layer(dsh, milestones, config.journal)
 end Main
