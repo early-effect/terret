@@ -23,8 +23,8 @@ object WsHarnessSpec extends ZIOSpecDefault:
             AcpOpen.live(GrokConfig.unbound, idle),
             sandbox = ShellSandbox.missing,
           )
-          root    <- ZIO.fromEither(Workspace.from("/work")).orDieWith(_ => new IllegalArgumentException("workspace"))
-          failed  <- harness.open(root, Ceiling.closed, PermissionPolicy.Closed).flip
+          root   <- ZIO.fromEither(Workspace.from("/work")).orDieWith(_ => new IllegalArgumentException("workspace"))
+          failed <- harness.open(root, Ceiling.closed, PermissionPolicy.Closed).flip
         yield assertTrue(failed == HarnessFailure.Protocol(ProtocolFault.BindMissing))
       }
     },
@@ -32,12 +32,12 @@ object WsHarnessSpec extends ZIOSpecDefault:
       val secret = "test-secret"
       ZIO.scoped {
         for
-          auth    <- Ref.make(Option.empty[String])
-          server  <- Server.install(routes(auth), listen)
-          port    <- server.port
-          bind    <- ZIO.fromEither(AcpBind.make("127.0.0.1", port, secret)).orDieWith(_ =>
-                       new IllegalArgumentException("bind")
-                     )
+          auth   <- Ref.make(Option.empty[String])
+          server <- Server.install(routes(auth), listen)
+          port   <- server.port
+          bind   <- ZIO
+            .fromEither(AcpBind.make("127.0.0.1", port, secret))
+            .orDieWith(_ => new IllegalArgumentException("bind"))
           config = GrokConfig.socket(bind)
           harness <- GrokHarness.make(config, idle, AcpOpen.live(config, idle), sandbox = ShellSandbox.missing)
           root    <- ZIO.fromEither(Workspace.from("/work")).orDieWith(_ => new IllegalArgumentException("workspace"))
@@ -89,7 +89,7 @@ object WsHarnessSpec extends ZIOSpecDefault:
 
   private def result(n: Int): Json =
     if n == 0 then Json.Obj("protocolVersion" -> Json.Num(BigDecimal(1)))
-    else Json.Obj("sessionId" -> Json.Str("sess-1"))
+    else Json.Obj("sessionId"                 -> Json.Str("sess-1"))
 
   private def idOf(text: String): Option[Json] =
     text.fromJson[Json] match

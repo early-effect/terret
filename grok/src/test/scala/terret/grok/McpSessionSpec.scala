@@ -57,9 +57,9 @@ object McpSessionSpec extends ZIOSpecDefault:
             catalog = catalog,
             sandbox = ShellSandbox.missing,
           )
-          root    <- workspace
-          failed  <- harness.open(root, Ceiling.closed, PermissionPolicy.Closed).exit
-          called  <- opened.get
+          root   <- workspace
+          failed <- harness.open(root, Ceiling.closed, PermissionPolicy.Closed).exit
+          called <- opened.get
         yield assertTrue(
           failed == Exit.fail(HarnessFailure.Protocol(ProtocolFault.Malformed)),
           !called,
@@ -106,10 +106,10 @@ object McpSessionSpec extends ZIOSpecDefault:
         catalog = catalog,
         sandbox = ShellSandbox.missing,
       )
-      root    <- workspace
-      id      <- harness.open(root, Ceiling.closed, PermissionPolicy.Closed)
-      _       <- harness.resume(id).runDrain
-      calls   <- written.get
+      root  <- workspace
+      id    <- harness.open(root, Ceiling.closed, PermissionPolicy.Closed)
+      _     <- harness.resume(id).runDrain
+      calls <- written.get
     yield assertTrue(
       id.value == "sess-1",
       servers(calls, "session/new") == Some(sent),

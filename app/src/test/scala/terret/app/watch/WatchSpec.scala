@@ -384,8 +384,8 @@ object WatchSpec extends ZIOSpecDefault:
       else ZIO.yieldNow *> TestClock.adjust(15.seconds) *> awaitPing(raw, left - 1)
     }
 
-  /** The drain is forked onto Terret's scope. Polling with `repeatUntil` suspends on the test clock
-    * between reads, which is what lets that fiber run. A bare `yieldNow` loop does not.
+  /** The drain is forked onto Terret's scope. Polling with `repeatUntil` suspends on the test clock between reads,
+    * which is what lets that fiber run. A bare `yieldNow` loop does not.
     */
   private def awaitEnded(terret: Terret, id: SessionId): ZIO[Any, String, Unit] =
     terret

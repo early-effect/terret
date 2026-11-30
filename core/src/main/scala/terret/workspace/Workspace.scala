@@ -13,10 +13,8 @@ object Workspace:
         if path.isAbsolute then Right(Workspace(path.normalize))
         else Left(WorkspaceError.Relative(raw))
       catch case _: InvalidPathException => Left(WorkspaceError.Invalid(raw))
-end Workspace
 
 enum WorkspaceError:
   case Empty
   case Relative(raw: String)
   case Invalid(raw: String)
-end WorkspaceError

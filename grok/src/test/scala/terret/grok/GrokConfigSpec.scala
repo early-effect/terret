@@ -12,6 +12,5 @@ object GrokConfigSpec extends ZIOSpecDefault:
         AcpBind.make("127.0.0.1", 0, "s") == Left(GrokConfigError.PortOutOfRange(0)),
         GrokConfig.unbound.bind.isEmpty,
       )
-    },
+    }
   )
-end GrokConfigSpec

@@ -29,7 +29,9 @@ object WatchSecurity:
     Response.html(sheet(message), status)
 
   private def sheet(message: String): String =
-    s"""<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="color-scheme" content="light dark"><title>terret watch</title><link rel="stylesheet" href="/watch.css"></head><body><main data-state="notice"><p data-brand="mark">terret <span data-brand="sub">watch</span></p><h1>${escape(message)}</h1></main></body></html>"""
+    s"""<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="color-scheme" content="light dark"><title>terret watch</title><link rel="stylesheet" href="/watch.css"></head><body><main data-state="notice"><p data-brand="mark">terret <span data-brand="sub">watch</span></p><h1>${escape(
+        message
+      )}</h1></main></body></html>"""
 
   private def escape(raw: String): String =
     raw.flatMap {
@@ -95,10 +97,10 @@ object WatchSecurity:
     else Some(unsupported)
 
   private def sameSite(request: Request): Boolean =
-    val fetch  = request.header("Sec-Fetch-Site").map(_.trim.toLowerCase)
-    val origin = request.header("Origin").map(_.trim).filter(_.nonEmpty)
-    val host   = request.header("Host").map(hostOnly)
-    val byFetch = fetch.contains("same-origin") || fetch.contains("same-site")
+    val fetch    = request.header("Sec-Fetch-Site").map(_.trim.toLowerCase)
+    val origin   = request.header("Origin").map(_.trim).filter(_.nonEmpty)
+    val host     = request.header("Host").map(hostOnly)
+    val byFetch  = fetch.contains("same-origin") || fetch.contains("same-site")
     val byOrigin = origin.exists { raw =>
       hostOf(raw) match
         case Some(originHost) => host.contains(originHost)

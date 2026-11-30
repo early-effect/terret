@@ -60,7 +60,7 @@ pipe stays forbidden.
               case Some(entry: zio.json.ast.Json.Obj) =>
                 entry.get("url") match
                   case Some(zio.json.ast.Json.Str(url)) => Some(url)
-                  case _                                 => None
+                  case _                                => None
               case _ => None
           case _ => None
       case _ => None

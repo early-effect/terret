@@ -5,8 +5,8 @@ import java.util.Locale
 /** The `origin` fetch URL and optional push URL from one git config file.
   *
   * `include`, `includeIf`, `url` (insteadOf), and `alias` sections are refused. A `pushRemote`, `pushDefault`,
-  * `sshCommand`, askpass, proxy, or credential helper is refused. A branch `remote` must be `origin`. A second `url`
-  * or `pushurl` in `origin` is refused. Other remotes are ignored. The text is not returned in the error.
+  * `sshCommand`, askpass, proxy, or credential helper is refused. A branch `remote` must be `origin`. A second `url` or
+  * `pushurl` in `origin` is refused. Other remotes are ignored. The text is not returned in the error.
   */
 private[github] final case class OriginUrls(fetch: String, push: Option[String])
 
@@ -49,8 +49,7 @@ private[github] object GitConfigUrl:
       val space = body.indexWhere(_.isWhitespace)
       val kind  = (if space < 0 then body else body.substring(0, space)).toLowerCase(Locale.ROOT)
       val rest  = if space < 0 then "" else body.substring(space).trim
-      if kind == "url" || kind == "include" || kind == "includeif" || kind == "alias" then
-        Left(GhProblem.NotAllowed)
+      if kind == "url" || kind == "include" || kind == "includeif" || kind == "alias" then Left(GhProblem.NotAllowed)
       else if kind == "branch" then Right(Section.Branch)
       else if kind != "remote" then Right(Section.Other)
       else remoteName(rest).map(name => if name == "origin" then Section.Origin else Section.Other)

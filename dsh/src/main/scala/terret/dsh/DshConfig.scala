@@ -17,4 +17,3 @@ end DshConfig
 enum DshConfigError:
   case EmptyCommand
   case EmptyProfile
-end DshConfigError

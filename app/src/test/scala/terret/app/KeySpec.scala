@@ -84,7 +84,7 @@ object KeySpec extends ZIOSpecDefault:
     },
     test("a stubbed keychain item is the same key and a miss stays typed") {
       val secret = "keychain-secret"
-      val load =
+      val load   =
         for
           _ <- stub[Keychain](_.password(any[String], any[String]))((service: String, account: String) =>
             if service == "terret" && account == "mcp" then ZIO.succeed(secret)
@@ -104,8 +104,8 @@ object KeySpec extends ZIOSpecDefault:
     test("a file source does not ask the keychain") {
       ZIO.scoped {
         for
-          dir  <- scratch
-          path <- write(dir, "tight.env", "rw-------", s"TERRET_KEY=$Secret\n")
+          dir   <- scratch
+          path  <- write(dir, "tight.env", "rw-------", s"TERRET_KEY=$Secret\n")
           found <- (
             for
               _ <- stub[Keychain](_.password(any[String], any[String]))((_: String, _: String) =>

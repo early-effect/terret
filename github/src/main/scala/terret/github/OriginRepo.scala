@@ -30,7 +30,7 @@ private[github] object OriginRepo:
 
   private def held(actual: Path, project: Option[Path]): IO[GhError, Unit] =
     project match
-      case None => ZIO.unit
+      case None       => ZIO.unit
       case Some(root) =>
         real(root, gitDir).flatMap { bound =>
           if GitLayout.strictlyInside(bound, actual) then ZIO.unit else ZIO.fail(gitDir)
@@ -53,7 +53,7 @@ private[github] object OriginRepo:
 
   private def load(path: Path, fence: Path): IO[GhError, GhCoordinates] =
     isLink(path).flatMap {
-      case true => ZIO.fail(gitDir)
+      case true  => ZIO.fail(gitDir)
       case false =>
         real(path, missing).flatMap { file =>
           if !GitLayout.strictlyInside(fence, file) then ZIO.fail(gitDir)
@@ -67,7 +67,7 @@ private[github] object OriginRepo:
   private def chosen(urls: OriginUrls): Either[GhProblem, GhCoordinates] =
     RemoteUrl.parse(urls.fetch).flatMap { coords =>
       urls.push match
-        case None => Right(coords)
+        case None      => Right(coords)
         case Some(raw) =>
           RemoteUrl.parse(raw).flatMap { pushed =>
             if pushed == coords then Right(coords) else Left(GhProblem.NotAllowed)

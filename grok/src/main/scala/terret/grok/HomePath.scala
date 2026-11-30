@@ -43,7 +43,7 @@ object HomePath:
 
   private def descend(acc: Path, names: Chunk[String], seen: Set[String]): Either[WalkFault, Path] =
     names.headOption match
-      case None => Right(acc)
+      case None       => Right(acc)
       case Some(name) =>
         step(acc, name, seen).flatMap(next => descend(next, names.drop(1), seen))
 
@@ -55,7 +55,7 @@ object HomePath:
 
   private def enter(path: Path, seen: Set[String]): Either[WalkFault, Path] =
     rooted(path) match
-      case Left(why) => Left(why)
+      case Left(why)  => Left(why)
       case Right(abs) =>
         val key = abs.toString
         if seen.contains(key) then Left(WalkFault.Loop)

@@ -26,19 +26,19 @@ object ConfineSpec extends ZIOSpecDefault:
   def spec = suite("workspace confinement")(
     test("a path inside the workspace is allowed for every file kind") {
       for
-        _    <- workOnly
-        got  <- ZIO.foreach(kinds)(kind => ask(kind, "/work/A.scala", ceiling(kind)))
+        _   <- workOnly
+        got <- ZIO.foreach(kinds)(kind => ask(kind, "/work/A.scala", ceiling(kind)))
         want = kinds.map(_ => allow)
       yield assertTrue(got == want)
     }.provide(stubbed[FileRoots]),
     test("a sibling is allowed only for the mode that root grants") {
       for
-        _     <- covering
-        sib   <- root("/sib")
-        read  <- ask("read", "/sib/A.scala", reading, read = Chunk(sib))
-        write <- ask("edit", "/sib/A.scala", editing, write = Chunk(sib))
-        noRead  <- ask("grep", "/sib/A.scala", reading, write = Chunk(sib))
-        noWrite <- ask("edit", "/sib/A.scala", editing, read = Chunk(sib))
+        _              <- covering
+        sib            <- root("/sib")
+        read           <- ask("read", "/sib/A.scala", reading, read = Chunk(sib))
+        write          <- ask("edit", "/sib/A.scala", editing, write = Chunk(sib))
+        noRead         <- ask("grep", "/sib/A.scala", reading, write = Chunk(sib))
+        noWrite        <- ask("edit", "/sib/A.scala", editing, read = Chunk(sib))
         workspaceWrite <- ask("edit", "/work/A.scala", reading)
       yield assertTrue(
         read == allow,

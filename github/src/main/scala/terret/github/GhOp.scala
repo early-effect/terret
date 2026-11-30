@@ -43,17 +43,17 @@ enum GhOp:
   case IssueComment(number: Int, body: String)
 
   def label: String = this match
-    case PrList(_, _)          => "pr list"
-    case PrView(_)             => "pr view"
-    case PrChecks(_)           => "pr checks"
-    case IssueList(_, _)       => "issue list"
-    case IssueView(_)          => "issue view"
-    case RunView(_)            => "run view"
-    case PrCreate(_, _, _, _)  => "pr create"
-    case PrComment(_, _)       => "pr comment"
+    case PrList(_, _)         => "pr list"
+    case PrView(_)            => "pr view"
+    case PrChecks(_)          => "pr checks"
+    case IssueList(_, _)      => "issue list"
+    case IssueView(_)         => "issue view"
+    case RunView(_)           => "run view"
+    case PrCreate(_, _, _, _) => "pr create"
+    case PrComment(_, _)      => "pr comment"
     case PrMerge(_, _, _)     => "pr merge"
-    case IssueCreate(_, _)     => "issue create"
-    case IssueComment(_, _)    => "issue comment"
+    case IssueCreate(_, _)    => "issue create"
+    case IssueComment(_, _)   => "issue comment"
 
   def grant: GhGrant = this match
     case PrList(_, _) | PrView(_) | PrChecks(_) | IssueList(_, _) | IssueView(_) | RunView(_) =>
@@ -63,15 +63,15 @@ enum GhOp:
 
   /** `gh pr checks` exits 1 when a check failed and 8 while checks are pending. The JSON is still the read. */
   def accepts(code: Int): Boolean = this match
-    case PrChecks(_)           => code == 0 || code == 1 || code == 8
-    case PrList(_, _)          => code == 0
-    case PrView(_)             => code == 0
-    case IssueList(_, _)       => code == 0
-    case IssueView(_)          => code == 0
-    case RunView(_)            => code == 0
-    case PrCreate(_, _, _, _)  => code == 0
-    case PrComment(_, _)       => code == 0
+    case PrChecks(_)          => code == 0 || code == 1 || code == 8
+    case PrList(_, _)         => code == 0
+    case PrView(_)            => code == 0
+    case IssueList(_, _)      => code == 0
+    case IssueView(_)         => code == 0
+    case RunView(_)           => code == 0
+    case PrCreate(_, _, _, _) => code == 0
+    case PrComment(_, _)      => code == 0
     case PrMerge(_, _, _)     => code == 0
-    case IssueCreate(_, _)     => code == 0
-    case IssueComment(_, _)    => code == 0
+    case IssueCreate(_, _)    => code == 0
+    case IssueComment(_, _)   => code == 0
 end GhOp

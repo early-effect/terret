@@ -48,7 +48,7 @@ object KeyFile:
     if trimmed.isEmpty || trimmed.startsWith("#") then Right(found)
     else
       assignment(trimmed) match
-        case None                 => Left(KeyError.Malformed)
+        case None              => Left(KeyError.Malformed)
         case Some((name, raw)) =>
           if name != Name then Right(found)
           else if found.nonEmpty then Left(KeyError.Malformed)

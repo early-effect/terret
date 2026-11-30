@@ -11,9 +11,9 @@ object WatchForm:
 
   def prompt(form: Form): Either[SteerError, String] =
     form.get("prompt").map(_.trim).filter(_.nonEmpty) match
-      case None                                    => Left(SteerError.EmptyPrompt)
+      case None                                          => Left(SteerError.EmptyPrompt)
       case Some(text) if text.length > Steer.PromptLimit => Left(SteerError.Oversize)
-      case Some(text)                              => Right(text)
+      case Some(text)                                    => Right(text)
 
   def keys(form: Form): Keys =
     form.get("keys") match
@@ -30,7 +30,7 @@ object WatchForm:
 
   private def allowOf(form: Form): Either[SteerError, Ceiling] =
     form.get("allow").map(_.trim).filter(_.nonEmpty) match
-      case None                                  => Right(Ceiling.closed)
+      case None                                 => Right(Ceiling.closed)
       case Some(raw) if raw.length > AllowLimit => Left(SteerError.BadAllow("allow"))
       case Some(raw)                            =>
         raw
@@ -53,14 +53,14 @@ object WatchForm:
     else if raw.isEmpty then Right(SessionTools.refused)
     else
       McpPolicy.parse(raw) match
-        case Left(error) => Left(SteerError.Mcp(spoken(error)))
+        case Left(error)   => Left(SteerError.Mcp(spoken(error)))
         case Right(policy) =>
           Right(SessionTools.Chosen(policy.grants.map(grant => ToolGrant(grant.server, grant.tools))))
 
   private def spoken(error: McpGrantError): String =
     error match
-      case McpGrantError.EmptyName      => "empty name"
-      case McpGrantError.EmptyTool(_)   => "empty tool"
-      case McpGrantError.BadToken(_)    => "bad token"
-      case McpGrantError.Duplicate(_)   => "duplicate"
+      case McpGrantError.EmptyName    => "empty name"
+      case McpGrantError.EmptyTool(_) => "empty tool"
+      case McpGrantError.BadToken(_)  => "bad token"
+      case McpGrantError.Duplicate(_) => "duplicate"
 end WatchForm

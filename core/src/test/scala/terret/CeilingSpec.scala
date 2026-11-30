@@ -20,4 +20,3 @@ object CeilingSpec extends ZIOSpecDefault:
       assertTrue(effective == Ceiling.all, dropped.isEmpty)
     },
   )
-end CeilingSpec

@@ -65,8 +65,7 @@ object PushGit:
           command.executeHost(argv, dir, None, slug, hosted(dir)).flatMap { output =>
             if output.code != 0 then
               ZIO.fail(GhError.BadRequest(GhProblem.Lookup(GhProblem.detail(output.stderr, output.stdout))))
-            else
-              parsed(GhJson.remote(output.stdout), GhProblem.Lookup(GhProblem.detail("", output.stdout)))
+            else parsed(GhJson.remote(output.stdout), GhProblem.Lookup(GhProblem.detail("", output.stdout)))
           }
         }
       }

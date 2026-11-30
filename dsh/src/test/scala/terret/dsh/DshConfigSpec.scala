@@ -18,4 +18,3 @@ object DshConfigSpec extends ZIOSpecDefault:
       )
     },
   )
-end DshConfigSpec

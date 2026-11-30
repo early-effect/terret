@@ -12,4 +12,3 @@ object Launch:
       case Some(id) => Chunk("--session-id", id)
       case None     => Chunk.empty
     Argv(config.command, Chunk("--profile", config.profile, "--json") ++ session ++ Chunk(prompt.text))
-end Launch

@@ -12,14 +12,15 @@ enum LinkBound:
 
   /** Strictly inside a real `home/sdks`, or strictly inside `candidates/<name>`. `sdks` itself is refused. */
   case UnderSdks
+end LinkBound
 
 /** Shared walk for an SDKMAN `candidates/<name>/current` link. */
 object SdkmanLink:
   def decide(home: Path, name: String, bound: LinkBound): IO[JdkRefuse, Granted] =
     ZIO
       .attemptBlocking(inspect(home, name, bound))
-      .refineOrDie {
-        case _: IOException | _: SecurityException | _: InvalidPathException => JdkRefuse.Unreadable
+      .refineOrDie { case _: IOException | _: SecurityException | _: InvalidPathException =>
+        JdkRefuse.Unreadable
       }
       .flatMap(ZIO.fromEither)
 

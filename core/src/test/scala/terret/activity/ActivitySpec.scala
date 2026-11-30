@@ -56,10 +56,10 @@ object ActivitySpec extends ZIOSpecDefault:
       )
     },
     test("a refusal is its own kind and does not join the assistant text") {
-      val reason = "grep reads ~/.cursor, outside the workspace; grant it in terret.readRoots"
+      val reason        = "grep reads ~/.cursor, outside the workspace; grant it in terret.readRoots"
       val (kept, notes) = Activity.step(ActivityMemory.empty, Event.Refused("c1", "grep", reason))
-      val (_, more)    = Activity.step(kept, Event.Assistant("hello"))
-      val placed       = Activity.place(0L, 1L, Instant.EPOCH, notes)
+      val (_, more)     = Activity.step(kept, Event.Assistant("hello"))
+      val placed        = Activity.place(0L, 1L, Instant.EPOCH, notes)
       assertTrue(
         notes.map(note => (note.kind, note.call, note.name, note.status, note.text)) ==
           Chunk((ActivityKind.Refused, Some("c1"), Some("grep"), Some("refused"), reason)),

@@ -4,12 +4,10 @@ enum GrokTransport:
   case Cli
   case AcpStdio
   case AcpWebSocket
-end GrokTransport
 
 enum GrokApproval:
   case Ask
   case Always
-end GrokApproval
 
 final case class AcpBind private (host: String, port: Int, secret: String)
 
@@ -19,7 +17,6 @@ object AcpBind:
     else if secret.isEmpty then Left(GrokConfigError.EmptySecret)
     else if port < 1 || port > 65535 then Left(GrokConfigError.PortOutOfRange(port))
     else Right(AcpBind(host, port, secret))
-end AcpBind
 
 final case class GrokConfig private (
     command: String,
@@ -53,4 +50,3 @@ enum GrokConfigError:
   case EmptyHost
   case EmptySecret
   case PortOutOfRange(port: Int)
-end GrokConfigError

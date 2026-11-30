@@ -13,11 +13,9 @@ trait Spawned:
   def stderr: InputStream
   def exit: IO[HarnessFailure, Int]
   def destroy: UIO[Unit]
-end Spawned
 
 trait Spawner:
   def spawn(command: String, args: Chunk[String], cwd: Workspace): ZIO[Scope, HarnessFailure, Spawned]
-end Spawner
 
 object Spawner:
   def drain(in: InputStream): UIO[Unit] =

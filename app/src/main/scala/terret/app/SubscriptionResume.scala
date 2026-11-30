@@ -30,9 +30,9 @@ object SubscriptionJournal:
 
 /** Drops saved subscriptions that would stop startup, then rewrites the file.
   *
-  * A row heddle cannot materialize is unrestorable. A row that names a session this process does not hold is stale.
-  * An expired row is dropped. Every other row keeps its id. Ring heads stay, so the next event is still one past the
-  * saved cursor.
+  * A row heddle cannot materialize is unrestorable. A row that names a session this process does not hold is stale. An
+  * expired row is dropped. Every other row keeps its id. Ring heads stay, so the next event is still one past the saved
+  * cursor.
   */
 trait SubscriptionResume:
   def prepare: ZIO[OpenSessions & SubscriptionJournal, StoreError, Chunk[SkippedSubscription]]
@@ -41,9 +41,9 @@ object SubscriptionResume:
   val layer: ULayer[SubscriptionResume] =
     ZLayer.succeed(Resume())
 
-  def prepare
-      : ZIO[SubscriptionResume & OpenSessions & SubscriptionJournal, StoreError, Chunk[SkippedSubscription]] =
+  def prepare: ZIO[SubscriptionResume & OpenSessions & SubscriptionJournal, StoreError, Chunk[SkippedSubscription]] =
     ZIO.serviceWithZIO[SubscriptionResume](_.prepare)
+end SubscriptionResume
 
 final case class SkippedSubscription(id: String, reason: SkipReason):
   def render: String = s"skipped event subscription $id: ${reason.render}"
@@ -57,12 +57,12 @@ enum SkipReason:
   case Session(id: String)
 
   def render: String = this match
-    case Expired              => "expired"
-    case Secret               => "secret"
-    case UnknownEvent(name)   => s"unknown event $name"
-    case Arguments            => "arguments"
-    case Url                  => "url"
-    case Session(id)          => s"session $id is not open"
+    case Expired            => "expired"
+    case Secret             => "secret"
+    case UnknownEvent(name) => s"unknown event $name"
+    case Arguments          => "arguments"
+    case Url                => "url"
+    case Session(id)        => s"session $id is not open"
 end SkipReason
 
 private final class Resume extends SubscriptionResume:
@@ -107,8 +107,8 @@ private final class Resume extends SubscriptionResume:
       sessionOf(sub) match
         case None                                       => Some(SkipReason.Arguments)
         case Some(_) if !sub.refreshBefore.isAfter(now) => Some(SkipReason.Expired)
-        case Some(Some(id)) if !open.contains(id)        => Some(SkipReason.Session(id))
-        case Some(_)                                     => None
+        case Some(Some(id)) if !open.contains(id)       => Some(SkipReason.Session(id))
+        case Some(_)                                    => None
 
   private def sessionOf(sub: StoredSubscription): Option[Option[String]] =
     val decoded =

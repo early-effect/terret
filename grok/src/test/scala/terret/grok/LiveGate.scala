@@ -47,7 +47,7 @@ object LiveGate:
     if finished then Some((process.exitValue(), captured.toString(StandardCharsets.UTF_8))) else None
 
   private def transfer(in: InputStream, out: ByteArrayOutputStream): Unit =
-    val buffer = new Array[Byte](4096)
+    val buffer       = new Array[Byte](4096)
     def loop(): Unit =
       val count = in.read(buffer)
       if count >= 0 then
