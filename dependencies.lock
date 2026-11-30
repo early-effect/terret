@@ -204,12 +204,14 @@ cell app 3.10.1 jvm
 direct dev.zio zio 2.1.27 binary
 direct dev.zio zio-streams 2.1.27 binary
 direct dev.zio zio-json 1.1.2 binary
+direct dev.zio zio-config-typesafe 4.1.0 binary
 direct rocks.earlyeffect heddle 0.16.0-SNAPSHOT binary
 direct rocks.earlyeffect heddle-mcp 0.16.0-SNAPSHOT binary
 direct rocks.earlyeffect ascent-html 0.10.0 binary
 artifact dev.zio zio_3 2.1.27 08633a13f88d4b7349bba1bce1eb5bdf69d9a89331721f397605449d5e783c20 central
 artifact dev.zio zio-streams_3 2.1.27 2c6ca872943d022c9bfae3b0778c9205453fcb64a514c72465da586fd3e47bb7 central
 artifact dev.zio zio-json_3 1.1.2 5112dc291ceb2c17f78f5fdcfd64fca6c7fc479db23cf180768fac4cb9444d77 central
+artifact dev.zio zio-config-typesafe_3 4.1.0 37cd7960724ae0741f2434ef32fde319c44536447a4ba5427753f7679550cb0f central
 artifact rocks.earlyeffect heddle_3 0.16.0-SNAPSHOT b3ff3dbc6380db4eb860f276517356ec2c97cac773bda8d1652e65b5f7296e5f maven:https://central.sonatype.com/repository/maven-snapshots/
 artifact rocks.earlyeffect heddle-mcp_3 0.16.0-SNAPSHOT fabf5be38ed56f6f1df29c41ad7c2820464b07552fcb122f4e3a264023890a49 maven:https://central.sonatype.com/repository/maven-snapshots/
 artifact rocks.earlyeffect ascent-html_3 0.10.0 36dc1491182652c08096a839660f98ad55f1580a7f92f7c3576a62719c63e35e central
@@ -218,6 +220,8 @@ artifact dev.zio zio-stacktracer_3 2.1.27 ecdd5178029f9b85a0b3d5f8b475b42a680159
 artifact org.scala-lang scala3-library_3 3.9.0 9343f9651453945fc6a9b75bb4fd230418ee28a1f88ea28ee429f3ebe0511aba central
 artifact dev.zio izumi-reflect_3 3.0.11 65a7b4a7f32617da3c1bfaaa8a096527ea5d082bfe976af9d8139bb0c8ea0664 central
 artifact org.scala-lang.modules scala-collection-compat_3 2.14.0 0d44cb0fa7f867ae9e8d76a2dfc58985aec2fe4e836ebb3b671472a23ca74d48 central
+artifact dev.zio zio-config_3 4.1.0 d16026ae2bad96552f72954a39d3a28c5130efa467bdb54d9844968839d0f254 central
+artifact com.typesafe config 1.4.9 47d13e3196c84f2a8ccd014ae563738c3da5b7406b38e03505ec0601a2f4fc37 central
 artifact io.github.kitlangton neotype_3 0.7.2 bd1ce033b8fd70c2b693afa36aef4c161ef2557fd00c7e1c82b9fc52ec91314e central
 artifact rocks.earlyeffect heddle-mcp-protocol_3 0.16.0-SNAPSHOT ef82ed734058760e3b1842e1f16cd7fa4f91668eea17530adf2911b288341114 maven:https://central.sonatype.com/repository/maven-snapshots/
 artifact rocks.earlyeffect ascent-core_3 0.10.1 6580587e60af9791b3b8b08dc0288a9ae8cfe5a1aa889e1d9ce275d28b540a28 central
@@ -241,6 +245,7 @@ test app 3.10.1 jvm
 direct dev.zio zio 2.1.27 binary
 direct dev.zio zio-streams 2.1.27 binary
 direct dev.zio zio-json 1.1.2 binary
+direct dev.zio zio-config-typesafe 4.1.0 binary
 direct rocks.earlyeffect heddle 0.16.0-SNAPSHOT binary
 direct rocks.earlyeffect heddle-mcp 0.16.0-SNAPSHOT binary
 direct rocks.earlyeffect ascent-html 0.10.0 binary
@@ -250,6 +255,7 @@ direct rocks.earlyeffect slayer 0.3.0 binary
 artifact dev.zio zio_3 2.1.27 08633a13f88d4b7349bba1bce1eb5bdf69d9a89331721f397605449d5e783c20 central
 artifact dev.zio zio-streams_3 2.1.27 2c6ca872943d022c9bfae3b0778c9205453fcb64a514c72465da586fd3e47bb7 central
 artifact dev.zio zio-json_3 1.1.2 5112dc291ceb2c17f78f5fdcfd64fca6c7fc479db23cf180768fac4cb9444d77 central
+artifact dev.zio zio-config-typesafe_3 4.1.0 37cd7960724ae0741f2434ef32fde319c44536447a4ba5427753f7679550cb0f central
 artifact rocks.earlyeffect heddle_3 0.16.0-SNAPSHOT b3ff3dbc6380db4eb860f276517356ec2c97cac773bda8d1652e65b5f7296e5f maven:https://central.sonatype.com/repository/maven-snapshots/
 artifact rocks.earlyeffect heddle-mcp_3 0.16.0-SNAPSHOT fabf5be38ed56f6f1df29c41ad7c2820464b07552fcb122f4e3a264023890a49 maven:https://central.sonatype.com/repository/maven-snapshots/
 artifact rocks.earlyeffect ascent-html_3 0.10.0 36dc1491182652c08096a839660f98ad55f1580a7f92f7c3576a62719c63e35e central
@@ -261,6 +267,8 @@ artifact dev.zio zio-stacktracer_3 2.1.27 ecdd5178029f9b85a0b3d5f8b475b42a680159
 artifact org.scala-lang scala3-library_3 3.10.1 de6f5d7f9175fd0c1043bb2ca26f349959e00d4c9dbfd1a1f30f6144843a3d13 central
 artifact dev.zio izumi-reflect_3 3.0.11 65a7b4a7f32617da3c1bfaaa8a096527ea5d082bfe976af9d8139bb0c8ea0664 central
 artifact org.scala-lang.modules scala-collection-compat_3 2.14.0 0d44cb0fa7f867ae9e8d76a2dfc58985aec2fe4e836ebb3b671472a23ca74d48 central
+artifact dev.zio zio-config_3 4.1.0 d16026ae2bad96552f72954a39d3a28c5130efa467bdb54d9844968839d0f254 central
+artifact com.typesafe config 1.4.9 47d13e3196c84f2a8ccd014ae563738c3da5b7406b38e03505ec0601a2f4fc37 central
 artifact io.github.kitlangton neotype_3 0.7.2 bd1ce033b8fd70c2b693afa36aef4c161ef2557fd00c7e1c82b9fc52ec91314e central
 artifact rocks.earlyeffect heddle-mcp-protocol_3 0.16.0-SNAPSHOT ef82ed734058760e3b1842e1f16cd7fa4f91668eea17530adf2911b288341114 maven:https://central.sonatype.com/repository/maven-snapshots/
 artifact rocks.earlyeffect ascent-core_3 0.10.1 6580587e60af9791b3b8b08dc0288a9ae8cfe5a1aa889e1d9ce275d28b540a28 central

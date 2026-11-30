@@ -167,6 +167,33 @@ object ProcessSpec extends ZIOSpecDefault:
             .map(ProcessError.Workspace(_)),
       )
     },
+    test("a write root is readable, normalized, and not duplicated") {
+      val both = ProcessConfig.load(
+        defaults.copy(transport = None, readRoots = Some("/tmp/r"), writeRoots = Some("/tmp/w"))
+      )
+      val same = ProcessConfig.load(
+        defaults.copy(transport = None, readRoots = Some("/tmp/w"), writeRoots = Some("/tmp/w"))
+      )
+      val normalized = ProcessConfig.load(
+        defaults.copy(transport = None, writeRoots = Some("/tmp/foo/../bar"))
+      )
+      val tilde             = ProcessConfig.load(defaults.copy(transport = None, root = Some("~/.grok")))
+      def root(raw: String) =
+        terret.workspace.Workspace.from(raw).left.map(ProcessError.Workspace(_))
+      assertTrue(
+        both.map(_.readRoots) ==
+          (for
+            read  <- root("/tmp/r")
+            write <- root("/tmp/w")
+          yield zio.Chunk(read, write)),
+        both.map(_.writeRoots) == root("/tmp/w").map(zio.Chunk(_)),
+        same.map(_.readRoots) == root("/tmp/w").map(zio.Chunk(_)),
+        normalized.map(_.readRoots.map(_.path)) == Right(zio.Chunk(java.nio.file.Path.of("/tmp/bar"))),
+        tilde == Left(
+          ProcessError.Workspace(terret.workspace.WorkspaceError.Relative("~/.grok"))
+        ),
+      )
+    },
     test("an empty version and a relative root are refused") {
       val empty    = ProcessConfig.load(defaults.copy(version = ""))
       val relative = ProcessConfig.load(defaults.copy(root = Some("work")))
