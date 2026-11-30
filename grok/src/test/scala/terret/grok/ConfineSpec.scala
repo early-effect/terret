@@ -88,6 +88,90 @@ object ConfineSpec extends ZIOSpecDefault:
         after == refused("read reads /work/link, outside the workspace; grant it in terret.readRoots"),
       )
     }.provide(stubbed[FileRoots]),
+    test("read and write grants accept literal and resolved root spellings") {
+      for
+        _ <- stub[FileRoots](_.resolve(any[Path])) { (path: Path) =>
+          ZIO.succeed(Some(relocated(path, "/grant", Path.of("/actual"))))
+        }
+        grant <- root("/grant")
+        got   <- ZIO.foreach(Chunk("/grant/new", "/actual/new")) { path =>
+          ask("read", path, reading, read = Chunk(grant)).zip(
+            ask("write", path, editing, write = Chunk(grant))
+          )
+        }
+      yield assertTrue(got.forall(_ == (allow, allow)))
+    }.provide(stubbed[FileRoots]),
+    test("workspace aliases admit cwd but extra roots never grant cwd") {
+      for
+        _ <- stub[FileRoots](_.resolve(any[Path])) { (path: Path) =>
+          ZIO.succeed(Some(relocated(path, "/work", Path.of("/actual-work"))))
+        }
+        extra    <- root("/extra")
+        literal  <- shell("/bin/ls", Some("/work/sub"), shellOk, PermissionPolicy.Clamp(shellOk))
+        resolved <- shell("/bin/ls", Some("/actual-work/sub"), shellOk, PermissionPolicy.Clamp(shellOk))
+        outside  <- shell("/bin/ls", Some("/extra"), shellOk, PermissionPolicy.Clamp(shellOk), Chunk(extra))
+      yield assertTrue(
+        literal == allow,
+        resolved == allow,
+        outside == refused("run_terminal_command cwd is /extra, outside the workspace"),
+      )
+    }.provide(stubbed[FileRoots]),
+    test("unrelated targets are refused after resolving only trusted roots") {
+      for
+        seen <- Ref.make(Chunk.empty[Path])
+        _    <- stub[FileRoots](_.resolve(any[Path])) { (path: Path) =>
+          seen.update(_ :+ path).as(Some(if path == Path.of("/grant") then Path.of("/actual") else path))
+        }
+        grant  <- root("/grant")
+        answer <- ask("read", "/unrelated/secret", reading, read = Chunk(grant))
+        looked <- seen.get
+      yield assertTrue(
+        answer == refused(outside("read", "/unrelated/secret")),
+        looked == Chunk(Path.of("/work"), Path.of("/grant")),
+      )
+    }.provide(stubbed[FileRoots]),
+    test("descendant symlink escapes are refused through either root spelling") {
+      for
+        escaped <- Ref.make(false)
+        _       <- stub[FileRoots](_.resolve(any[Path])) { (path: Path) =>
+          escaped.get.map { changed =>
+            val real = relocated(path, "/grant", Path.of("/actual"))
+            Some(if changed && real == Path.of("/actual/nested/link/new") then Path.of("/outside/new") else real)
+          }
+        }
+        grant  <- root("/grant")
+        before <- ask("write", "/grant/nested/link/new", editing, write = Chunk(grant))
+        _      <- escaped.set(true)
+        after  <- ZIO.foreach(Chunk("/grant/nested/link/new", "/actual/nested/link/new")) { path =>
+          ask("write", path, editing, write = Chunk(grant)).map(_ == refused(outside("write", path)))
+        }
+      yield assertTrue(before == allow, after.forall(identity))
+    }.provide(stubbed[FileRoots]),
+    test("retargeting a root invalidates the old resolved spelling without looking it up") {
+      for
+        target <- Ref.make(Path.of("/old"))
+        seen   <- Ref.make(Chunk.empty[Path])
+        _      <- stub[FileRoots](_.resolve(any[Path])) { (path: Path) =>
+          seen.update(_ :+ path) *> target.get.map { current =>
+            Some(relocated(path, "/grant", current))
+          }
+        }
+        grant  <- root("/grant")
+        before <- ask("read", "/old/note", reading, read = Chunk(grant))
+        _      <- target.set(Path.of("/new"))
+        _      <- seen.set(Chunk.empty)
+        stale  <- ask("read", "/old/note", reading, read = Chunk(grant))
+        looked <- seen.get
+        fresh  <- ask("read", "/new/note", reading, read = Chunk(grant))
+        alias  <- ask("read", "/grant/note", reading, read = Chunk(grant))
+      yield assertTrue(
+        before == allow,
+        stale == refused(outside("read", "/old/note")),
+        looked == Chunk(Path.of("/work"), Path.of("/grant")),
+        fresh == allow,
+        alias == allow,
+      )
+    }.provide(stubbed[FileRoots]),
     test("a path refusal names the missing grant and the reply lets the turn continue") {
       for
         _      <- workOnly
@@ -115,6 +199,10 @@ object ConfineSpec extends ZIOSpecDefault:
       )
     }.provide(stubbed[FileRoots]),
   )
+
+  private def relocated(path: Path, literal: String, resolved: Path): Path =
+    val root = Path.of(literal)
+    if path.startsWith(root) then resolved.resolve(root.relativize(path)) else path
 
   private def ceiling(kind: String): Ceiling =
     if writes.contains(kind) then editing else reading
@@ -175,6 +263,7 @@ object ConfineSpec extends ZIOSpecDefault:
       cwd: Option[String],
       ceiling: Ceiling,
       policy: PermissionPolicy,
+      read: Chunk[Workspace] = Chunk.empty,
   ): ZIO[FileRoots, Nothing, PermissionAnswer] =
     ZIO.serviceWithZIO[FileRoots] { files =>
       root("/work").flatMap { workspace =>
@@ -182,7 +271,7 @@ object ConfineSpec extends ZIOSpecDefault:
           policy,
           ceiling,
           workspace,
-          Chunk.empty,
+          read,
           Chunk.empty,
           commandOf(command, cwd),
           files,

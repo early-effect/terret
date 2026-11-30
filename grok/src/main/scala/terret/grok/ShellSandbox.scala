@@ -186,6 +186,8 @@ object ShellSandbox:
       existingSystem: String => Option[AbsPath],
       git: GitSeat = GitSeat.empty,
       hooks: Option[AbsPath] = None,
+      ancestors: Chunk[AbsPath] = Chunk.empty,
+      links: Chunk[AbsPath] = Chunk.empty,
   ): SeatbeltPolicy =
     val toolReads   = rootOf(jdk) ++ rootOf(sbt)
     val toolLinks   = linkOf(jdk) ++ linkOf(sbt)
@@ -194,7 +196,7 @@ object ShellSandbox:
     val tempPaths   = temp.fold(Chunk.empty[AbsPath])(path => Chunk(path))
     val hookReads   = hooks.fold(Chunk.empty[AbsPath])(Chunk(_))
     val system      = SystemReads.flatMap(existingSystem)
-    val allReads    = dedup(reads ++ system ++ toolReads ++ cacheReads ++ tempPaths ++ git.reads ++ hookReads)
+    val allReads    = dedup(reads ++ writes ++ system ++ toolReads ++ cacheReads ++ tempPaths ++ git.reads ++ hookReads)
     val allWrites   = dedup(writes ++ cacheWrites ++ tempPaths ++ git.writes)
     val reached     = allReads.foldLeft(Reach(Chunk.empty, Chunk.empty)) { (acc, path) =>
       Option(Path.of(path.text).getParent) match
@@ -206,9 +208,9 @@ object ShellSandbox:
     SeatbeltPolicy(
       allReads,
       allWrites,
-      dedup(SeatbeltProfile.ancestors(cwd) ++ reached.ancestors ++ toolLinks),
+      dedup(SeatbeltProfile.ancestors(cwd) ++ reached.ancestors ++ toolLinks ++ ancestors ++ links),
       network,
-      dedup(reached.links ++ toolLinks),
+      dedup(reached.links ++ toolLinks ++ links),
       secrets(caches),
     )
 
@@ -312,19 +314,19 @@ object ShellSandbox:
       if !ShellSandbox.available then ZIO.fail(SandboxError.Unavailable)
       else
         for
-          cwd    <- real(bounds.cwd)
-          reads  <- ZIO.foreach(bounds.reads)(real)
-          writes <- ZIO.foreach(bounds.writes)(real)
+          cwd    <- rootsOf(bounds.cwd)
+          reads  <- ZIO.foreach(bounds.reads)(rootsOf)
+          writes <- ZIO.foreach(bounds.writes)(rootsOf)
           host   <- hostGrants
-          git    <- gitSeat(Path.of(cwd.text), bounds.writable)
+          git    <- gitSeat(Path.of(cwd.resolved.text), bounds.writable)
           hooks  <- hooksGrant
           policy <- assembled(reads, writes, cwd, bounds, host, temp, git, hooks)
-        yield Prepared(SeatbeltProfile.render(policy, tag), Path.of(cwd.text), temp)
+        yield Prepared(SeatbeltProfile.render(policy, tag), Path.of(cwd.resolved.text), temp)
 
     private def assembled(
-        reads: Chunk[AbsPath],
-        writes: Chunk[AbsPath],
-        cwd: AbsPath,
+        reads: Chunk[RootPaths],
+        writes: Chunk[RootPaths],
+        cwd: RootPaths,
         bounds: ShellBounds,
         host: HostGrants,
         temp: AbsPath,
@@ -335,9 +337,9 @@ object ShellSandbox:
       ZIO
         .attemptBlocking(
           policyOf(
-            reads,
-            writes,
-            cwd,
+            reads.flatMap(_.aliases.toChunk),
+            writes.flatMap(_.aliases.toChunk),
+            cwd.resolved,
             bounds.network,
             bounds.writable,
             host.jdk,
@@ -347,21 +349,16 @@ object ShellSandbox:
             existing,
             git,
             hooks,
+            (cwd +: (reads ++ writes)).flatMap(_.ancestors),
+            (cwd +: (reads ++ writes)).flatMap(_.links),
           )
         )
         .refineOrDie { case _: IOException | _: SecurityException | _: InvalidPathException =>
           SandboxError.Unavailable
         }
 
-    private def real(path: Path): IO[SandboxError, AbsPath] =
-      FileRoots.live.resolve(path).flatMap {
-        case Some(found) =>
-          AbsPath.from(found.toAbsolutePath.normalize.toString) match
-            case Right(abs)                     => ZIO.succeed(abs)
-            case Left(AbsPathError.NotAbsolute) => ZIO.fail(SandboxError.BadPath(found.toString))
-            case Left(AbsPathError.Illegal)     => ZIO.fail(SandboxError.BadPath(found.toString))
-        case None => ZIO.fail(SandboxError.BadPath(path.toString))
-      }
+    private def rootsOf(path: Path): IO[SandboxError, RootPaths] =
+      RootPaths.resolve(path).mapError(_ => SandboxError.BadPath(path.toString))
 
     private def hostGrants: UIO[HostGrants] =
       for

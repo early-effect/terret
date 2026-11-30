@@ -11,16 +11,19 @@ import terret.app.{
   ProcessConfig,
   ProcessError,
   ProcessHarness,
+  RootSetting,
   ServiceConfig,
   ServiceError,
   SupervisorChoice,
   WarpLocal,
 }
 import terret.config.CommandBudget
+import terret.proc.PrivateDir
 import terret.dsh.DshConfig
 import terret.github.{GhAccess, GhCoordinates, GhGrant, GhGrantError}
 import terret.mcp.{EventPolicy, EventPolicyError}
 import terret.grok.{
+  AbsPathError,
   AcpBind,
   GrokConfig,
   GrokTransport,
@@ -29,8 +32,8 @@ import terret.grok.{
   McpPolicy,
   NetworkGrantError,
   NetworkPolicy,
+  RootPathError,
 }
-import terret.workspace.WorkspaceError
 import zio.{Chunk, ConfigProvider, Duration, ZIO}
 import zio.durationInt
 import zio.test.*
@@ -140,6 +143,18 @@ and these roots: reads use the workspace and `readRoots`, and writes use the wor
 `writeRoots` only when `WriteWorkspace` is granted. The [Security](security.html) page covers that
 seatbelt and how a denial is reported.
 
+A symlinked root grants both its configured path and its resolved target. For example, configuring
+`/tmp` on macOS covers `/tmp` and `/private/tmp`. Terret resolves roots again for each operation.
+Parent directories receive only the metadata and exact symlink reads needed for lookup; their
+contents and sibling directories stay outside the grant.
+
+Startup rejects a root that cannot be resolved or safely represented in the sandbox profile, and
+the error names the root setting and path. An unset or wholly empty root list grants nothing.
+An empty entry within a populated list, including a trailing comma, is an error. A root may name
+a descendant that has yet to be created when its existing prefix can be resolved. Within a
+symlink target, `..` is applied after preceding links resolve. Traversing `..` through a missing
+prefix is rejected.
+
 The session temp directory is not a config key and not an environment variable an operator or an
 agent sets. Terret creates one directory per session, mode 0700, and removes it when the harness
 scope closes. The agent process gets a different directory. `TMPDIR`, `TMP`, `TEMP`, and the
@@ -246,7 +261,7 @@ activity events are on the [Events](events.html) page.
     exampleZIO(ProcessConfig.load(base.copy(root = Some("work"))).either).assert { loaded =>
       assertTrue(
         loaded == Left(
-          ProcessError.Workspace(WorkspaceError.Relative("work"))
+          ProcessError.Root(RootSetting.Root, RootPathError.InvalidLiteral("work", AbsPathError.NotAbsolute))
         )
       )
     },
@@ -286,7 +301,7 @@ activity events are on the [Events](events.html) page.
       .assert { loaded =>
         assertTrue(
           loaded == Left(
-            ProcessError.Workspace(WorkspaceError.Relative("work"))
+            ProcessError.Root(RootSetting.WriteRoots, RootPathError.InvalidLiteral("work", AbsPathError.NotAbsolute))
           )
         )
       },
@@ -294,17 +309,27 @@ activity events are on the [Events](events.html) page.
       .assert { loaded =>
         assertTrue(
           loaded == Left(
-            ProcessError.Workspace(WorkspaceError.Relative("work"))
+            ProcessError.Root(RootSetting.ReadRoots, RootPathError.InvalidLiteral("work", AbsPathError.NotAbsolute))
           )
         )
       },
     exampleZIO(
-      ProcessConfig.load(base.copy(writeRoots = Some("/tmp/write"))).either.map(_.map(_.readRoots.map(_.path)))
-    ).assert { roots =>
-      assertTrue(roots == Right(Chunk(Path.of("/tmp/write"))))
+      ZIO.scoped {
+        for
+          dir <- PrivateDir.scoped
+          write = dir.resolve("write")
+          config <- ProcessConfig.load(base.copy(writeRoots = Some(write.toString)))
+        yield (config.readRoots.map(_.path), write)
+      }
+    ).assert { (roots, write) =>
+      assertTrue(roots == Chunk(write))
     },
     exampleZIO(ProcessConfig.load(base.copy(root = Some("~/.grok"))).either).assert { loaded =>
-      assertTrue(loaded == Left(ProcessError.Workspace(WorkspaceError.Relative("~/.grok"))))
+      assertTrue(
+        loaded == Left(
+          ProcessError.Root(RootSetting.Root, RootPathError.InvalidLiteral("~/.grok", AbsPathError.NotAbsolute))
+        )
+      )
     },
     exampleZIO(
       ProcessConfig.load(base.copy(mcp = Some("histos:version"))).either.map(_.map(_.mcp))

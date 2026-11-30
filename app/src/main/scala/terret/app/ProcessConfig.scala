@@ -4,7 +4,11 @@ import heddle.mcp.events.StoreError
 import terret.config.{CommandBudget, CommandBudgetError}
 import terret.dsh.{DshConfig, DshConfigError}
 import terret.grok.{
+  AbsPath,
+  AbsPathError,
   AcpBind,
+  RootPathError,
+  RootPaths,
   GrokApproval,
   GrokConfig,
   GrokConfigError,
@@ -250,8 +254,17 @@ object ProcessConfig:
 
   def load(raw: Raw): IO[ProcessError, ProcessConfig] =
     ZIO.fromEither(decode(raw)).flatMap { config =>
-      stateOf(raw.state).map(state => config.copy(state = state))
+      validateRoots(config) *> stateOf(raw.state).map(state => config.copy(state = state))
     }
+
+  private def validateRoots(config: ProcessConfig): IO[ProcessError, Unit] =
+    def validate(setting: RootSetting, root: Workspace): IO[ProcessError, Unit] =
+      RootPaths.resolve(root.path).mapError(ProcessError.Root(setting, _)).unit
+
+    ZIO.foreachDiscard(config.root)(validate(RootSetting.Root, _)) *>
+      ZIO.foreachDiscard(config.writeRoots)(validate(RootSetting.WriteRoots, _)) *>
+      ZIO.foreachDiscard(config.readRoots)(validate(RootSetting.ReadRoots, _))
+  end validateRoots
 
   private def decode(raw: Raw): Either[ProcessError, ProcessConfig] =
     for
@@ -260,8 +273,8 @@ object ProcessConfig:
       root    <- rootOf(raw.root)
       version <- versionOf(raw.version)
       harness <- harnessOf(raw, policy)
-      reads   <- rootsOf(raw.readRoots)
-      writes  <- rootsOf(raw.writeRoots)
+      reads   <- rootsOf(raw.readRoots, RootSetting.ReadRoots)
+      writes  <- rootsOf(raw.writeRoots, RootSetting.WriteRoots)
       readable = includeWrites(reads, writes)
       grants     <- grantsOf(raw.mcp)
       network    <- hostsOf(raw.network)
@@ -323,7 +336,13 @@ object ProcessConfig:
     root match
       case None      => Right(None)
       case Some(raw) =>
-        Workspace.from(raw).left.map(ProcessError.Workspace(_)).map(Some(_))
+        rootLiteral(raw, RootSetting.Root).map(Some(_))
+
+  private def rootLiteral(raw: String, setting: RootSetting): Either[ProcessError, Workspace] =
+    for
+      _    <- AbsPath.from(raw).left.map(error => ProcessError.Root(setting, RootPathError.InvalidLiteral(raw, error)))
+      root <- Workspace.from(raw).left.map(ProcessError.Workspace(_))
+    yield root
 
   private def policyOf(
       name: String,
@@ -387,23 +406,22 @@ object ProcessConfig:
         yield config
 
   private def rootsOf(
-      raw: Option[String]
+      raw: Option[String],
+      setting: RootSetting,
   ): Either[ProcessError, Chunk[Workspace]] =
     raw match
-      case None       => Right(Chunk.empty)
-      case Some(text) =>
+      case None                                                        => Right(Chunk.empty)
+      case Some(text) if text.exists(ch => ch < ' ' || ch == '\u007f') =>
+        Left(ProcessError.Root(setting, RootPathError.InvalidLiteral(text, AbsPathError.Illegal)))
+      case Some(text) if text.trim.isEmpty => Right(Chunk.empty)
+      case Some(text)                      =>
         text
-          .split(',')
-          .map(_.trim)
-          .filter(_.nonEmpty)
-          .foldLeft[Either[ProcessError, Chunk[Workspace]]](
-            Right(Chunk.empty)
-          ) {
-            case (Left(error), _)   => Left(error)
-            case (Right(acc), part) =>
-              Workspace.from(part) match
-                case Left(error)  => Left(ProcessError.Workspace(error))
-                case Right(found) => Right(acc :+ found)
+          .split(",", -1)
+          .foldLeft[Either[ProcessError, Chunk[Workspace]]](Right(Chunk.empty)) { (result, part) =>
+            for
+              acc  <- result
+              root <- rootLiteral(part.trim, setting)
+            yield acc :+ root
           }
 
   /** A write root is readable. Listed read roots stay first. */
@@ -592,6 +610,15 @@ object ProcessConfig:
     raw.map(_.trim).filter(_.nonEmpty)
 end ProcessConfig
 
+enum RootSetting:
+  case Root, ReadRoots, WriteRoots
+
+  def path: String = this match
+    case Root       => "terret.root"
+    case ReadRoots  => "terret.readRoots"
+    case WriteRoots => "terret.writeRoots"
+end RootSetting
+
 enum ProcessError:
   case Listen(value: String)
   case Host
@@ -608,6 +635,7 @@ enum ProcessError:
   case BindUnexpected
   case CliAsk
   case Workspace(error: WorkspaceError)
+  case Root(setting: RootSetting, error: RootPathError)
   case Grok(error: GrokConfigError)
   case GrokConfigPath
   case Dsh(error: DshConfigError)
@@ -650,6 +678,7 @@ enum ProcessError:
     case BindUnexpected       => "bind fields belong on a socket transport"
     case CliAsk               => "the CLI transport cannot answer a permission prompt"
     case Workspace(error)     => s"workspace ${error.toString}"
+    case Root(setting, error) => s"${setting.path}: ${error.render}"
     case Grok(error)          => s"grok ${error.toString}"
     case GrokConfigPath       => "grok.config is empty"
     case Dsh(error)           => s"dsh ${error.toString}"

@@ -393,14 +393,19 @@ object PermissionChoice:
     FileRoots.lexical(target, base, home) match
       case None      => ZIO.succeed(false)
       case Some(abs) =>
-        val cover = roots.filter(root => abs.startsWith(root))
-        if cover.isEmpty then ZIO.succeed(false)
-        else
-          files.resolve(abs).flatMap {
-            case None       => ZIO.succeed(false)
-            case Some(real) =>
-              ZIO.foreach(cover)(files.resolve).map { resolved =>
-                resolved.flatten.exists(root => real.startsWith(root))
+        ZIO
+          .foreach(roots) { literal =>
+            files.resolve(literal).map(_.map(resolved => (literal, resolved)))
+          }
+          .flatMap { granted =>
+            val cover = granted.flatten.filter { (literal, resolved) =>
+              abs.startsWith(literal) || abs.startsWith(resolved)
+            }
+            if cover.isEmpty then ZIO.succeed(false)
+            else
+              files.resolve(abs).map {
+                case None       => false
+                case Some(real) => cover.exists { (_, resolved) => real.startsWith(resolved) }
               }
           }
 

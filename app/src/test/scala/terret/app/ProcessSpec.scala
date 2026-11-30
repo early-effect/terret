@@ -6,6 +6,7 @@ import terret.mcp.{EventsKey, OpenJob, Opened, RunJob, SessionJob, StatusView, W
 import terret.memory.{InMemory, Script}
 import terret.model.ModelCatalog
 import terret.permission.{Permission, PermissionPolicy}
+import terret.proc.WritableTmp
 import terret.workspace.Workspace
 import zio.json.ast.Json
 import zio.json.*
@@ -162,13 +163,14 @@ object ProcessSpec extends ZIOSpecDefault:
     },
     test("ask under a ceiling uses stdio, and an explicit cli ask is refused") {
       for
+        dir       <- scratch("process-extra-roots")
         omitted   <- ProcessConfig.load(defaults.copy(transport = None)).either
         explicit  <- ProcessConfig.load(defaults).either
         inherited <- ProcessConfig.load(defaults.copy(policy = "Inherit", transport = None)).either
         roots     <- ProcessConfig.load(defaults.copy(transport = None, writeRoots = Some("work"))).either
-        scratch   <- ProcessConfig.load(defaults.copy(transport = None, writeRoots = Some("/tmp"))).either
+        writes    <- ProcessConfig.load(defaults.copy(transport = None, writeRoots = Some(dir.toString))).either
         readWork  <- ProcessConfig.load(defaults.copy(transport = None, readRoots = Some("work"))).either
-        readTmp   <- ProcessConfig.load(defaults.copy(transport = None, readRoots = Some("/tmp"))).either
+        reads     <- ProcessConfig.load(defaults.copy(transport = None, readRoots = Some(dir.toString))).either
       yield assertTrue(
         omitted.map(_.harness) == Right(
           ProcessHarness.Grok(terret.grok.GrokConfig.stdio)
@@ -178,60 +180,233 @@ object ProcessSpec extends ZIOSpecDefault:
           ProcessHarness.Grok(terret.grok.GrokConfig.cli)
         ),
         roots == Left(
-          ProcessError.Workspace(
-            terret.workspace.WorkspaceError.Relative("work")
+          ProcessError.Root(
+            RootSetting.WriteRoots,
+            terret.grok.RootPathError.InvalidLiteral("work", terret.grok.AbsPathError.NotAbsolute),
           )
         ),
-        scratch.map(_.writeRoots) == terret.workspace.Workspace
-          .from("/tmp")
-          .map(root => zio.Chunk(root))
-          .left
-          .map(ProcessError.Workspace(_)),
+        writes.map(_.writeRoots.map(_.path)) == Right(Chunk(dir)),
+        writes.map(_.readRoots.map(_.path)) == Right(Chunk(dir)),
         readWork ==
           Left(
-            ProcessError.Workspace(
-              terret.workspace.WorkspaceError.Relative("work")
+            ProcessError.Root(
+              RootSetting.ReadRoots,
+              terret.grok.RootPathError.InvalidLiteral("work", terret.grok.AbsPathError.NotAbsolute),
             )
           ),
-        readTmp.map(_.readRoots) ==
-          terret.workspace.Workspace
-            .from("/tmp")
-            .map(root => zio.Chunk(root))
-            .left
-            .map(ProcessError.Workspace(_)),
+        reads.map(_.readRoots.map(_.path)) == Right(Chunk(dir)),
+        reads.map(_.writeRoots) == Right(Chunk.empty),
       )
     },
-    test("a write root is readable, normalized, and not duplicated") {
-      def root(raw: String) =
-        terret.workspace.Workspace.from(raw).left.map(ProcessError.Workspace(_))
+    test("configured roots reject controls before trimming and populated CSV rejects empty components") {
+      val base  = defaults.copy(transport = None)
+      val cases = Chunk(
+        (base.copy(root = Some("/tmp/root\n")), "terret.root"),
+        (base.copy(readRoots = Some("\t/tmp/root")), "terret.readRoots"),
+        (base.copy(writeRoots = Some("/tmp/root\u007f")), "terret.writeRoots"),
+        (base.copy(writeRoots = Some("/tmp/root\u0000")), "terret.writeRoots"),
+        (base.copy(readRoots = Some("/tmp/root,,/tmp/other")), "terret.readRoots"),
+        (base.copy(writeRoots = Some("/tmp/root,")), "terret.writeRoots"),
+        (base.copy(readRoots = Some(",/tmp/root")), "terret.readRoots"),
+        (base.copy(writeRoots = Some("/tmp/root, ,/tmp/other")), "terret.writeRoots"),
+      )
+      ZIO
+        .foreach(cases) { (raw, setting) =>
+          ProcessConfig.load(raw).either.map(result => assertTrue(result.left.exists(_.render.contains(setting))))
+        }
+        .map(results => results.foldLeft(assertTrue(true))(_ && _))
+    },
+    test("unset and intentionally empty root lists stay empty") {
       for
+        unset <- ProcessConfig.load(defaults.copy(transport = None))
+        empty <- ProcessConfig.load(defaults.copy(transport = None, readRoots = Some(""), writeRoots = Some("   ")))
+      yield assertTrue(
+        unset.readRoots.isEmpty,
+        unset.writeRoots.isEmpty,
+        empty.readRoots.isEmpty,
+        empty.writeRoots.isEmpty,
+      )
+    },
+    test("root validation fails on cycles and retains valid aliases without caching their targets") {
+      ZIO.scoped {
+        for
+          dir   <- scratch("process-roots")
+          paths <- ZIO.attempt {
+            val root   = dir.toAbsolutePath
+            val target = Files.createDirectory(root.resolve("real"))
+            val alias  = Files.createSymbolicLink(root.resolve("alias"), target)
+            val cycle  = Files.createSymbolicLink(root.resolve("cycle"), Path.of("cycle"))
+            (alias, cycle)
+          }
+          (alias, cycle) = paths
+          base           = defaults.copy(transport = None)
+          loaded <- ProcessConfig.load(
+            base.copy(root = Some(alias.toString), readRoots = Some(alias.toString), writeRoots = Some(alias.toString))
+          )
+          failed <- ProcessConfig.load(base.copy(root = Some(cycle.toString), state = Some("relative"))).either
+          _      <- ZIO.attempt {
+            Files.delete(alias)
+            Files.createSymbolicLink(alias, cycle)
+          }
+          changed <- ProcessConfig.load(base.copy(writeRoots = Some(alias.toString))).either
+        yield assertTrue(
+          loaded.root.map(_.path).contains(alias),
+          loaded.readRoots.map(_.path) == Chunk(alias),
+          loaded.writeRoots.map(_.path) == Chunk(alias),
+          failed.left.exists(error => error.render.contains("terret.root") && error.render.contains(cycle.toString)),
+          changed.left.exists(_.render.contains("terret.writeRoots")),
+        )
+      }
+    },
+    test("startup rejects a root beneath a regular file for every root setting") {
+      ZIO.scoped {
+        for
+          dir  <- scratch("process-file-prefix")
+          file <- ZIO.attemptBlocking {
+            Files.writeString(dir.resolve(".gitconfig"), "").toRealPath()
+          }
+          invalid = file.resolve("missing/child").toString
+          base    = defaults.copy(transport = None)
+          cases   = Chunk(
+            (base.copy(root = Some(invalid)), RootSetting.Root),
+            (base.copy(readRoots = Some(invalid)), RootSetting.ReadRoots),
+            (base.copy(writeRoots = Some(invalid)), RootSetting.WriteRoots),
+          )
+          results <- ZIO.foreach(cases) { (raw, setting) =>
+            ProcessConfig.load(raw).either.map { result =>
+              assertTrue(result == Left(ProcessError.Root(setting, terret.grok.RootPathError.NotDirectory(file))))
+            }
+          }
+        yield results.foldLeft(assertTrue(true))(_ && _)
+      }
+    },
+    test("startup rejects a link target that traverses a regular file before parent traversal") {
+      ZIO.scoped {
+        for
+          dir   <- scratch("process-link-parent")
+          paths <- ZIO.attemptBlocking {
+            val root  = dir.toRealPath()
+            val file  = Files.writeString(root.resolve("regular-file"), "")
+            val alias = Files.createSymbolicLink(root.resolve("alias"), Path.of("regular-file/../future"))
+            (file, alias)
+          }
+          (file, alias) = paths
+          base          = defaults.copy(transport = None)
+          cases         = Chunk(
+            (base.copy(root = Some(alias.toString)), RootSetting.Root),
+            (base.copy(readRoots = Some(alias.toString)), RootSetting.ReadRoots),
+            (base.copy(writeRoots = Some(alias.toString)), RootSetting.WriteRoots),
+          )
+          results <- ZIO.foreach(cases) { (raw, setting) =>
+            ProcessConfig.load(raw).either.map { result =>
+              assertTrue(result == Left(ProcessError.Root(setting, terret.grok.RootPathError.NotDirectory(file))))
+            }
+          }
+        yield results.foldLeft(assertTrue(true))(_ && _)
+      }
+    },
+    test("startup rejects aliases that skip search permission through dot or parent traversal") {
+      ZIO.scoped {
+        for
+          dir   <- scratch("process-search-permission")
+          paths <- ZIO.attemptBlocking {
+            val root    = dir.toRealPath()
+            val blocked = Files.createDirectory(root.resolve("blocked"))
+            Files.createDirectory(root.resolve("granted"))
+            val parent = Files.createSymbolicLink(root.resolve("parent"), Path.of("blocked/../granted"))
+            val dot    = Files.createSymbolicLink(root.resolve("dot"), Path.of("blocked/."))
+            (blocked, parent, dot)
+          }
+          (blocked, parent, dot) = paths
+          _ <- ZIO.acquireRelease(
+            ZIO.attemptBlocking {
+              val permissions = Files.getPosixFilePermissions(blocked)
+              Files.setPosixFilePermissions(blocked, PosixFilePermissions.fromString("r--------"))
+              permissions
+            }
+          )(permissions => ZIO.attemptBlocking(Files.setPosixFilePermissions(blocked, permissions)).orDie)
+          base = defaults.copy(transport = None)
+          results <- ZIO.foreach(Chunk((parent, blocked.resolve("..")), (dot, blocked.resolve(".")))) {
+            (alias, denied) =>
+              val cases = Chunk(
+                (base.copy(root = Some(alias.toString)), RootSetting.Root),
+                (base.copy(readRoots = Some(alias.toString)), RootSetting.ReadRoots),
+                (base.copy(writeRoots = Some(alias.toString)), RootSetting.WriteRoots),
+              )
+              ZIO.foreach(cases) { (raw, setting) =>
+                ProcessConfig.load(raw).either.map { result =>
+                  assertTrue(result == Left(ProcessError.Root(setting, terret.grok.RootPathError.AccessDenied(denied))))
+                }
+              }
+          }
+        yield results.flatten.foldLeft(assertTrue(true))(_ && _)
+      }
+    },
+    test("all root settings reject aliases whose resolved spelling contains controls") {
+      ZIO.scoped {
+        for
+          dir   <- scratch("process-root-controls")
+          paths <- ZIO.attemptBlocking {
+            val root   = dir.toRealPath()
+            val target = Files.createDirectory(root.resolve("control\n"))
+            val alias  = Files.createSymbolicLink(root.resolve("alias"), target)
+            (alias, target.toRealPath())
+          }
+          (alias, target) = paths
+          base            = defaults.copy(transport = None)
+          cases           = Chunk(
+            (base.copy(root = Some(alias.toString)), RootSetting.Root),
+            (base.copy(readRoots = Some(alias.toString)), RootSetting.ReadRoots),
+            (base.copy(writeRoots = Some(alias.toString)), RootSetting.WriteRoots),
+          )
+          results <- ZIO.foreach(cases) { (raw, setting) =>
+            ProcessConfig.load(raw).either.map { result =>
+              assertTrue(
+                result == Left(
+                  ProcessError.Root(
+                    setting,
+                    terret.grok.RootPathError.InvalidResolved(target.toString, terret.grok.AbsPathError.Illegal),
+                  )
+                )
+              )
+            }
+          }
+        yield results.foldLeft(assertTrue(true))(_ && _)
+      }
+    },
+    test("a write root is readable, normalized, and not duplicated") {
+      for
+        dir <- scratch("process-readable-roots")
+        read  = dir.resolve("r")
+        write = dir.resolve("w")
         both <- ProcessConfig
           .load(
-            defaults.copy(transport = None, readRoots = Some("/tmp/r"), writeRoots = Some("/tmp/w"))
+            defaults.copy(transport = None, readRoots = Some(read.toString), writeRoots = Some(write.toString))
           )
           .either
         same <- ProcessConfig
           .load(
-            defaults.copy(transport = None, readRoots = Some("/tmp/w"), writeRoots = Some("/tmp/w"))
+            defaults.copy(transport = None, readRoots = Some(write.toString), writeRoots = Some(write.toString))
           )
           .either
         normalized <- ProcessConfig
           .load(
-            defaults.copy(transport = None, writeRoots = Some("/tmp/foo/../bar"))
+            defaults.copy(transport = None, writeRoots = Some(dir.resolve("foo/../bar").toString))
           )
           .either
         tilde <- ProcessConfig.load(defaults.copy(transport = None, root = Some("~/.grok"))).either
       yield assertTrue(
-        both.map(_.readRoots) ==
-          (for
-            read  <- root("/tmp/r")
-            write <- root("/tmp/w")
-          yield zio.Chunk(read, write)),
-        both.map(_.writeRoots) == root("/tmp/w").map(zio.Chunk(_)),
-        same.map(_.readRoots) == root("/tmp/w").map(zio.Chunk(_)),
-        normalized.map(_.readRoots.map(_.path)) == Right(zio.Chunk(java.nio.file.Path.of("/tmp/bar"))),
+        both.map(_.readRoots.map(_.path)) == Right(Chunk(read, write)),
+        both.map(_.writeRoots.map(_.path)) == Right(Chunk(write)),
+        same.map(_.readRoots.map(_.path)) == Right(Chunk(write)),
+        same.map(_.writeRoots.map(_.path)) == Right(Chunk(write)),
+        normalized.map(_.readRoots.map(_.path)) == Right(Chunk(dir.resolve("bar"))),
+        normalized.map(_.writeRoots.map(_.path)) == Right(Chunk(dir.resolve("bar"))),
         tilde == Left(
-          ProcessError.Workspace(terret.workspace.WorkspaceError.Relative("~/.grok"))
+          ProcessError.Root(
+            RootSetting.Root,
+            terret.grok.RootPathError.InvalidLiteral("~/.grok", terret.grok.AbsPathError.NotAbsolute),
+          )
         ),
       )
     },
@@ -242,8 +417,9 @@ object ProcessSpec extends ZIOSpecDefault:
       yield assertTrue(
         empty == Left(ProcessError.Version),
         relative == Left(
-          ProcessError.Workspace(
-            terret.workspace.WorkspaceError.Relative("work")
+          ProcessError.Root(
+            RootSetting.Root,
+            terret.grok.RootPathError.InvalidLiteral("work", terret.grok.AbsPathError.NotAbsolute),
           )
         ),
       )
@@ -885,12 +1061,10 @@ object ProcessSpec extends ZIOSpecDefault:
 
   private def scratch(prefix: String): ZIO[Scope, Throwable, Path] =
     ZIO.acquireRelease(
-      ZIO.attempt {
-        val root = Path.of("target")
-        Files.createDirectories(root)
-        Files.createTempDirectory(root, prefix)
+      ZIO.attemptBlocking {
+        Files.createTempDirectory(WritableTmp.directory(), prefix).toAbsolutePath.normalize
       }
-    )(root => ZIO.attempt(deleteTree(root)).ignore)
+    )(root => ZIO.attemptBlocking(deleteTree(root)).ignore)
 
   private def keyFile(dir: Path, mode: String): ZIO[Any, Throwable, KeySource] =
     ZIO.attempt {

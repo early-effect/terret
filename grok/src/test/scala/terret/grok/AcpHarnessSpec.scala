@@ -10,7 +10,7 @@ import terret.transcript.Retain
 import terret.workspace.Workspace
 import zio.json.ast.Json
 import zio.test.*
-import terret.proc.ChildEnv
+import terret.proc.{ChildEnv, PrivateDir}
 import zio.durationInt
 import zio.{Chunk, Exit, IO, Promise, Ref, Scope, UIO, ZIO}
 
@@ -180,11 +180,14 @@ object AcpHarnessSpec extends ZIOSpecDefault:
     },
     test("a write outside the workspace is rejected until that root is configured") {
       val ceiling = Ceiling(Set(Permission.ReadWorkspace, Permission.WriteWorkspace, Permission.RunCommands))
-      val command = "echo hi > /tmp/terret-probe.log"
-      drive(shellFrames(command, allowed = false)) { (harness, seen) =>
-        turn(harness, seen, ceiling).flatMap { (refusedEvents, _) =>
-          ZIO.fromEither(Workspace.from("/tmp")).orDieWith(_ => new IllegalArgumentException("workspace")).flatMap {
-            scratch =>
+      ZIO.scoped {
+        for
+          dir     <- PrivateDir.scoped
+          scratch <- ZIO.fromEither(Workspace.from(dir.toString))
+          target  = dir.resolve("terret-probe.log").toString.replace("'", "'\\''")
+          command = s"echo hi > '$target'"
+          result <- drive(shellFrames(command, allowed = false)) { (harness, seen) =>
+            turn(harness, seen, ceiling).flatMap { (refusedEvents, _) =>
               drive(shellFrames(command, allowed = true), Chunk(scratch)) { (opened, allowedSeen) =>
                 turn(opened, allowedSeen, ceiling).map { (allowed, record) =>
                   assertTrue(
@@ -200,8 +203,9 @@ object AcpHarnessSpec extends ZIOSpecDefault:
                   )
                 }
               }
+            }
           }
-        }
+        yield result
       }
     },
     test("terminal/create runs the peeled argument vector") {

@@ -23,6 +23,16 @@ write, and `ReadWorkspace` never grants a write. The shell stays off
 unless `RunCommands` is granted. When it is, its cwd is the workspace. A host that cannot apply a
 profile refuses the command. Grok's own process is not sandboxed.
 
+A configured symlinked root covers its literal path and its resolved target for file tools and
+shell commands. The root is resolved at startup and again for each operation. An invalid or
+unresolvable root fails startup with its setting and path. A missing descendant is accepted when
+its existing prefix resolves. Empty entries in a populated root list fail startup.
+
+The profile preserves both spellings and grants exact symlink reads for path lookup. Ancestors
+receive metadata access, and symlink ancestors receive exact link reads. Their directory contents
+and sibling paths stay denied. A symlink inside a granted root that points outside the grant
+stays denied.
+
 ### Waits
 
 An open-ended watch is refused before it starts. That is `tail -f`, `tail -F`, `tail --follow`,
@@ -67,7 +77,8 @@ A command may not read:
 
 - Anything else under `/etc` or `/private/etc`. Parents of the TLS tree are metadata so lookup can
   stat them. They are not subpaths, so password files and the rest of those directories stay closed.
-- `/tmp`, `/private/tmp`, and `/var/folders`.
+- `/tmp`, `/private/tmp`, and `/var/folders`, except for the private session temp directory or
+  an explicit configured root. A `/tmp` root on macOS also covers its `/private/tmp` target.
 
 The TLS rules are not writes and not exec rules. `WriteWorkspace` does not extend them. Network
 stays off unless `Network` is granted.

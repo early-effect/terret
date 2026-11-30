@@ -2,8 +2,7 @@ package terret.grok
 
 import zio.{UIO, ZIO}
 
-import java.io.IOException
-import java.nio.file.{Files, InvalidPathException, LinkOption, Path}
+import java.nio.file.{InvalidPathException, Path}
 
 /** Resolves a path at the moment of the call. A path that is lexically outside every granted root is refused before
   * this runs, so that path is not touched.
@@ -58,31 +57,5 @@ object FileRoots:
 
   private object Live extends FileRoots:
     def resolve(path: Path): UIO[Option[Path]] =
-      ZIO.blocking(ZIO.succeed(walk(path, Set.empty)))
-
-    private def walk(path: Path, seen: Set[Path]): Option[Path] =
-      val norm = path.toAbsolutePath.normalize
-      if seen.contains(norm) then None
-      else
-        try
-          if Files.isSymbolicLink(norm) then
-            val link = Files.readSymbolicLink(norm)
-            val next = if link.isAbsolute then link else parentOf(norm).fold(link)(_.resolve(link))
-            walk(next, seen + norm)
-          else if Files.exists(norm, LinkOption.NOFOLLOW_LINKS) then
-            // `realpath` resolves an existing path in one call. `NOFOLLOW_LINKS` stats each ancestor.
-            Some(norm.toRealPath())
-          else
-            parentOf(norm) match
-              case None         => Some(norm)
-              case Some(parent) =>
-                nameOf(norm) match
-                  case None       => walk(parent, seen + norm)
-                  case Some(name) => walk(parent, seen + norm).map(_.resolve(name))
-        catch case _: IOException | _: InvalidPathException | _: SecurityException => None
-
-    private def parentOf(path: Path): Option[Path] = Option(path.getParent)
-
-    private def nameOf(path: Path): Option[Path] = Option(path.getFileName)
-  end Live
+      RootPaths.resolve(path).fold(_ => None, roots => Some(Path.of(roots.resolved.text)))
 end FileRoots

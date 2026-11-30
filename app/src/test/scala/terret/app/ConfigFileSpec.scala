@@ -3,6 +3,7 @@ package terret.app
 import terret.grok.{McpGrant, McpPolicy}
 import terret.proc.WritableTmp
 import terret.permission.{Ceiling, Permission, PermissionPolicy}
+import zio.json.*
 import zio.test.*
 import zio.{Chunk, Exit, ZIO}
 
@@ -21,12 +22,12 @@ object ConfigFileSpec extends ZIOSpecDefault:
     )
   )
 
-  private val fileOnly =
-    """terret {
+  private def fileOnly(root: Path): String =
+    s"""terret {
       |  port = 9
       |  policy = Clamp
       |  allow = "ReadWorkspace,WriteWorkspace,RunCommands,Network"
-      |  writeRoots = "/tmp/write-root"
+      |  writeRoots = ${root.toString.toJson}
       |  mcp = histos
       |}
       |""".stripMargin
@@ -36,16 +37,32 @@ object ConfigFileSpec extends ZIOSpecDefault:
     suite("config file")(
       test("a file supplies settings, and a write root is readable") {
         withHome { home =>
+          val root = home.resolve("write root \"quoted\"")
           for
-            path   <- write(home, "file.conf", fileOnly)
+            path   <- write(home, "file.conf", fileOnly(root))
             loaded <- ConfigFile.loadFrom(Some(path.toString), None, home)
           yield assertTrue(
             portOf(loaded.process.listen) == Some(9),
             loaded.process.policy == clamp,
-            loaded.process.writeRoots.map(_.path) == Chunk(Path.of("/tmp/write-root")),
-            loaded.process.readRoots.map(_.path) == Chunk(Path.of("/tmp/write-root")),
+            loaded.process.writeRoots.map(_.path) == Chunk(root),
+            loaded.process.readRoots.map(_.path) == Chunk(root),
             loaded.process.mcp == McpPolicy(Chunk(McpGrant("histos", None))),
             loaded.process.key.isEmpty,
+          )
+        }
+      },
+      test("a configured root failure propagates with its setting and path") {
+        withHome { home =>
+          for
+            cycle  <- ZIO.attempt(Files.createSymbolicLink(home.resolve("cycle"), Path.of("cycle"))).orDie
+            path   <- write(home, "root.conf", s"terret { writeRoots = ${cycle.toString.toJson} }\n")
+            result <- ConfigFile.loadFrom(Some(path.toString), None, home).either
+          yield assertTrue(
+            result.left.exists {
+              case AppFailure.Process(error) =>
+                error.render.contains("terret.writeRoots") && error.render.contains(cycle.toString)
+              case _ => false
+            }
           )
         }
       },

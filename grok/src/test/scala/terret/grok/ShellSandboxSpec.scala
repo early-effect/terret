@@ -625,7 +625,7 @@ object ShellSandboxSpec extends ZIOSpecDefault:
         !closed.contains(outsideFile.toString),
         !closedLn.contains("(allow network*)"),
         openedLn.contains("(allow network*)"),
-        closed.contains("(deny default)"),
+        closed.contains("(deny default (with message \"" + DenialTag.probe.text + "\"))"),
       ) && assertTrue(
         closed.contains("(vnode-type 7)"),
         closed.contains("(allow file-read* (literal \"/\"))"),
