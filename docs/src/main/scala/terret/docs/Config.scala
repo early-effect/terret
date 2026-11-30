@@ -16,6 +16,7 @@ import terret.app.{
   SupervisorChoice,
   WarpLocal,
 }
+import terret.config.CommandBudget
 import terret.dsh.DshConfig
 import terret.github.{GhAccess, GhCoordinates, GhGrant, GhGrantError}
 import terret.mcp.{EventPolicy, EventPolicyError}
@@ -123,6 +124,8 @@ logged. `TERRET_KEY` in the process environment is not a source.
 | `events.default` | `TERRET_EVENTS_DEFAULT` | 2 hours | Used when a ttl is omitted. |
 | `events.cap` | `TERRET_EVENTS_CAP` | 24 hours | A longer ttl, including an unbounded ttl, is the cap. |
 | `journal.limit` | `TERRET_JOURNAL_LIMIT` | 4096 | How many events one session log keeps. Past that, the oldest entries drop and the indexes that remain do not move. Zero or a negative limit is rejected. |
+| `command.timeout` | `TERRET_COMMAND_TIMEOUT` | 15 minutes | How long one sandboxed command may run. A command still running then is killed, and `terminal/wait_for_exit` returns that outcome. Zero or a negative duration is rejected. |
+| `command.stall` | `TERRET_COMMAND_STALL` | 10 minutes | How long a turn may go without new output before a `Stalled` milestone. Zero or a negative duration is rejected. |
 | `access.team` | `TERRET_ACCESS_TEAM` | unset | Cloudflare Access team hostname such as `example.cloudflareaccess.com`, with no scheme and no path. Set team, audience, and owner, or none of them. A port without all three is rejected. |
 | `access.audience` | `TERRET_ACCESS_AUDIENCE` | unset | The Access application's tag. |
 | `access.owner` | `TERRET_ACCESS_OWNER` | unset | Email address the Access JWT `email` claim must match, ignoring case. A service token is not this identity. |
@@ -449,6 +452,9 @@ activity events are on the [Events](events.html) page.
     },
     exampleValue(KeyGate.ready(Listen.Stdio, None)).assert { ready =>
       assertTrue(ready == Right(None))
+    },
+    exampleValue(CommandBudget.default).assert { budget =>
+      assertTrue(budget.command == 15.minutes, budget.stall == 10.minutes)
     },
     exampleValue(ProcessConfig.load(base).map(_.journal.limit)).assert { limit =>
       assertTrue(limit == Right(4096))

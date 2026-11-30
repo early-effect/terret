@@ -2,6 +2,8 @@ package terret.docs
 
 import specular.*
 import terret.app.{KeyGate, Listen, ProcessError, WarpLocal}
+import terret.config.CommandBudget
+import terret.grok.CommandWait
 import terret.permission.{Ceiling, Permission, PermissionPolicy}
 import zio.test.*
 
@@ -19,6 +21,25 @@ File tools resolve inside a granted root. `terret.readRoots` and `terret.writeRo
 separately, and both default to empty. `ReadWorkspace` never grants a write. The shell stays off
 unless `RunCommands` is granted. When it is, its cwd is the workspace. A host that cannot apply a
 profile refuses the command. Grok's own process is not sandboxed.
+
+### Waits
+
+An open-ended watch is refused before it starts. That is `tail -f`, `tail -F`, `tail --follow`,
+`tailf`, `watch`, `less +F`, `nohup`, `setsid`, a background `&`, `script` without a visible command,
+and `sh -c` or `bash -lc` wrapping one of those. A subshell or a brace group around one of those
+is the same watch. A shell heredoc hides its script and is refused. A shell here-string is the script.
+A shell `-c`, `eval`, or `script -c` whose script is
+itself a substitution is refused, because the text that will run is not visible. `timeout` longer
+than `terret.command.timeout` is refused too, and so is a tool wait (`block_until_ms` or `timeout_ms`)
+past that cap, of zero, or not a number. The refusal tells the model to run the command in the
+foreground and wait for the exit code. `terminal/wait_for_exit` returns that process exit code. A
+command still running when `terret.command.timeout` elapses (default 15 minutes) is killed. Completion
+is the exit status, not a matched line in a log.
+
+`monitor`, `wait_commands_or_subagents`, `wait_tasks`, `get_command_or_subagent_output`, and
+`get_task_output` are on `--disallowed-tools` whenever Closed or Clamp passes a deny list, even
+when `RunCommands` is granted. Inherit does not pass that list. A shell command on the ACP path
+is still refused, because terret owns `terminal/create`.
 
 ### Reads
 
@@ -194,6 +215,10 @@ bare repository. Hooks and `core.sshCommand` in the workspace are not used for t
 Tokens, secret-shaped keys, and email addresses are replaced with `[redacted]` before an event
 leaves the process.
 """,
+    exampleValue(CommandWait.admit("tail -F target/assembly.log | grep done", CommandBudget.default.command))
+      .assert { refused =>
+        assertTrue(refused.exists(_.explain.contains("foreground")))
+      },
     exampleValue(PermissionPolicy.Closed.ceiling).assert { cap =>
       assertTrue(cap.allow == Set(Permission.ReadWorkspace))
     },
