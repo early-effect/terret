@@ -63,6 +63,17 @@ object CommandWaitSpec extends ZIOSpecDefault:
         "env LESS=+F less target/assembly.log",
         "LESS=+F less target/assembly.log",
         "sudo env LESS='+F' less target/assembly.log",
+        "echo hi | bash",
+        "echo hi | sh",
+        "cat f.sh | bash -s",
+        "bash < f.sh",
+        "bash <f.sh",
+        "sh f.sh",
+        "bash script.sh",
+        "sh -s",
+        "bash -l script.sh",
+        "echo 'unterminated",
+        "sh -c 'tail",
       )
       assertTrue(
         refused.forall { command =>
@@ -107,7 +118,7 @@ object CommandWaitSpec extends ZIOSpecDefault:
       assertTrue(
         hidden.contains(CommandWait.WaitRefusal.Hidden),
         over.contains(CommandWait.WaitRefusal.OverCap("99999", cap)),
-        open.isEmpty,
+        open.contains(CommandWait.WaitRefusal.Hidden),
         bare.contains(CommandWait.WaitRefusal.Hidden),
         CommandWait.admit("echo done &", cap).contains(CommandWait.WaitRefusal.Background),
         CommandWait.admit("nohup echo hi", cap).contains(CommandWait.WaitRefusal.Detach("nohup")),

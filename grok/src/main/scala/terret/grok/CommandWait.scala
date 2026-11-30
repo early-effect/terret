@@ -5,10 +5,11 @@ import zio.{Chunk, Duration}
 
 /** Refuses a command that waits on a guessed string instead of a process exit.
   *
-  * An unclosed quote is left to the write scan: that command is already opaque. An unbalanced substitution, or a
-  * command nested deeper than eight shells, is refused here. A shell heredoc is refused, because its script is not in
-  * the arguments. A shell here-string is that script. A `while` or `until` that runs `sleep`, including `sleep` inside
-  * a substitution, is refused. `busybox` in front of a watch is that watch. `LESS=+F` in front of `less` is `less +F`.
+  * An unclosed quote is refused: the text is not an argument vector. A shell that reads its script from stdin or from a
+  * file is refused for the same reason. An unbalanced substitution, or a command nested deeper than eight shells, is
+  * refused here. A shell heredoc is refused, because its script is not in the arguments. A shell here-string is that
+  * script. A `while` or `until` that runs `sleep`, including `sleep` inside a substitution, is refused. `busybox` in
+  * front of a watch is that watch. `LESS=+F` in front of `less` is `less +F`.
   */
 object CommandWait:
   val deniedTools: Chunk[String] = Chunk(
@@ -93,7 +94,7 @@ object CommandWait:
     if depth > MaxDepth then Some(WaitRefusal.Hidden)
     else
       closed(command) match
-        case Line.OpenQuote => None
+        case Line.OpenQuote => Some(WaitRefusal.Hidden)
         case Line.Text      =>
           substituted(command) match
             case None                    => Some(WaitRefusal.Hidden)
@@ -292,7 +293,7 @@ object CommandWait:
         shellInput(rest) match
           case ShellParse.Hidden       => Some(WaitRefusal.Hidden)
           case ShellParse.Script(text) => admitAt(text, cap, depth + 1)
-          case ShellParse.Absent       => None
+          case ShellParse.Absent       => Some(WaitRefusal.Hidden)
 
   /** A here-string is the script. A heredoc is not on the command line. */
   private def shellInput(rest: List[String]): ShellParse =
@@ -580,10 +581,7 @@ object CommandWait:
         built: StringBuilder,
         found: List[String],
     ): Option[(String, List[String])] =
-      if index >= raw.length then
-        mode match
-          case Quote.None => Some((built.toString, found.reverse))
-          case _          => Some((built.toString, found.reverse))
+      if index >= raw.length then Some((built.toString, found.reverse))
       else
         val ch = raw.charAt(index)
         mode match
@@ -681,10 +679,7 @@ object CommandWait:
 
   private def split(raw: String): Split =
     def go(index: Int, mode: Quote, built: StringBuilder, acc: List[String]): Split =
-      if index >= raw.length then
-        mode match
-          case Quote.None => Split.Parts(flush(built, acc).reverse)
-          case _          => Split.Parts(flush(built, acc).reverse)
+      if index >= raw.length then Split.Parts(flush(built, acc).reverse)
       else
         val ch = raw.charAt(index)
         mode match
