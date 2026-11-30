@@ -25,12 +25,21 @@ object TurnProgressSpec extends ZIOSpecDefault:
         "command" -> "echo ghp_abcdefghijklmnopqrstuvwxyz",
         "output"  -> "secret file body",
       )
+      val longCommand =
+        "./histos test grok --only terret.grok.PermissionChoiceSpec " + ("a" * 80)
+      val long = started(
+        ToolName("run_terminal_command"),
+        "command" -> longCommand,
+      )
       assertTrue(
         TurnProgress.phrase(read.call) == "reading NOTES.md",
         !TurnProgress.phrase(read.call).contains("secret"),
         TurnProgress.phrase(ran.call) == "ran echo [redacted]",
         !TurnProgress.phrase(ran.call).contains("ghp_"),
         !TurnProgress.phrase(ran.call).contains("secret file body"),
+        TurnProgress.phrase(long.call) == "ran ./histos test",
+        !TurnProgress.phrase(long.call).contains("--only"),
+        !TurnProgress.phrase(long.call).contains("PermissionChoiceSpec"),
       )
     },
     test("progress waits out the interval, then one summary covers the window") {
@@ -78,6 +87,40 @@ object TurnProgressSpec extends ZIOSpecDefault:
         rows.lastOption match
           case Some(Event.Progress(text, _)) => text == "ran ./histos test"
           case _                             => false,
+      )
+    },
+    test("a later window names the new call and not the earlier one") {
+      val read = started(ToolName("read_file"), "path" -> "NOTES.md")
+      val ran  = started(
+        ToolName("run_terminal_command"),
+        "command" -> "./histos test grok --only terret.grok.PermissionChoiceSpec",
+      )
+      val events =
+        ZStream.succeed(read) ++
+          ZStream.fromZIO(
+            ZIO.sleep(zio.Duration.fromMillis(interval.toMillis + 1.minute.toMillis)) *> ZIO.succeed(ran)
+          ) ++
+          ZStream.never
+      for
+        fiber <- TurnProgress.attach(events, interval).take(4).runCollect.fork
+        _     <- (ZIO.yieldNow *> TestClock.sleeps).repeatUntil(_.nonEmpty)
+        _     <- TestClock.adjust(interval)
+        _     <- (ZIO.yieldNow *> TestClock.sleeps).repeatUntil(_.nonEmpty)
+        _     <- TestClock.adjust(1.minute)
+        _     <- (ZIO.yieldNow *> TestClock.sleeps).repeatUntil(_.nonEmpty)
+        _     <- TestClock.adjust(4.minutes)
+        rows  <- fiber.join
+      yield assertTrue(
+        rows.length == 4,
+        rows.headOption.contains(read),
+        rows.lift(1) match
+          case Some(Event.Progress(text, _)) => text == "reading NOTES.md"
+          case _                             => false,
+        rows.lift(2).contains(ran),
+        rows.lastOption match
+          case Some(Event.Progress(text, _)) =>
+            text == "ran ./histos test" && !text.contains("NOTES") && !text.contains("--only")
+          case _ => false,
       )
     },
     test("progress is a milestone keyed by its time") {

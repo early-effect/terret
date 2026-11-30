@@ -11,8 +11,9 @@ import java.time.Instant
 
 /** Emits `Event.Progress` at most once per `interval` while tool calls are happening.
   *
-  * The text names those calls. It does not include file contents or command output. A quiet window emits nothing. A
-  * progress event does not by itself keep the next window active.
+  * The text names those calls. A command shows its program and its subcommand. Notes from one window are dropped after
+  * that window emits, so a later window does not repeat them. The text does not include file contents or command
+  * output. A quiet window emits nothing. A progress event does not by itself keep the next window active.
   */
 object TurnProgress:
   private val ArgLimit = 80
@@ -25,8 +26,10 @@ object TurnProgress:
     val body = argument(call.input).fold(name) { value =>
       name match
         case "read_file" | "read"   => s"reading $value"
-        case "run_terminal_command" => s"ran $value"
-        case other                  => s"$other $value"
+        case "run_terminal_command" =>
+          val shown = commandHead(value)
+          if shown.isEmpty then name else s"ran $shown"
+        case other => s"$other $value"
     }
     Redact.text(clip(body))
 
@@ -61,12 +64,14 @@ object TurnProgress:
       ZIO.clockWith(_.instant).flatMap { now =>
         val wait = remaining(seen, now, interval)
         ZIO.sleep(wait) *> active.getAndSet(false).flatMap { happened =>
-          notes.get.flatMap { found =>
-            ZIO.clockWith(_.instant).flatMap { at =>
-              last.set(at) *> {
-                if happened && found.nonEmpty then ZIO.succeed(Event.Progress(summary(found), at))
-                else due(last, notes, active, interval)
-              }
+          ZIO.clockWith(_.instant).flatMap { at =>
+            last.set(at) *> {
+              if !happened then due(last, notes, active, interval)
+              else
+                notes.modify(found => (found, Nil)).flatMap { found =>
+                  if found.nonEmpty then ZIO.succeed(Event.Progress(summary(found), at))
+                  else due(last, notes, active, interval)
+                }
             }
           }
         }
@@ -84,6 +89,13 @@ object TurnProgress:
 
   private def text(obj: Json.Obj, name: String): Option[String] =
     obj.fields.collectFirst { case (key, Json.Str(value)) if key == name && value.nonEmpty => value }
+
+  /** The program and the subcommand. The rest of the command line stays out of the notice. */
+  private def commandHead(raw: String): String =
+    val line = raw.indexOf('\n') match
+      case -1  => raw
+      case cut => raw.substring(0, cut)
+    line.trim.split("\\s+").toList.filter(_.nonEmpty).take(2).mkString(" ")
 
   private def oneLine(raw: String): String =
     val line = raw.indexOf('\n') match
