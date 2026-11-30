@@ -35,6 +35,7 @@ object AcpTerminalSpec extends ZIOSpecDefault:
           refusals <- Ref.make(Map.empty[String, String])
           printed  <- Ref.make(Map.empty[String, String])
           cancel   <- Ref.make(false)
+          helpers  <- Helpers.make
           root     <- ZIO.fromEither(Workspace.from("/work")).orDieWith(_ => new IllegalArgumentException("workspace"))
           scope = AcpTurn.Scope(
             PermissionPolicy.Closed,
@@ -52,6 +53,8 @@ object AcpTerminalSpec extends ZIOSpecDefault:
             parked,
             terms,
             budget,
+            helpers,
+            _ => ZIO.unit,
           )
           fiber <- AcpTerminal
             .answer(
