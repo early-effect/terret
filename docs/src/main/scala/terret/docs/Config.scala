@@ -41,9 +41,68 @@ import java.nio.file.Path
 object Config extends DocSpec:
   def doc = page("Config")(
     md"""
-Keys live under `terret`. A dotted key is also an environment variable: `terret.journal.limit`
-is `TERRET_JOURNAL_LIMIT`. Nothing in this config is a secret. The secret itself is not a
-config value and is not an environment variable of the start script.
+Settings are read once, when the process starts. There is no file watcher. Edit the file, then
+restart.
+
+The default file is `~/.config/terret/terret.conf`. That path is `user.home` joined with
+`.config/terret/terret.conf`. A missing default file is empty, and the defaults below apply.
+`--config <path>` or `TERRET_CONFIG` selects another file. An explicit path that is missing is a
+startup error. A value of the wrong type is a startup error that names the key, including when an
+environment variable sets that same key.
+
+Environment variables override the file. The file overrides the defaults. A dotted key is the
+environment variable: `terret.journal.limit` is `TERRET_JOURNAL_LIMIT`.
+
+Paths in the file are absolute and normalized. A `~` is not expanded, in a value or in
+`--config`. `~/work` is a relative path and is rejected. The launch script exports no `TERRET_*`
+variables. It sets `PATH` and `JAVA_HOME`, then `exec`s terret. `examples/terret-serve` is that
+script. `examples/terret.conf` is a filled-in file.
+
+Nothing in this config is a secret. The events key is not a file value and not an environment
+variable of the start script. `key.service` and `key.account` name the keychain item. Unset grants
+stay denied: `mcp`, `network`, and `gh` are empty unless the file or the environment sets them.
+`policy` defaults to `Closed`.
+
+After a change, from a shell that is not a child of the job:
+
+```sh
+launchctl kickstart -k gui/$$(id -u)/rocks.earlyeffect.terret
+```
+
+That is the restart. The new process reads the file. A session under the job dies with it, so that
+session uses `scripts/terret-restart`, which detaches first. `./histos run app -- restart` is the
+in-process supervisor. With `supervisor` left at `none` it does not call launchd.
+
+```hocon
+terret {
+  listen = http
+  host = "127.0.0.1"
+  port = 8080
+  harness = grok
+  policy = Closed
+  allow = ""
+  # root = "/absolute/workspace"
+  readRoots = ""
+  writeRoots = ""
+  mcp = ""
+  network = ""
+  gh = ""
+  # github.repo = "owner/name"
+  # key.service = "keychain-service"
+  # key.account = "keychain-account"
+  events {
+    verification = Skip
+    floor = "1 minute"
+    default = "2 hours"
+    cap = "24 hours"
+  }
+  journal {
+    limit = 4096
+  }
+  # grok.config = "/absolute/home/.grok/config.toml"
+  supervisor = none
+}
+```
 
 ## Listen and harness
 
@@ -70,11 +129,11 @@ An empty version is rejected. A relative root is rejected.
 | --- | --- | --- | --- |
 | `policy` | `TERRET_POLICY` | `Closed` | `Closed`, `Inherit`, or `Clamp`. |
 | `allow` | `TERRET_ALLOW` | empty | Permission names for `Clamp`. `Closed` and `Inherit` ignore `allow`. |
-| `root` | `TERRET_ROOT` | unset | Optional absolute workspace root. A relative root is rejected. |
-| `readRoots` | | empty | Comma-separated absolute paths granted for reads besides the session workspace. |
-| `writeRoots` | | empty | Comma-separated absolute paths granted for writes besides the session workspace. |
+| `root` | `TERRET_ROOT` | unset | Optional absolute workspace root. A relative root is rejected. `~` is not expanded. |
+| `readRoots` | `TERRET_READROOTS` | empty | Comma-separated absolute paths granted for reads besides the session workspace. Every write root is included. |
+| `writeRoots` | `TERRET_WRITEROOTS` | empty | Comma-separated absolute paths granted for writes besides the session workspace. Each one is readable. |
 
-A read root does not grant writes, and a write root does not grant reads. When `RunCommands`
+A read root does not grant writes. A write root is always readable. When `RunCommands`
 is granted, the shell cwd is the workspace. A command terret starts is confined to the workspace
 and these roots: reads use the workspace and `readRoots`, and writes use the workspace and
 `writeRoots` only when `WriteWorkspace` is granted. The [Security](security.html) page covers that
@@ -145,7 +204,7 @@ and `open`).
 
 | Key | Env | Default | Meaning |
 | --- | --- | --- | --- |
-| `grok.config` | `TERRET_GROK_CONFIG` | `~/.grok/config.toml` | The file whose `[model.<name>]` tables name the models `open` may request. An empty path is rejected. Nested tables and the `[models]` settings table are not names. The file is read when `open` names a model. |
+| `grok.config` | `TERRET_GROK_CONFIG` | `user.home` joined with `.grok/config.toml` | The file whose `[model.<name>]` tables name the models `open` may request. An empty path is rejected. A `~` written in the file is not expanded. Nested tables and the `[models]` settings table are not names. The file is read when `open` names a model. |
 | `supervisor` | `TERRET_SUPERVISOR` | `none` | `launchd`, `foreground`, or `none`. `none` does not call a service manager. |
 | `launchd.labels` | `TERRET_LAUNCHD_LABELS` | unset | Comma-separated launchd job labels. There is no built-in job label. `launchd` also needs `launchd.plistDir`. |
 | `foreground.command` | | unset | One executable path for the `foreground` supervisor. |
@@ -233,6 +292,14 @@ activity events are on the [Events](events.html) page.
           )
         )
       },
+    exampleValue(
+      ProcessConfig.load(base.copy(writeRoots = Some("/tmp/write"))).map(_.readRoots.map(_.path))
+    ).assert { roots =>
+      assertTrue(roots == Right(Chunk(Path.of("/tmp/write"))))
+    },
+    exampleValue(ProcessConfig.load(base.copy(root = Some("~/.grok")))).assert { loaded =>
+      assertTrue(loaded == Left(ProcessError.Workspace(WorkspaceError.Relative("~/.grok"))))
+    },
     exampleValue(
       ProcessConfig.load(base.copy(mcp = Some("histos:version"))).map(_.mcp)
     ).assert { policy =>

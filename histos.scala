@@ -93,6 +93,7 @@ object build extends HistosBuild:
         zio,
         zioStreams,
         zioJson,
+        dep"dev.zio::zio-config-typesafe:4.1.0",
         dep"rocks.earlyeffect::heddle:0.16.0-SNAPSHOT",
         dep"rocks.earlyeffect::heddle-mcp:0.16.0-SNAPSHOT",
         dep"rocks.earlyeffect::ascent-html:0.10.0",
