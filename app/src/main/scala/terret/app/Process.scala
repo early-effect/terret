@@ -7,6 +7,7 @@ import heddle.route.Routes
 import heddle.server.Port
 import terret.Terret
 import terret.config.TerretConfig
+import terret.session.SessionIndex
 import terret.harness.Harness
 import terret.hooks.Hooks
 import terret.model.ModelCatalog
@@ -14,7 +15,7 @@ import terret.app.watch.{CsrfTokens, Steer, WatchRoutes, WatchStreams}
 import terret.github.Gh
 import terret.mcp.{EventKeep, EventsKey, MilestoneEvents, Served, TerretMcp}
 import terret.milestone.{MilestoneGate, Milestones}
-import zio.{Chunk, Scope, ULayer, ZIO, ZLayer}
+import zio.{Chunk, Scope, UIO, ULayer, ZIO, ZLayer}
 
 object Process:
   def listen(
@@ -127,6 +128,11 @@ object Process:
         .mapError(ProcessError.Server(_))
     yield server
 
+  private def sessionsOf(config: ProcessConfig): UIO[SessionIndex] =
+    (config.harness, config.state) match
+      case (ProcessHarness.Grok(_), Some(dir)) => SessionIndex.file(SessionFiles.file(dir))
+      case _                                   => ZIO.succeed(SessionIndex.empty)
+
   private def assemble(
       config: ProcessConfig,
       harness: Harness,
@@ -135,6 +141,7 @@ object Process:
     for
       key     <- loadKey(config)
       catalog <- ZIO.service[ModelCatalog]
+      index   <- sessionsOf(config)
       terret  <- Terret.make(
         harness,
         TerretConfig(config.policy, config.root),
@@ -143,6 +150,7 @@ object Process:
         catalog,
         config.budget.stall,
         config.budget.progress,
+        index,
       )
       surface <- ToolRuntime.make(config)
       gh      <- ZIO.service[Gh].provide(Gh.live(config.root.map(_.path)))

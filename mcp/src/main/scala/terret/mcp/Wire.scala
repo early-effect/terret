@@ -204,6 +204,10 @@ enum JobFailure derives Schema, JsonCodec:
   case GhTooLarge
   case WorktreeRefused(problem: WireWorktree)
   case WorktreeFailed
+  case BadResume
+  case SessionsUnreadable
+  case SessionsUnwritable
+  case SessionsMalformed
 
 object JobFailure:
   def from(error: TerretError): JobFailure =
@@ -220,6 +224,12 @@ object JobFailure:
           case CatalogError.Unreadable(path)      => ModelsUnreadable(path)
           case CatalogError.Malformed(path, line) => ModelsMalformed(path, line)
       case TerretError.Worktree(error) => worktree(error)
+      case TerretError.BadResume       => BadResume
+      case TerretError.Sessions(error) =>
+        error match
+          case terret.session.SessionIndexError.Unreadable => SessionsUnreadable
+          case terret.session.SessionIndexError.Unwritable => SessionsUnwritable
+          case terret.session.SessionIndexError.Malformed  => SessionsMalformed
 
   private def worktree(error: WorktreeError): JobFailure =
     error match
@@ -334,6 +344,7 @@ final case class OpenJob(
     allow: Chunk[Permission],
     model: Option[String] = None,
     worktree: Option[OpenWorktree] = None,
+    resume: Option[String] = None,
 ) derives Schema,
       JsonCodec
 

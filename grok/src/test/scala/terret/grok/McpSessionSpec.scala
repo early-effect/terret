@@ -42,8 +42,9 @@ object McpSessionSpec extends ZIOSpecDefault:
               any[McpPolicy],
               any[NetworkPolicy],
               any[Option[ModelKey]],
+              any[Option[terret.session.SessionId]],
             )
-          ) { (_, _, _, _, _, _) =>
+          ) { (_, _, _, _, _, _, _) =>
             opened.set(true) *> ZIO.succeed(pipe)
           }
           _       <- stub[RpcPipe](_.read)(ZIO.succeed(None))
@@ -91,8 +92,9 @@ object McpSessionSpec extends ZIOSpecDefault:
           any[McpPolicy],
           any[NetworkPolicy],
           any[Option[ModelKey]],
+          any[Option[terret.session.SessionId]],
         )
-      ) { (_, _, _, _, _, _) =>
+      ) { (_, _, _, _, _, _, _) =>
         ZIO.succeed(pipe)
       }
       _       <- stub[RpcPipe](_.read)(pull(pending))

@@ -91,7 +91,7 @@ final class GrokHarness private (
     require(id).flatMap { slot =>
       release(id, slot) *>
         ZIO.foreachDiscard(slot.pipe) { pipe =>
-          pipe.write(Wire.notify("session/cancel", Json.Obj("sessionId" -> Json.Str(id.value)))).ignore
+          pipe.write(Wire.notify("session/cancel", Json.Obj("sessionId" -> Json.Str(slot.grok.value)))).ignore
         }
     }
 
@@ -109,7 +109,7 @@ final class GrokHarness private (
         release(id, slot) *>
           slot.terminals.shutdown *>
           ZIO.foreachDiscard(slot.pipe) { pipe =>
-            pipe.write(Wire.notify("session/cancel", Json.Obj("sessionId" -> Json.Str(id.value)))).ignore *>
+            pipe.write(Wire.notify("session/cancel", Json.Obj("sessionId" -> Json.Str(slot.grok.value)))).ignore *>
               pipe.close
           }
       }
@@ -155,6 +155,7 @@ final class GrokHarness private (
               bound.sandbox,
               bound.terminals,
               helpers,
+              id,
             )
             .copy(network = network, model = model, grants = grants),
         )
@@ -198,6 +199,7 @@ final class GrokHarness private (
                 bound.sandbox,
                 bound.terminals,
                 helpers,
+                id,
               )
               .copy(
                 pipe = Some(pipe),
@@ -210,6 +212,51 @@ final class GrokHarness private (
           )
         )
       yield id
+    }
+
+  override def attach(
+      session: SessionId,
+      grok: SessionId,
+      workspace: Workspace,
+      ceiling: Ceiling,
+      policy: PermissionPolicy,
+      model: Option[ModelKey],
+  ): IO[HarnessFailure, Unit] =
+    sessions.get.flatMap { rows =>
+      if rows.contains(session) then ZIO.unit
+      else
+        for
+          network    <- hosts.load
+          names      <- Ref.make(Map.empty[String, ToolName])
+          refusals   <- Ref.make(Map.empty[String, String])
+          printed    <- Ref.make(Map.empty[String, String])
+          hostCancel <- Ref.make(false)
+          helpers    <- Helpers.make
+          bound      <- bindSession
+          _          <- journal.open(session)
+          _          <- sessions.update { current =>
+            if current.contains(session) then current
+            else
+              current.updated(
+                session,
+                GrokHarness.Slot
+                  .empty(
+                    workspace,
+                    ceiling,
+                    policy,
+                    names,
+                    refusals,
+                    printed,
+                    hostCancel,
+                    bound.sandbox,
+                    bound.terminals,
+                    helpers,
+                    grok,
+                  )
+                  .copy(prompted = true, network = network, model = model, grants = mcp),
+              )
+          }
+        yield ()
     }
 
   private def handshake(pipe: RpcPipe, workspace: Workspace, servers: Chunk[McpServer]): IO[HarnessFailure, Json] =
@@ -267,16 +314,19 @@ final class GrokHarness private (
       .tap(append(id, _))
 
   private def turn(id: SessionId, slot: GrokHarness.Slot, prompt: Prompt): ZStream[Any, HarnessFailure, Event] =
-    slot.pipe match
-      case None       => cliTurn(id, slot, prompt)
-      case Some(pipe) => acpTurn(id, prompt, pipe, slot)
+    config.transport match
+      case GrokTransport.Cli => cliTurn(id, slot, prompt)
+      case _                 =>
+        slot.pipe match
+          case Some(pipe) => acpTurn(id, prompt, pipe, slot)
+          case None       => resumed(id, slot, prompt)
 
   private def cliTurn(id: SessionId, slot: GrokHarness.Slot, prompt: Prompt): ZStream[Any, HarnessFailure, Event] =
     ZStream.unwrapScoped {
       val argv =
         Launch.cli(
           config,
-          id,
+          slot.grok,
           prompt,
           slot.prompted,
           slot.policy,
@@ -301,10 +351,55 @@ final class GrokHarness private (
     ZStream.unwrap {
       nextId(id).map { number =>
         val expect = Json.Num(BigDecimal(number))
-        ZStream.fromZIO(pipe.write(Wire.request(number, "session/prompt", promptBody(id, prompt)))) *>
+        ZStream.fromZIO(pipe.write(Wire.request(number, "session/prompt", promptBody(slot, prompt)))) *>
           AcpTurn.prompt(pipe, expect, scope(id, slot))
       }
     }
+
+  private def resumed(
+      id: SessionId,
+      slot: GrokHarness.Slot,
+      prompt: Prompt,
+  ): ZStream[Any, HarnessFailure, Event] =
+    ZStream.unwrap(openResumed(id, slot).map(pipe => acpTurn(id, prompt, pipe, slot)))
+
+  private def openResumed(id: SessionId, slot: GrokHarness.Slot): IO[HarnessFailure, RpcPipe] =
+    scope.extend {
+      for
+        loaded <- catalog.load(slot.workspace).mapError(_ => HarnessFailure.Protocol(ProtocolFault.Malformed))
+        passed = slot.grants.granted(loaded)
+        pipe <- acp.open(
+          slot.workspace,
+          slot.policy,
+          slot.ceiling,
+          slot.grants,
+          slot.network,
+          slot.model,
+          Some(slot.grok),
+        )
+        _ <- loadSession(id, pipe, slot.copy(mcpServers = passed)).tapError(_ => pipe.close)
+        _ <- sessions.update { rows =>
+          rows.get(id) match
+            case None          => rows
+            case Some(current) => rows.updated(id, current.copy(pipe = Some(pipe), nextId = 3, mcpServers = passed))
+        }
+      yield pipe
+    }
+
+  private def loadSession(id: SessionId, pipe: RpcPipe, slot: GrokHarness.Slot): IO[HarnessFailure, Unit] =
+    for
+      _ <- pipe.write(Wire.request(1, "initialize", AcpOpen.initialize))
+      _ <- AcpTurn.await(pipe, 1)
+      _ <- pipe.write(Wire.request(2, "session/load", loadBody(slot)))
+      _ <- AcpTurn.load(pipe, Json.Num(BigDecimal(2)), scope(id, slot)).runDrain
+    yield ()
+
+  private def loadBody(slot: GrokHarness.Slot): Json =
+    Json.Obj(
+      "sessionId"  -> Json.Str(slot.grok.value),
+      "cwd"        -> Json.Str(slot.workspace.path.toString),
+      "mcpServers" -> McpServer.encodeAll(slot.mcpServers),
+    )
 
   private def reload(
       id: SessionId,
@@ -314,7 +409,7 @@ final class GrokHarness private (
     nextId(id).map { number =>
       val expect = Json.Num(BigDecimal(number))
       val body   = Json.Obj(
-        "sessionId"  -> Json.Str(id.value),
+        "sessionId"  -> Json.Str(slot.grok.value),
         "cwd"        -> Json.Str(slot.workspace.path.toString),
         "mcpServers" -> McpServer.encodeAll(slot.mcpServers),
       )
@@ -322,9 +417,9 @@ final class GrokHarness private (
         AcpTurn.load(pipe, expect, scope(id, slot))
     }
 
-  private def promptBody(id: SessionId, prompt: Prompt): Json =
+  private def promptBody(slot: GrokHarness.Slot, prompt: Prompt): Json =
     Json.Obj(
-      "sessionId" -> Json.Str(id.value),
+      "sessionId" -> Json.Str(slot.grok.value),
       "prompt"    -> Json.Arr(Json.Obj("type" -> Json.Str("text"), "text" -> Json.Str(prompt.text))),
     )
 
@@ -407,6 +502,7 @@ object GrokHarness:
       sandbox: ShellSandbox,
       terminals: ShellTerminals,
       helpers: Helpers,
+      grok: SessionId,
       mcpServers: Chunk[McpServer] = Chunk.empty,
       network: NetworkPolicy = NetworkPolicy.empty,
       model: Option[ModelKey] = None,
@@ -425,6 +521,7 @@ object GrokHarness:
         sandbox: ShellSandbox,
         terminals: ShellTerminals,
         helpers: Helpers,
+        grok: SessionId,
     ): Slot =
       Slot(
         workspace,
@@ -440,6 +537,7 @@ object GrokHarness:
         sandbox = sandbox,
         terminals = terminals,
         helpers = helpers,
+        grok = grok,
       )
 
   def make(

@@ -9,13 +9,15 @@ import terret.hooks.Hooks
 import terret.memory.{InMemory, Script}
 import terret.permission.{Ceiling, Permission, PermissionPolicy}
 import terret.prompt.Prompt
-import terret.session.{Session, SessionId, SessionState}
+import terret.session.{Session, SessionId, SessionIndex, SessionState}
 import terret.workspace.Workspace
 import zio.json.ast.Json
 import zio.stream.ZStream
 import zio.test.*
 import zio.{Chunk, Promise, Ref, Scope, ZIO, ZLayer}
 import zio.durationInt
+
+import java.nio.file.{Files, Path}
 
 object TerretSpec extends ZIOSpecDefault:
   private val readCall = ToolCall(CallId("c1"), ToolName("read"), Json.Str("body"))
@@ -377,7 +379,56 @@ object TerretSpec extends ZIOSpecDefault:
         ModelCatalog.emptyLayer,
       )
     },
+    test("a restart runs the stored session, and resume reopens that grok id") {
+      ZIO.scoped {
+        for
+          dir       <- scratch
+          index     <- SessionIndex.file(dir.resolve(SessionIndex.FileName))
+          memory    <- InMemory.make(Script.echo)
+          terret    <- Terret.make(memory, TerretConfig.closed, Hooks.identity, index = index)
+          root      <- workspace("/work")
+          session   <- terret.open(root, Ceiling.all)
+          bound     <- terret.open(root, resume = Some("grok-session-9"))
+          stored    <- index.get(session.id)
+          linked    <- index.byGrok(SessionId("grok-session-9"))
+          blank     <- terret.open(root, resume = Some(" ")).either
+          again     <- InMemory.make(Script.echo)
+          restarted <- Terret.make(again, TerretConfig.closed, Hooks.identity, index = index)
+          ran       <- restarted.start(session.id, Prompt("continue"))
+          seen      <- again.applied(session.id)
+          reopened  <- restarted.open(root, resume = Some("grok-session-9"))
+          missing   <- restarted.start(SessionId("missing"), Prompt("no")).either
+        yield assertTrue(
+          stored.exists(row => row.grok == session.id && row.workspace == root && row.allow == Ceiling.closed),
+          linked.exists(row => row.session == bound.id && row.grok == SessionId("grok-session-9")),
+          bound.id != SessionId("grok-session-9"),
+          blank == Left(TerretError.BadResume),
+          ran.id == session.id,
+          seen.workspace == root,
+          seen.ceiling == Ceiling.closed,
+          reopened.id == bound.id,
+          missing == Left(TerretError.UnknownSession(SessionId("missing"))),
+        )
+      }
+    },
   )
+
+  private def scratch: ZIO[Scope, Nothing, Path] =
+    ZIO.acquireRelease(
+      ZIO.attempt {
+        val root = Path.of("target")
+        Files.createDirectories(root)
+        Files.createTempDirectory(root, "terret-sessions")
+      }.orDie
+    )(dir => ZIO.attempt(remove(dir)).ignore)
+
+  private def remove(dir: Path): Unit =
+    if Files.isDirectory(dir) then
+      val children = Files.list(dir)
+      try children.forEach(child => remove(child))
+      finally children.close()
+    Files.deleteIfExists(dir)
+    ()
 
   private def workspace(raw: String) =
     ZIO.fromEither(Workspace.from(raw).left.map(TerretError.WorkspaceInvalid(_)))

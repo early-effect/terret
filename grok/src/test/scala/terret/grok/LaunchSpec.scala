@@ -72,6 +72,9 @@ object LaunchSpec extends ZIOSpecDefault:
           "grok-4.7",
         ),
         stdio.rendered == Chunk("grok", "--model", "grok-4.7", "agent", "stdio"),
+        Launch
+          .stdio(GrokConfig.stdio, PermissionPolicy.Inherit, Ceiling.all, resume = Some(id))
+          .rendered == Chunk("grok", "--resume", id.value, "agent", "stdio"),
         !plain.args.contains("--model"),
       )
     },

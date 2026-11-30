@@ -7,8 +7,10 @@ import terret.prompt.Prompt
 import terret.session.SessionId
 import terret.transcript.{Entry, Page, Transcript}
 import terret.workspace.Workspace
+import scala.annotation.unused
+
 import zio.stream.ZStream
-import zio.{IO, UIO}
+import zio.{IO, UIO, ZIO}
 
 trait Harness:
   def open(
@@ -18,6 +20,18 @@ trait Harness:
       model: Option[ModelKey] = None,
       tools: SessionTools = SessionTools.Unset,
   ): IO[HarnessFailure, SessionId]
+
+  /** Remember a session that already has a Grok id. The next prompt spawns grok. This does not. */
+  def attach(
+      @unused session: SessionId,
+      @unused grok: SessionId,
+      @unused workspace: Workspace,
+      @unused ceiling: Ceiling,
+      @unused policy: PermissionPolicy,
+      @unused model: Option[ModelKey],
+  ): IO[HarnessFailure, Unit] =
+    ZIO.fail(HarnessFailure.Protocol(ProtocolFault.Incomplete))
+
   def prompt(id: SessionId, prompt: Prompt): ZStream[Any, HarnessFailure, Event]
   def resume(id: SessionId): ZStream[Any, HarnessFailure, Event]
   def transcript(id: SessionId): IO[HarnessFailure, Transcript]

@@ -53,8 +53,26 @@ final class InMemory private (
       uuid <- Random.nextUUID
       id = SessionId.trusted(uuid.toString)
       _ <- journal.open(id)
-      _ <- sessions.update(_.updated(id, InMemory.Slot(workspace, ceiling, policy, model, tools)))
+      _ <- sessions.update(_.updated(id, InMemory.Slot(workspace, ceiling, policy, model, tools, id)))
     yield id
+
+  override def attach(
+      session: SessionId,
+      grok: SessionId,
+      workspace: Workspace,
+      ceiling: Ceiling,
+      policy: PermissionPolicy,
+      model: Option[ModelKey],
+  ): IO[HarnessFailure, Unit] =
+    sessions.get.flatMap { rows =>
+      if rows.contains(session) then ZIO.unit
+      else
+        journal.open(session) *>
+          sessions.update { current =>
+            if current.contains(session) then current
+            else current.updated(session, InMemory.Slot(workspace, ceiling, policy, model, SessionTools.Unset, grok))
+          }
+    }
 
   def prompt(id: SessionId, prompt: Prompt): ZStream[Any, HarnessFailure, Event] =
     ZStream.unwrap {
@@ -121,6 +139,7 @@ object InMemory:
       policy: PermissionPolicy,
       model: Option[ModelKey],
       tools: SessionTools,
+      grok: SessionId,
   )
 
   def make(script: Script, milestones: MilestoneSink = MilestoneSink.discard): UIO[InMemory] =

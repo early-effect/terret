@@ -40,10 +40,12 @@ object Launch:
       mcp: McpPolicy = McpPolicy.empty,
       network: NetworkPolicy = NetworkPolicy.empty,
       model: Option[ModelKey] = None,
+      resume: Option[SessionId] = None,
   ): Argv =
+    val prior = resume.fold(Chunk.empty[String])(id => Chunk("--resume", id.value))
     Argv(
       config.command,
-      modelArg(model) ++ flags(config, policy, ceiling, mcp, network) ++ Chunk("agent", "stdio"),
+      prior ++ modelArg(model) ++ flags(config, policy, ceiling, mcp, network) ++ Chunk("agent", "stdio"),
     )
 
   private def modelArg(model: Option[ModelKey]): Chunk[String] =

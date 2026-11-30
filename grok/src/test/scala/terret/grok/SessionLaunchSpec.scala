@@ -291,6 +291,7 @@ object SessionLaunchSpec extends ZIOSpecDefault:
         mcp: McpPolicy,
         network: NetworkPolicy,
         model: Option[ModelKey] = None,
+        resume: Option[terret.session.SessionId] = None,
     ): ZIO[Scope, HarnessFailure, RpcPipe] =
       ZIO.fail(HarnessFailure.Protocol(ProtocolFault.Incomplete))
 end SessionLaunchSpec

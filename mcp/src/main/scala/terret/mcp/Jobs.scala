@@ -72,6 +72,10 @@ private[mcp] object Jobs:
       ErrorCase[JobFailure.GhTooLarge.type](Status.BadGateway),
       ErrorCase[JobFailure.WorktreeRefused](Status.BadRequest),
       ErrorCase[JobFailure.WorktreeFailed.type](Status.BadGateway),
+      ErrorCase[JobFailure.BadResume.type](Status.BadRequest),
+      ErrorCase[JobFailure.SessionsUnreadable.type](Status.BadGateway),
+      ErrorCase[JobFailure.SessionsUnwritable.type](Status.BadGateway),
+      ErrorCase[JobFailure.SessionsMalformed.type](Status.BadGateway),
     )
 
   private val openSummary =
@@ -79,7 +83,9 @@ private[mcp] object Jobs:
       "and a grok process terret spawns is started with --model. An unknown name fails and lists the known keys. " +
       "The result reports the chosen model. Omit model to keep grok's default. " +
       "worktree is optional, with a branch and a base ref. Terret creates <repo>-<slug> beside the repository, " +
-      "under the configured root, and opens that worktree. main, master, and the default branch are refused."
+      "under the configured root, and opens that worktree. main, master, and the default branch are refused. " +
+      "resume is an optional Grok session id. When set, the session continues that conversation, and a later run " +
+      "starts grok with --resume and that id."
 
   private val open =
     fallible(Endpoint.post("sessions").in[OpenJob].out[Opened])
@@ -212,7 +218,7 @@ private[mcp] object Jobs:
     for
       workspace <- workspaceOf(job.workspace)
       session   <- terret
-        .open(workspace, Ceiling(job.allow.toSet), job.model, worktree = job.worktree.map(asked))
+        .open(workspace, Ceiling(job.allow.toSet), job.model, worktree = job.worktree.map(asked), resume = job.resume)
         .mapError(JobFailure.from)
     yield Opened(
       session.id.value,

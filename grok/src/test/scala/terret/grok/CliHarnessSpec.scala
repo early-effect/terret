@@ -196,6 +196,28 @@ object CliHarnessSpec extends ZIOSpecDefault:
         yield assertTrue(spawned.lift(0).exists(_.argv == expected.rendered))
       }
     },
+    test("an attached session resumes the grok id") {
+      val grokId = terret.session.SessionId("22222222-2222-2222-2222-222222222222")
+      val id     = terret.session.SessionId("33333333-3333-3333-3333-333333333333")
+      ZIO.scoped {
+        for
+          calls   <- Ref.make(Chunk.empty[SpawnCall])
+          harness <- GrokHarness.make(GrokConfig.cli, recording(ndjson, 0, calls), dead, sandbox = ShellSandbox.missing)
+          root    <- workspace
+          _       <- harness.attach(id, grokId, root, Ceiling.closed, PermissionPolicy.Closed, None)
+          _       <- harness.prompt(id, Prompt("next")).runDrain
+          spawned <- calls.get
+          expected = Launch.cli(
+            GrokConfig.cli,
+            grokId,
+            Prompt("next"),
+            resume = true,
+            PermissionPolicy.Closed,
+            Ceiling.closed,
+          )
+        yield assertTrue(spawned.lift(0).exists(_.argv == expected.rendered))
+      }
+    },
     test("a non-json line is malformed") {
       ZIO.scoped {
         for
@@ -225,6 +247,7 @@ object CliHarnessSpec extends ZIOSpecDefault:
         mcp: McpPolicy,
         network: NetworkPolicy,
         model: Option[ModelKey] = None,
+        resume: Option[terret.session.SessionId] = None,
     ): ZIO[Scope, HarnessFailure, RpcPipe] =
       ZIO.fail(HarnessFailure.Protocol(ProtocolFault.Incomplete))
 

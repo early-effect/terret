@@ -24,7 +24,8 @@ it, and polls until it is listening. Install it with
 not call a service manager. `launchd` reads `terret.launchd.labels` (`TERRET_LAUNCHD_LABELS`) and
 `terret.launchd.plistDir`. There is no built-in job label. `foreground` reads
 `terret.foreground.command`, one executable path. The server writes `pidFile` when it starts.
-Webhook subscriptions and ring heads are stored in `subscriptions.json` beside that file. A
+Webhook subscriptions and ring heads are stored in `subscriptions.json` beside that file.
+`sessions.json` is stored in `terret.state`, which defaults to that same directory. A
 restart keeps each subscription that still restores, with the same id and cursor, and the next
 event is one past the saved head. A subscription that names a session this process does not
 hold, or that cannot be restored, is skipped and logged, and startup continues. A subscription

@@ -48,6 +48,7 @@ final case class ProcessConfig(
     access: Option[AccessConfig] = None,
     github: Option[GhCoordinates] = None,
     budget: CommandBudget = CommandBudget.default,
+    state: Option[Path] = None,
 )
 
 object ProcessConfig:
@@ -103,6 +104,7 @@ object ProcessConfig:
       commandTimeout: Duration,
       commandStall: Duration,
       commandProgress: Duration,
+      state: Option[String],
   )
 
   /** One value so the process config product stays inside what `Config.++` flattens. */
@@ -118,9 +120,9 @@ object ProcessConfig:
   private val boundRaw: Config[BoundRaw] =
     (
       journalLimit ++ accessTeam ++ accessAudience ++ accessOwner ++ accessPort ++ keyFile ++ keyService ++
-        keyAccount ++ commandTimeout ++ commandStall ++ commandProgress
-    ).map { (journal, team, audience, owner, port, file, service, account, timeout, stall, progress) =>
-      BoundRaw(journal, team, audience, owner, port, file, service, account, timeout, stall, progress)
+        keyAccount ++ commandTimeout ++ commandStall ++ commandProgress ++ Config.string("state").optional
+    ).map { (journal, team, audience, owner, port, file, service, account, timeout, stall, progress, state) =>
+      BoundRaw(journal, team, audience, owner, port, file, service, account, timeout, stall, progress, state)
     }
 
   private final case class OptInRaw(
@@ -233,6 +235,7 @@ object ProcessConfig:
           bound.keyFile,
           bound.keyService,
           bound.keyAccount,
+          bound.state,
           bound.journal,
           bound.team,
           bound.audience,
@@ -274,6 +277,7 @@ object ProcessConfig:
         .from(raw.commandTimeout, raw.commandStall, raw.commandProgress)
         .left
         .map(ProcessError.Command(_))
+      state <- stateOf(raw.state)
     yield ProcessConfig(
       listen,
       policy,
@@ -292,6 +296,7 @@ object ProcessConfig:
       access = access,
       github = github,
       budget = budget,
+      state = state,
     )
 
   private def listenOf(raw: Raw): Either[ProcessError, Listen] =
@@ -489,6 +494,7 @@ object ProcessConfig:
       keyFile: Option[String] = None,
       keyService: Option[String] = None,
       keyAccount: Option[String] = None,
+      state: Option[String] = None,
       journalLimit: Int = JournalBound.DefaultSize,
       accessTeam: Option[String] = None,
       accessAudience: Option[String] = None,
@@ -563,6 +569,18 @@ object ProcessConfig:
         case Listen.Http(_, local) if local == port => Left(ProcessError.Access(AccessConfigError.SamePort(port)))
         case _                                      => Right(port)
 
+  private def stateOf(raw: Option[String]): Either[ProcessError, Option[Path]] =
+    raw match
+      case None       => Right(None)
+      case Some(text) =>
+        val trimmed = text.trim
+        if trimmed.isEmpty then Left(ProcessError.State)
+        else
+          try
+            val path = Path.of(trimmed)
+            if path.isAbsolute then Right(Some(path.normalize)) else Left(ProcessError.State)
+          catch case _: java.nio.file.InvalidPathException => Left(ProcessError.State)
+
   private def present(raw: Option[String]): Option[String] =
     raw.map(_.trim).filter(_.nonEmpty)
 end ProcessConfig
@@ -605,6 +623,7 @@ enum ProcessError:
   case KeyPair
   case KeyPath
   case Command(error: CommandBudgetError)
+  case State
 
   def render: String = this match
     case Listen(value)     => s"listen is http or stdio, got $value"
@@ -647,6 +666,7 @@ enum ProcessError:
     case KeyPair        => "terret.key.service and terret.key.account are set together"
     case KeyPath        => "terret.key.file must be an absolute path"
     case Command(error) => error.render
+    case State          => "terret.state must be an absolute directory"
 
   private def journalMessage(error: JournalBoundError): String =
     error match

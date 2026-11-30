@@ -213,6 +213,7 @@ and `open`).
 | `launchd.labels` | `TERRET_LAUNCHD_LABELS` | unset | Comma-separated launchd job labels. There is no built-in job label. `launchd` also needs `launchd.plistDir`. |
 | `foreground.command` | | unset | One executable path for the `foreground` supervisor. |
 | `pidFile` | | the default pid path | Written when the server starts. `subscriptions.json` is stored beside it. |
+| `state` | `TERRET_STATE` | the pid file's directory | Absolute directory for `sessions.json`. When omitted, the server uses the pid file's directory. A relative path is rejected. The file maps each terret session to its Grok session id, plus the workspace, the effective allow list, and the model. Mode 0600. It holds no transcript and no secrets. After a restart, `run` on a known session starts grok with `--resume` and that id. |
 | `restart.pace`, `restart.exit`, `restart.port`, `restart.listen` | | 250 ms, 20 s, 20 s, 2 min | Restart waits. |
 
 Restart and launchd install steps are on the [Operations](operations.html) page. Milestone and
@@ -523,6 +524,22 @@ activity events are on the [Events](events.html) page.
     },
     exampleValue(CommandBudget.default).assert { budget =>
       assertTrue(budget.command == 15.minutes, budget.stall == 10.minutes)
+    },
+    exampleValue(ProcessConfig.load(base.copy(state = Some("/var/terret"))).map(_.state.map(_.toString))).assert {
+      state =>
+        assertTrue(state == Right(Some("/var/terret")))
+    },
+    exampleZIO {
+      ZIO
+        .config(ProcessConfig.raw)
+        .mapError(ProcessError.Config(_))
+        .flatMap(raw => ZIO.fromEither(ProcessConfig.load(raw)))
+        .withConfigProvider(ConfigProvider.fromMap(Map("terret.state" -> "/var/terret")))
+    }.assert { config =>
+      assertTrue(config.state == Some(java.nio.file.Path.of("/var/terret")))
+    },
+    exampleValue(ProcessConfig.load(base.copy(state = Some("relative")))).assert { loaded =>
+      assertTrue(loaded == Left(ProcessError.State))
     },
     exampleValue(ProcessConfig.load(base).map(_.journal.limit)).assert { limit =>
       assertTrue(limit == Right(4096))

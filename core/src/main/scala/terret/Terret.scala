@@ -8,13 +8,13 @@ import terret.harness.{Harness, HarnessFailure, ProtocolFault}
 import terret.hooks.Hooks
 import terret.milestone.MilestoneSink
 import terret.model.{ModelCatalog, ModelKey}
-import terret.permission.{Ceiling, SessionTools}
+import terret.permission.{Ceiling, Permission, SessionTools}
 import terret.prompt.Prompt
-import terret.session.{Session, SessionId, SessionState}
+import terret.session.{Session, SessionId, SessionIndex, SessionRow, SessionState}
 import terret.transcript.{Entry, Page, Transcript}
 import terret.workspace.Workspace
 import zio.stream.ZStream
-import zio.{Chunk, Duration, Exit, Fiber, IO, Ref, Scope, UIO, URIO, ZIO, ZLayer}
+import zio.{Chunk, Duration, Exit, Fiber, IO, Random, Ref, Scope, UIO, URIO, ZIO, ZLayer}
 
 final class Terret private (
     harness: Harness,
@@ -27,6 +27,7 @@ final class Terret private (
     catalog: ModelCatalog,
     stall: Duration,
     progress: Duration,
+    index: SessionIndex,
 ):
   def open(
       workspace: Workspace,
@@ -34,20 +35,15 @@ final class Terret private (
       model: Option[String] = None,
       tools: SessionTools = SessionTools.Unset,
       worktree: Option[WorktreeRequest] = None,
+      resume: Option[String] = None,
   ): IO[TerretError, Session] =
-    checkedOut(workspace, worktree).flatMap { opened =>
-      confine(opened).flatMap { _ =>
-        resolve(model).flatMap { chosen =>
-          val (effective, dropped) = requested.clamp(config.policy.ceiling)
-          harness
-            .open(opened, effective, config.policy, chosen, tools)
-            .mapError(TerretError.Harness(_))
-            .flatMap { id =>
-              val session = Session(id, opened, effective, dropped, SessionState.Open, chosen)
-              sessions.update(_.updated(id, Terret.Held(session, 0L, None))).as(session)
-            }
+    namedResume(resume).flatMap {
+      case None       => opened(workspace, requested, model, tools, worktree, None)
+      case Some(grok) =>
+        index.byGrok(grok).mapError(TerretError.Sessions(_)).flatMap {
+          case Some(row) => ensure(row.session) *> require(row.session)
+          case None      => opened(workspace, requested, model, tools, worktree, Some(grok))
         }
-      }
     }
 
   /** Caller scope. Interrupting the stream cancels the harness. */
@@ -185,12 +181,14 @@ final class Terret private (
       case TerretError.UnknownModel(_, _)    => HarnessFailure.Protocol(ProtocolFault.Incomplete)
       case TerretError.Models(_)             => HarnessFailure.Protocol(ProtocolFault.Incomplete)
       case TerretError.Worktree(_)           => HarnessFailure.Protocol(ProtocolFault.Incomplete)
+      case TerretError.BadResume             => HarnessFailure.Protocol(ProtocolFault.Incomplete)
+      case TerretError.Sessions(_)           => HarnessFailure.Protocol(ProtocolFault.Incomplete)
 
   private def cursorOf(id: SessionId): UIO[Option[Long]] =
     harness.page(id, None).map(_.cursor).catchAll(_ => ZIO.succeed(None))
 
   private def begin(id: SessionId): IO[TerretError, (Session, SessionState, Long)] =
-    sessions
+    ensure(id) *> sessions
       .modify { rows =>
         rows.get(id) match
           case None =>
@@ -221,10 +219,86 @@ final class Terret private (
     setState(id, SessionState.Ended(TurnOutcome.Cancelled)) *> harness.cancel(id)
 
   private def require(id: SessionId): IO[TerretError, Session] =
-    sessions.get.map(_.get(id).map(_.session)).flatMap {
+    ensure(id) *> sessions.get.map(_.get(id).map(_.session)).flatMap {
       case Some(session) => ZIO.succeed(session)
       case None          => ZIO.fail(TerretError.UnknownSession(id))
     }
+
+  /** A known session is put back in memory. Grok is spawned on the next prompt, with `--resume`. */
+  private def ensure(id: SessionId): IO[TerretError, Unit] =
+    sessions.get.flatMap { rows =>
+      if rows.contains(id) then ZIO.unit
+      else
+        index.get(id).mapError(TerretError.Sessions(_)).flatMap {
+          case None      => ZIO.fail(TerretError.UnknownSession(id))
+          case Some(row) =>
+            val (effective, dropped) = row.allow.clamp(config.policy.ceiling)
+            val session = Session(row.session, row.workspace, effective, dropped, SessionState.Open, row.model)
+            harness
+              .attach(row.session, row.grok, row.workspace, effective, config.policy, row.model)
+              .mapError(TerretError.Harness(_)) *>
+              sessions.update { current =>
+                if current.contains(id) then current
+                else current.updated(id, Terret.Held(session, 0L, None))
+              }
+        }
+    }
+
+  private def opened(
+      workspace: Workspace,
+      requested: Ceiling,
+      model: Option[String],
+      tools: SessionTools,
+      worktree: Option[WorktreeRequest],
+      resume: Option[SessionId],
+  ): IO[TerretError, Session] =
+    checkedOut(workspace, worktree).flatMap { checked =>
+      confine(checked).flatMap { _ =>
+        resolve(model).flatMap { chosen =>
+          val (effective, dropped) = requested.clamp(config.policy.ceiling)
+          resume match
+            case None =>
+              harness
+                .open(checked, effective, config.policy, chosen, tools)
+                .mapError(TerretError.Harness(_))
+                .flatMap { id =>
+                  remember(SessionRow(id, id, checked, effective, chosen), dropped)
+                }
+            case Some(grok) =>
+              mint.flatMap { id =>
+                harness
+                  .attach(id, grok, checked, effective, config.policy, chosen)
+                  .mapError(TerretError.Harness(_)) *>
+                  remember(SessionRow(id, grok, checked, effective, chosen), dropped)
+              }
+        }
+      }
+    }
+
+  private def remember(row: SessionRow, dropped: Set[Permission]): IO[TerretError, Session] =
+    index
+      .save(row)
+      .tapError(_ => harness.cancel(row.session).ignore)
+      .mapError(TerretError.Sessions(_))
+      .flatMap { _ =>
+        val session = Session(row.session, row.workspace, row.allow, dropped, SessionState.Open, row.model)
+        sessions.update(_.updated(row.session, Terret.Held(session, 0L, None))).as(session)
+      }
+
+  private def mint: IO[TerretError, SessionId] =
+    Random.nextUUID.flatMap { uuid =>
+      ZIO
+        .fromEither(SessionId.from(uuid.toString))
+        .mapError(_ => TerretError.Harness(HarnessFailure.Protocol(ProtocolFault.Incomplete)))
+    }
+
+  private def namedResume(raw: Option[String]): IO[TerretError, Option[SessionId]] =
+    raw match
+      case None       => ZIO.succeed(None)
+      case Some(text) =>
+        val trimmed = text.trim
+        if trimmed.isEmpty then ZIO.fail(TerretError.BadResume)
+        else ZIO.fromEither(SessionId.from(trimmed)).mapBoth(_ => TerretError.BadResume, Some(_))
 
   // A flushed event can land after cancel, or after the next turn has begun. Only the turn that is
   // still Running for this epoch may publish state.
@@ -284,12 +358,13 @@ object Terret:
       catalog: ModelCatalog = ModelCatalog.empty,
       stall: Duration = CommandBudget.stallDefault,
       progress: Duration = CommandBudget.progressDefault,
+      index: SessionIndex = SessionIndex.empty,
   ): URIO[Scope, Terret] =
     for
       sessions <- Ref.make(Map.empty[SessionId, Held])
       scope    <- ZIO.scope
       closed   <- Ref.make(false)
-    yield Terret(harness, config, hooks, sessions, scope, closed, milestones, catalog, stall, progress)
+    yield Terret(harness, config, hooks, sessions, scope, closed, milestones, catalog, stall, progress, index)
 
   val layer: ZLayer[Harness & TerretConfig & Hooks & ModelCatalog, Nothing, Terret] =
     ZLayer.scoped {

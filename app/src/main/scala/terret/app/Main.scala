@@ -21,7 +21,10 @@ object Main extends ZIOAppDefault:
         loaded <- ConfigFile.load(configPath)
         _      <- PidFile.write(loaded.service.pidFile).mapError(AppFailure.Service(_))
         gate   <- MilestoneGate.make
-        config = loaded.process.copy(subscriptions = Subscriptions.beside(loaded.service.pidFile))
+        config = loaded.process.copy(
+          subscriptions = Subscriptions.beside(loaded.service.pidFile),
+          state = Some(SessionFiles.directory(loaded.process.state, loaded.service.pidFile)),
+        )
         _ <- Process
           .listen(config, gate)
           .provideSomeLayer(wired(config, gate) ++ GrokModels.layer(config.grokConfig))
