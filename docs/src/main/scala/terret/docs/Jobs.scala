@@ -34,6 +34,17 @@ its state. `GET /watch` is served only on the tunnel listener and reads the feed
 on that listener: `POST /watch/{id}/run`, `/cancel`, `/resume`, and `POST /watch/open`. The local
 listener does not serve those paths. The watch form does not take a worktree.
 
+`open` launches a read-only Scala.js session card in hosts that support MCP Apps. The card does
+not call tools. See [Watch](watch.html) for how live state updates work.
+
+## HTTP authorization
+
+Mutating HTTP job routes require a fresh passkey assertion regardless of `terret.passkey.mcpStepUp`,
+which applies only to MCP tool calls. The first request returns 403 with `approval_required` and a
+single-use challenge. Retry with the same arguments and an `x-terret-step-up` header containing the
+challenge and assertion. Read-only jobs retain their existing responses. See [Security](security.html)
+for challenge binding and replay protection.
+
 `resume` on `open` is a session id already in the index. An id that is not there is rejected, and
 it is not attached to the caller's workspace. `sessions.json` stores that id, the workspace, the
 effective allow list, the model, and the session MCP grant. The directory is mode 0700 and the file

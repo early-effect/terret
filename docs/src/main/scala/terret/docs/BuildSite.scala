@@ -14,6 +14,7 @@ object BuildSite extends DocsSite:
       Run.doc,
       Attach.doc,
       Jobs.doc,
+      Watch.doc,
       Events.doc,
       CeilingPage.doc,
       Security.doc,

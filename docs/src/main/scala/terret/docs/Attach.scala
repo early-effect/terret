@@ -20,9 +20,9 @@ Warp's local agent reads `.warp/.mcp.json` in the project or in the home directo
 that URL. A bind on `0.0.0.0` or `::` is not an address a local client can open. The file uses
 `127.0.0.1` instead. An IPv6 address is written in brackets.
 
-Stdio is the other listen mode. The same jobs are on that pipe. HTTP is the attach path this
-page documents. Stdio has no headers: tool calls are not checked, and `events/subscribe` on that
-pipe stays forbidden.
+Stdio is the other listen mode. It offers the same jobs and trusts the owner of the pipe.
+`events/subscribe` on that pipe stays forbidden.
+Optional [MCP passkey step-up](security.html) applies to mutating tools on either transport.
 """,
     exampleZIO {
       ZIO

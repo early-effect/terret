@@ -1,105 +1,7 @@
 package terret.app.watch
 
-/** The only scripts and styles the watch page loads. Both are same-origin and fixed. There is no directory listing. */
+/** The watch page style. The script is the linked client, not a string in this file. */
 object WatchAssets:
-  val js: String =
-    s"""(function () {
-      var feed = document.getElementById("feed");
-      var scroller = feed || document.body;
-      var pinned = true;
-      var pending = 0;
-      function atBottom() {
-        return scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 48;
-      }
-      function mark() {
-        var node = document.querySelector("[data-follow]");
-        if (node) node.setAttribute("data-follow", pinned ? "live" : "paused");
-      }
-      function setPending(n) {
-        pending = n;
-        var nodes = document.querySelectorAll("[data-pending]");
-        for (var i = 0; i < nodes.length; i++) {
-          nodes[i].setAttribute("data-pending", String(n));
-          nodes[i].textContent = n === 0 ? "" : n + " new";
-        }
-      }
-      if (feed) {
-        feed.addEventListener("scroll", function () {
-          pinned = atBottom();
-          mark();
-          if (pinned) setPending(0);
-        });
-      }
-      var jumps = document.querySelectorAll("[data-jump='latest']");
-      for (var j = 0; j < jumps.length; j++) {
-        jumps[j].addEventListener("click", function () {
-          scroller.scrollTop = scroller.scrollHeight;
-          pinned = true;
-          mark();
-          setPending(0);
-        });
-      }
-      var picker = document.querySelector("[data-chrome-part='picker']");
-      if (picker) {
-        picker.addEventListener("change", function () {
-          var next = picker.value || "";
-          if (next.indexOf("/watch") === 0) location.assign(next);
-        });
-      }
-      ${WatchKeys.dispatch}
-      var search = document.querySelector("[data-search='q']");
-      if (search) {
-        search.addEventListener("change", function () {
-          var url = new URL(location.href);
-          if (search.value) url.searchParams.set("q", search.value);
-          else url.searchParams.delete("q");
-          location.assign(url.toString());
-        });
-      }
-      document.addEventListener("keydown", function (ev) { watchKey(ev); });
-      if (!feed) return;
-      var source = feed.getAttribute("data-stream");
-      if (!source) return;
-      var es = new EventSource(source);
-      es.addEventListener("datastar-patch-elements", function (ev) {
-        var parsed = read(ev.data || "");
-        var html = parsed.elements;
-        if (!html) return;
-        var target = document.querySelector(parsed.selector || "#feed");
-        if (!target) return;
-        var before = target.querySelectorAll("[data-row]").length;
-        var doc = new DOMParser().parseFromString(html, "text/html");
-        var fresh = doc.body.firstElementChild;
-        if (!fresh) return;
-        if (parsed.mode === "inner") {
-          target.replaceChildren();
-          while (doc.body.firstChild) target.appendChild(doc.body.firstChild);
-        } else target.replaceWith(fresh);
-        var host = document.querySelector(parsed.selector || "#feed") || fresh;
-        var after = host.querySelectorAll("[data-row]").length;
-        if (!pinned) setPending(pending + Math.max(0, after - before));
-        else host.scrollTop = host.scrollHeight;
-      });
-      function read(data) {
-        var out = { elements: "", selector: "", mode: "outer" };
-        var parts = [];
-        var lines = data.split("\n");
-        for (var i = 0; i < lines.length; i++) {
-          var line = lines[i];
-          if (!line) continue;
-          var sp = line.indexOf(" ");
-          var field = sp < 0 ? line : line.slice(0, sp);
-          var value = sp < 0 ? "" : line.slice(sp + 1);
-          if (field === "elements") parts.push(value);
-          else if (field === "selector") out.selector = value.trim();
-          else if (field === "mode") out.mode = value.trim();
-        }
-        out.elements = parts.join("\n");
-        return out;
-      }
-    })();
-    """
-
   val css: String =
     """:root {
       color-scheme: light;
@@ -226,6 +128,13 @@ object WatchAssets:
       border-top: 1px solid var(--line);
       background: color-mix(in srgb, var(--raised) 94%, var(--bg));
     }
+    [data-watch-passkeys] {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 0.35rem 0.65rem;
+    }
+    [data-passkey-feedback]:empty { display: none; }
     [data-brand="mark"] {
       display: flex;
       align-items: baseline;
@@ -863,4 +772,3 @@ object WatchAssets:
       50% { opacity: 0.35; }
     }
     """
-end WatchAssets

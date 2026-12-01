@@ -1,17 +1,12 @@
 package terret.app
 
-import heddle.{Body, Request, Status}
-import heddle.mcp.events.WebhookTransport
+import heddle.mcp.approval.StepUp
 import heddle.mcp.protocol.{ClientRequest, Message, Methods, ProtocolVersion, RequestId, ToolName}
 import heddle.mcp.transport.Http
-import terret.Terret
-import terret.config.TerretConfig
-import terret.hooks.Hooks
-import terret.mcp.{EventsKey, OpenJob, Opened, RunJob, SessionJob, StatusView, TerretMcp, WireState}
+import terret.mcp.{EventsKey, Opened, RunJob}
 import terret.memory.{InMemory, Script}
-import terret.milestone.Milestones
 import terret.model.ModelCatalog
-import terret.permission.{Permission, PermissionPolicy}
+import terret.permission.PermissionPolicy
 import terret.proc.WritableTmp
 import terret.workspace.Workspace
 import zio.json.ast.Json
@@ -46,6 +41,39 @@ object ProcessSpec extends ZIOSpecDefault:
               case Listen.Stdio => false,
           )
         }
+    },
+    test("passkey configuration starts closed and validates the relying party and credential file") {
+      val base = defaults.copy(transport = None)
+      for
+        closed   <- ProcessConfig.load(base)
+        relative <- ProcessConfig.load(base.copy(passkeyFile = Some("passkeys.json"))).either
+        invalid  <- ProcessConfig.load(base.copy(passkeyFile = Some("/var/passkeys\u0000.json"))).either
+        blank    <- ProcessConfig.load(base.copy(passkeyRpId = " ")).either
+        unknown  <- ProcessConfig.load(base.copy(passkeyUserVerification = "sometimes")).either
+        config   <- ZIO
+          .config(ProcessConfig.raw)
+          .flatMap(ProcessConfig.load)
+          .withConfigProvider(
+            ConfigProvider.fromMap(
+              Map(
+                "terret.passkey.rpId"             -> "terret.example",
+                "terret.passkey.origins"          -> "https://terret.example, https://other.example",
+                "terret.passkey.userVerification" -> "preferred",
+                "terret.passkey.file"             -> "/var/passkeys.json",
+              )
+            )
+          )
+      yield assertTrue(
+        closed.passkey == PasskeySettings.closed,
+        relative == Left(ProcessError.Passkey(PasskeyError.File)),
+        invalid == Left(ProcessError.Passkey(PasskeyError.File)),
+        blank == Left(ProcessError.Passkey(PasskeyError.RpId)),
+        unknown == Left(ProcessError.Passkey(PasskeyError.UserVerification("sometimes"))),
+        config.passkey.rpId == "terret.example",
+        config.passkey.origins == Set("https://terret.example", "https://other.example"),
+        config.passkey.userVerification == heddle.oauth.passkey.UserVerification.Preferred,
+        config.passkey.file.contains(Path.of("/var/passkeys.json")),
+      )
     },
     test("command timeout, stall, and progress reject a non-positive duration") {
       val base     = defaults.copy(transport = None)
@@ -628,6 +656,52 @@ object ProcessSpec extends ZIOSpecDefault:
       }
     },
     test(
+      "GitHub configuration alone opens the configured watch listener without exposing watch on the local listener"
+    ) {
+      ZIO.scoped {
+        for
+          memory <- InMemory.make(Script.echo)
+          dir    <- scratch("process-watch-auth")
+          source <- keyFile(dir, "rw-------")
+          tunnel <- freePort
+          raw    <- ZIO
+            .config(ProcessConfig.raw)
+            .withConfigProvider(
+              ConfigProvider.fromMap(
+                Map(
+                  "terret.port"                    -> "0",
+                  "terret.watch.port"              -> tunnel.toString,
+                  "terret.watch.origin"            -> s"http://127.0.0.1:$tunnel",
+                  "terret.githubAuth.clientId"     -> "client",
+                  "terret.githubAuth.clientSecret" -> "secret",
+                  "terret.githubAuth.owner"        -> "owner",
+                )
+              )
+            )
+          config <- ProcessConfig.load(raw)
+          live = config.copy(subscriptions = dir.resolve("subscriptions.json"), key = Some(source))
+          server   <- Process.bind(live, memory).provideSome[Scope](ZLayer.succeed(ModelCatalog.empty))
+          port     <- server.port
+          local    <- exchange(port, "GET", "/watch/login", None)
+          login    <- exchange(tunnel, "GET", "/watch/login", None)
+          style    <- exchange(tunnel, "GET", "/watch.css", None)
+          mcp      <- exchange(tunnel, "POST", "/mcp", Some("{}"), "Content-Type" -> "application/json")
+          disabled <- ProcessConfig.load(raw.copy(watchAuth = WatchAuthSettings.Raw(port = Some(tunnel))))
+          native   <- ProcessConfig.load(raw.copy(watchAuth = raw.watchAuth.copy(native = true))).either
+        yield assertTrue(
+          config.access.isEmpty,
+          config.watchAuth.listener(config.access).contains(tunnel),
+          disabled.watchAuth.listener(disabled.access).isEmpty,
+          native == Left(ProcessError.WatchAuth(WatchAuthError.NativePolicy)),
+          local.status == 404,
+          login.status == 200,
+          login.body.contains("Sign in with GitHub"),
+          style.status == 200,
+          mcp.status == 401,
+        )
+      }
+    },
+    test(
       "the local listener stays open and the tunnel listener requires a JWT"
     ) {
       ZIO.scoped {
@@ -731,43 +805,34 @@ object ProcessSpec extends ZIOSpecDefault:
         )
       }
     },
-    test("a cross-site run does not start a turn") {
+    test("HTTP job mutations require passkeys and reject cross-site requests while MCP open defaults to no approval") {
       ZIO.scoped {
         for
           memory <- InMemory.make(Script.echo)
           dir    <- scratch("process-subscriptions")
           source <- keyFile(dir, "rw-------")
-          space  <- ZIO.acquireRelease(
-            ZIO.attempt {
-              val root = Path.of("target")
-              Files.createDirectories(root)
-              Files.createTempDirectory(root, "watch-workspace")
-            }
-          )(root => ZIO.attempt(deleteTree(root)).ignore)
+          space  <- ZIO.attemptBlocking(Files.createDirectory(dir.resolve("workspace")))
+          root   <- ZIO.fromEither(Workspace.from(space.toString))
           config = ProcessConfig.local.copy(
             listen = Listen.Http("127.0.0.1", 0),
+            root = Some(root),
             subscriptions = dir.resolve("subscriptions.json"),
             key = Some(source),
           )
           server <- Process
             .bind(config, memory)
             .provideSome[Scope](ZLayer.succeed(ModelCatalog.empty))
-          port   <- server.port
+          port <- server.port
+          openArgs = Json.Obj("workspace" -> Json.Str(root.path.toString), "allow" -> Json.Arr())
           opened <- exchange(
             port,
             "POST",
             "/sessions",
-            Some(
-              OpenJob(
-                space.toAbsolutePath.toString,
-                Chunk.empty[Permission],
-              ).toJson
-            ),
+            Some(openArgs.toJson),
             "Content-Type" -> "application/json",
             "Accept"       -> "application/json",
           )
-          session <- decoded[Opened](opened.body)
-          run = RunJob(session.session, "go").toJson
+          run = RunJob("unapproved", "go").toJson
           refused <- exchange(
             port,
             "POST",
@@ -777,16 +842,7 @@ object ProcessSpec extends ZIOSpecDefault:
             "Origin"         -> "https://evil.example",
             "Sec-Fetch-Site" -> "cross-site",
           )
-          held <- exchange(
-            port,
-            "POST",
-            "/sessions/status",
-            Some(SessionJob(session.session).toJson),
-            "Content-Type" -> "application/json",
-            "Accept"       -> "application/json",
-          )
-          view    <- decoded[StatusView](held.body)
-          allowed <- exchange(
+          unapproved <- exchange(
             port,
             "POST",
             "/sessions/run",
@@ -794,17 +850,21 @@ object ProcessSpec extends ZIOSpecDefault:
             "Content-Type" -> "application/json",
             "Accept"       -> "application/json",
           )
-          done <- untilEnded(port, session.session, 40)
+          sessions <- exchange(port, "GET", "/sessions", None, "Accept" -> "application/json")
+          mcp      <- callTool(port, ToolName("open"), openArgs, Some(HttpSecret))
         yield assertTrue(
-          opened.status == 200,
+          opened.status == 403,
+          opened.body.contains("approval_required"),
           refused.status == 403,
           refused.body.contains("access denied"),
-          view.state == WireState.Open,
-          allowed.status == 200,
-          (done.state match
-            case WireState.Ended(_)                 => true
-            case WireState.Open | WireState.Running => false
-          ),
+          unapproved.status == 403,
+          unapproved.body.contains("approval_required"),
+          sessions.body == "[]",
+          mcp.status == 200,
+          toolResult(mcp).exists { result =>
+            !result.get("isError").contains(Json.Bool(true)) &&
+            result.get("structuredContent").exists(_.as[Opened].isRight)
+          },
         )
       }
     },
@@ -853,56 +913,47 @@ object ProcessSpec extends ZIOSpecDefault:
         )
       }
     },
-    test("HTTP gates remove_worktree on the configured MCP key and has no direct removal route") {
+    test("HTTP remove_worktree requires the MCP key and opted-in passkey approval, with no direct removal route") {
       ZIO.scoped {
         for
           memory <- InMemory.make(Script.echo)
-          terret <- Terret.make(memory, TerretConfig.closed, Hooks.identity)
-          key    <- ZIO.fromOption(EventsKey.from(HttpSecret))
-          served <- ZIO.fromEither(TerretMcp.served(terret, "test", key = Some(key)))
-          tool   <- ZIO.fromEither(ToolName.from("remove_worktree"))
+          dir    <- scratch("process-subscriptions")
+          source <- keyFile(dir, "rw-------")
+          config = ProcessConfig.local.copy(
+            listen = Listen.Http("127.0.0.1", 0),
+            subscriptions = dir.resolve("subscriptions.json"),
+            key = Some(source),
+            passkey = PasskeySettings.closed.copy(mcpStepUp = true),
+          )
+          server <- Process.bind(config, memory).provideSome[Scope](ZLayer.succeed(ModelCatalog.empty))
+          port   <- server.port
+          tool = ToolName("remove_worktree")
           args = Json.Obj(
             "repository" -> Json.Str("/work/repo"),
             "workspace"  -> Json.Str("/checkouts/repo/feature"),
             "force"      -> Json.Bool(true),
           )
-          id   = RequestId.Num(1)
-          call = Request
-            .post("/mcp", Body.json(Message.stateless(id, ClientRequest.CallTool(tool, args)).json.toJson))
-            .withHeader("Content-Type", "application/json")
-            .withHeader(Http.ProtocolHeader, ProtocolVersion.Current.value)
-            .withHeader(Http.MethodHeader, Methods.CallTool)
-            .withHeader(Http.NameHeader, tool.value)
-            .withHeader("Accept", "application/json")
-          direct = Request
-            .post("/worktrees/remove", Body.json(args.toJson))
-            .withHeader("Content-Type", "application/json")
-          routes = Ingress.local(served.routes, key)
-          responses <- (for
-            missing <- routes(call)
-            wrong   <- routes(call.withHeader(EventsKey.Header, WrongSecret))
-            granted <- routes(call.withHeader(EventsKey.Header, HttpSecret))
-            absent  <- routes(direct)
-          yield (missing, wrong, granted, absent)).provide(
-            served.mcp.eventsLayer,
-            WebhookTransport.unavailable,
-            Milestones.live,
-            AccessGate.open,
-            AuthLog.live,
+          missing <- callTool(port, tool, args, None)
+          wrong   <- callTool(port, tool, args, Some(WrongSecret))
+          granted <- callTool(port, tool, args, Some(HttpSecret))
+          absent  <- exchange(
+            port,
+            "POST",
+            "/worktrees/remove",
+            Some(args.toJson),
+            "Content-Type" -> "application/json",
           )
-          (missing, wrong, granted, absent) = responses
-          text <- granted.body.utf8
-          reached = text.fromJson[Json].toOption.flatMap(json => Message.decode(json).toOption).exists {
-            case Message.Result(`id`, body) =>
-              body.get("isError").contains(Json.Bool(true)) && body.get("structuredContent").isDefined
-            case _ => false
-          }
         yield assertTrue(
-          missing.status == Status.Unauthorized,
-          wrong.status == Status.Unauthorized,
-          granted.status == Status.Ok,
-          reached,
-          absent.status == Status.NotFound,
+          missing.status == 401,
+          wrong.status == 401,
+          granted.status == 200,
+          toolResult(granted).exists { result =>
+            result.get("isError").contains(Json.Bool(true)) && result.get("structuredContent").exists {
+              case content: Json.Obj => content.get("error").contains(Json.Str(StepUp.ApprovalRequired))
+              case _                 => false
+            }
+          },
+          absent.status == 404,
         )
       }
     },
@@ -1090,33 +1141,6 @@ object ProcessSpec extends ZIOSpecDefault:
         }
     }
 
-  private def decoded[A: JsonDecoder](body: String): ZIO[Any, Throwable, A] =
-    ZIO
-      .fromEither(body.fromJson[A])
-      .mapError(message => new IllegalArgumentException(message))
-
-  private def untilEnded(
-      port: Int,
-      session: String,
-      left: Int,
-  ): ZIO[Any, Throwable, StatusView] =
-    exchange(
-      port,
-      "POST",
-      "/sessions/status",
-      Some(SessionJob(session).toJson),
-      "Content-Type" -> "application/json",
-      "Accept"       -> "application/json",
-    ).flatMap { reply =>
-      decoded[StatusView](reply.body).flatMap { view =>
-        view.state match
-          case WireState.Ended(_)                 => ZIO.succeed(view)
-          case WireState.Open | WireState.Running =>
-            if left <= 0 then ZIO.fail(new IllegalStateException(reply.body))
-            else ZIO.sleep(25.millis) *> untilEnded(port, session, left - 1)
-      }
-    }
-
   private val HttpSecret  = "terret-http-key"
   private val WrongSecret = "terret-http-kez"
 
@@ -1144,6 +1168,24 @@ object ProcessSpec extends ZIOSpecDefault:
       "Accept"       -> "application/json",
     ) ++ key.map(EventsKey.Header -> _)
     exchange(port, "POST", "/mcp", Some("{}"), headers*)
+
+  private val toolRequestId = RequestId.Num(1)
+
+  private def callTool(port: Int, tool: ToolName, args: Json.Obj, key: Option[String]): ZIO[Any, Throwable, HttpText] =
+    val headers = List(
+      "Content-Type"      -> "application/json",
+      "Accept"            -> "application/json",
+      Http.ProtocolHeader -> ProtocolVersion.Current.value,
+      Http.MethodHeader   -> Methods.CallTool,
+      Http.NameHeader     -> tool.value,
+    ) ++ key.map(EventsKey.Header -> _)
+    val call = Message.stateless(toolRequestId, ClientRequest.CallTool(tool, args))
+    exchange(port, "POST", "/mcp", Some(call.json.toJson), headers*)
+
+  private def toolResult(reply: HttpText): Option[Json.Obj] =
+    reply.body.fromJson[Json].toOption.flatMap(json => Message.decode(json).toOption).collect {
+      case Message.Result(`toolRequestId`, result) => result
+    }
 
   private def listed(
       port: Int,

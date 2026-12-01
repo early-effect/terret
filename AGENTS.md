@@ -8,7 +8,7 @@ Run only the tests a change touches.
 
 Do not run `LiveGrokSpec` or `LiveRefusalSpec` as a whole, including before a push. A live case that must run alone carries a tag. The MCP opt-in smoke is `mcp-optin`. Those suites run at most 2 cases at a time. Each case owns its wire log and its probe files. `--only` and `--tag` still select.
 
-This histos copies `CI` and `GITHUB_ACTIONS` into the test process. `LiveGate` skips the live suite when either is set.
+`LiveGate` skips live cases when `CI` or `GITHUB_ACTIONS` reaches the test process. For a local full run use `./histos test --ignore-tag live-grok`: an existing Histos daemon can omit the caller’s `CI` environment.
 
 `export` takes optional `after`, `milestones`, and `latest`. `after` is exclusive. `milestones` keeps the events the milestone classifier accepts. `latest` keeps the newest N of that selection. The response `cursor` is the tail of the whole log, and `state` is the session state.
 

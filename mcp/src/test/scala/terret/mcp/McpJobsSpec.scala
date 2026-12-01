@@ -82,7 +82,7 @@ object McpJobsSpec extends ZIOSpecDefault:
     "gh_push",
   )
 
-  private type Env = Milestones & Events.Env
+  private type Env = Milestones & Events.Env & heddle.mcp.approval.StepUp.Env
 
   def spec = suite("MCP jobs")(
     test("an empty server version is refused") {
@@ -479,10 +479,9 @@ object McpJobsSpec extends ZIOSpecDefault:
           keyed   <- ZIO.fromEither(TerretMcp.mcp(terret, "test", key = EventsKey.from(secret)))
           unkeyed <- ZIO.fromEither(TerretMcp.mcp(terret, "test"))
           args    <- ZIO.fromEither(asObj(RemoveWorktreeJob(repo.toString, target.toString))).mapError(Fail.Decode(_))
-          call    = Message.stateless(RequestId.Num(1), ClientRequest.CallTool(ToolName("remove_worktree"), args)).json
           headers = Headers.empty.add(EventsKey.Header, secret)
           list    = Message.stateless(RequestId.Num(2), ClientRequest.ListTools(None)).json
-          listed <- rawResult(unkeyed, list, Headers.empty)
+          listed <- supply(unkeyed)(rawResult(unkeyed, list, Headers.empty))
           denied <- ZIO.foreach(
             Chunk(
               (keyed, Headers.empty),
@@ -491,7 +490,7 @@ object McpJobsSpec extends ZIOSpecDefault:
             )
           ) { (mcp, presented) =>
             for
-              reply <- rawResult(mcp, call, presented)
+              reply <- remove(mcp, args, presented)
               file  <- fileIO(Files.readString(target.resolve("a.txt")))
             yield assertTrue(
               reply.get("isError").contains(Json.Bool(true)),
@@ -499,7 +498,7 @@ object McpJobsSpec extends ZIOSpecDefault:
               file == "original\n",
             )
           }
-          removed <- rawResult(keyed, call, headers)
+          removed <- remove(keyed, args, headers)
           exists  <- fileIO(Files.exists(target))
         yield assertTrue(
           toolNames(listed).contains("remove_worktree"),
@@ -910,8 +909,12 @@ object McpJobsSpec extends ZIOSpecDefault:
       }
     }
 
-  private def rawResult(mcp: Mcp[Env], message: Json, headers: Headers): ZIO[Scope, Fail, Json.Obj] =
-    supply(mcp)(mcp.handle(message, headers)).flatMap { response =>
+  private def remove(mcp: Mcp[Env], args: Json.Obj, headers: Headers): ZIO[Scope, Fail, Json.Obj] =
+    val call = Message.stateless(RequestId.Num(1), ClientRequest.CallTool(ToolName("remove_worktree"), args))
+    supply(mcp)(rawResult(mcp, call.json, headers))
+
+  private def rawResult(mcp: Mcp[Env], message: Json, headers: Headers): ZIO[Env, Fail, Json.Obj] =
+    mcp.handle(message, headers).flatMap { response =>
       response.flatMap(json => Message.decode(json).toOption) match
         case Some(Message.Result(_, body)) => ZIO.succeed(body)
         case Some(other)                   => ZIO.fail(Fail.Unexpected(other))
@@ -995,11 +998,17 @@ object McpJobsSpec extends ZIOSpecDefault:
     yield res
 
   private def supply[E, A](mcp: Mcp[Env])(effect: ZIO[Env, E, A]): ZIO[Scope, E, A] =
-    (mcp.eventsLayer ++ WebhookTransport.unavailable ++ Milestones.live).build.flatMap { environment =>
-      effect.provideEnvironment(environment)
+    (mcp.eventsLayer ++ WebhookTransport.unavailable ++ Milestones.live ++ StepUpSupport.registered).build.flatMap {
+      environment =>
+        effect.provideEnvironment(environment)
     }
 
-  private def callRequest(tool: ToolName, args: Json.Obj, id: Long, sse: Boolean): Request =
+  private def callRequest(
+      tool: ToolName,
+      args: Json.Obj,
+      id: Long,
+      sse: Boolean,
+  ): Request =
     val message = Message.stateless(RequestId.Num(id), ClientRequest.CallTool(tool, args))
     val base    = Request
       .post("/mcp", Body.json(message.json.toJson))

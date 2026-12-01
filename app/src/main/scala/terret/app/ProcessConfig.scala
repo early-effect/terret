@@ -53,8 +53,10 @@ final case class ProcessConfig(
     access: Option[AccessConfig] = None,
     github: Option[GhCoordinates] = None,
     budget: CommandBudget = CommandBudget.default,
+    passkey: PasskeySettings = PasskeySettings.closed,
     state: Option[Path] = None,
     worktreeRoot: WorktreeRoot = WorktreeRoot.default,
+    watchAuth: WatchAuthSettings = WatchAuthSettings.disabled,
 )
 
 object ProcessConfig:
@@ -189,7 +191,8 @@ object ProcessConfig:
         optInRaw ++
         eventRaw ++
         boundRaw ++
-        GrokModels.config
+        GrokModels.config ++
+        passkeyRaw ++ WatchAuthSettings.raw
     ).nested("terret").map {
       (
           listen,
@@ -212,6 +215,8 @@ object ProcessConfig:
           events,
           bound,
           grokConfig,
+          passkey,
+          watchAuth,
       ) =>
         Raw(
           listen,
@@ -253,7 +258,36 @@ object ProcessConfig:
           commandStall = bound.commandStall,
           commandProgress = bound.commandProgress,
           worktreeRoot = roots.worktree,
+          passkeyRpId = passkey.rpId,
+          passkeyOrigins = passkey.origins,
+          passkeyUserVerification = passkey.userVerification,
+          passkeyFile = passkey.file,
+          passkeyMcpStepUp = passkey.mcpStepUp,
+          watchAuth = watchAuth,
         )
+    }
+
+  private final case class PasskeyRaw(
+      rpId: String,
+      origins: String,
+      userVerification: String,
+      file: Option[String],
+      mcpStepUp: Boolean,
+  )
+
+  // Parse after source selection so a malformed environment override cannot fall back to the file.
+  private val mcpStepUpRaw: Config[Boolean] =
+    Config.string.mapOrFail(Config.Bool.parse).nested("mcpStepUp").withDefault(PasskeySettings.closed.mcpStepUp)
+
+  private val passkeyRaw: Config[PasskeyRaw] =
+    (
+      Config.string("rpId").withDefault(PasskeySettings.closed.rpId) ++
+        Config.string("origins").withDefault("") ++
+        Config.string("userVerification").withDefault("required") ++
+        Config.string("file").optional ++
+        mcpStepUpRaw
+    ).nested("passkey").map { (rpId, origins, userVerification, file, mcpStepUp) =>
+      PasskeyRaw(rpId, origins, userVerification, file, mcpStepUp)
     }
 
   def load(raw: Raw): IO[ProcessError, ProcessConfig] =
@@ -303,6 +337,9 @@ object ProcessConfig:
         .from(raw.commandTimeout, raw.commandStall, raw.commandProgress)
         .left
         .map(ProcessError.Command(_))
+      passkey <- passkeyOf(raw)
+      watch   <- WatchAuthSettings.decode(raw.watchAuth, passkey).left.map(ProcessError.WatchAuth(_))
+      _       <- watch.validatePort(listen, access).left.map(ProcessError.WatchAuth(_))
     yield ProcessConfig(
       listen,
       policy,
@@ -320,10 +357,30 @@ object ProcessConfig:
       journal = journal,
       access = access,
       github = github,
-      state = None,
       budget = budget,
+      passkey = passkey,
       worktreeRoot = worktreeRoot,
+      watchAuth = watch,
     )
+
+  private def passkeyOf(raw: Raw): Either[ProcessError, PasskeySettings] =
+    val rp           = raw.passkeyRpId.trim
+    val verification = raw.passkeyUserVerification.trim.toLowerCase(java.util.Locale.ROOT)
+    val origins      = raw.passkeyOrigins.split(',').iterator.map(_.trim).filter(_.nonEmpty).toSet
+    for
+      id <- if rp.isEmpty then Left(ProcessError.Passkey(PasskeyError.RpId)) else Right(rp)
+      uv <- verification match
+        case "required"  => Right(heddle.oauth.passkey.UserVerification.Required)
+        case "preferred" => Right(heddle.oauth.passkey.UserVerification.Preferred)
+        case other       => Left(ProcessError.Passkey(PasskeyError.UserVerification(other)))
+      file <- raw.passkeyFile match
+        case None       => Right(None)
+        case Some(text) =>
+          try
+            val path = Path.of(text)
+            if path.isAbsolute then Right(Some(path.normalize)) else Left(ProcessError.Passkey(PasskeyError.File))
+          catch case _: java.nio.file.InvalidPathException => Left(ProcessError.Passkey(PasskeyError.File))
+    yield PasskeySettings(id, origins, uv, file, mcpStepUp = raw.passkeyMcpStepUp)
 
   private def listenOf(raw: Raw): Either[ProcessError, Listen] =
     raw.listen match
@@ -535,7 +592,13 @@ object ProcessConfig:
       commandTimeout: Duration = CommandBudget.commandDefault,
       commandStall: Duration = CommandBudget.stallDefault,
       commandProgress: Duration = CommandBudget.progressDefault,
+      passkeyRpId: String = PasskeySettings.closed.rpId,
+      passkeyOrigins: String = "",
+      passkeyUserVerification: String = "required",
+      passkeyFile: Option[String] = None,
       worktreeRoot: Option[String] = None,
+      watchAuth: WatchAuthSettings.Raw = WatchAuthSettings.Raw(),
+      passkeyMcpStepUp: Boolean = PasskeySettings.closed.mcpStepUp,
   )
 
   private def grantsOf(raw: Option[String]): Either[ProcessError, McpPolicy] =
@@ -658,6 +721,9 @@ enum ProcessError:
   case Events(error: EventPolicyError)
   case Journal(error: JournalBoundError)
   case Access(error: AccessConfigError)
+  case WatchAuth(error: WatchAuthError)
+  case WatchGithubClient(error: heddle.client.ClientError)
+  case WatchCrypto(error: terret.app.watch.WatchCryptoError)
   case Subscriptions(error: StoreError)
   case Server(error: heddle.error.ServerError)
   case Stdio(cause: Throwable)
@@ -669,6 +735,8 @@ enum ProcessError:
   case KeyPair
   case KeyPath
   case Command(error: CommandBudgetError)
+  case Passkey(error: PasskeyError)
+  case PasskeyStore(error: heddle.oauth.passkey.PasskeyStoreError)
   case State
 
   def render: String = this match
@@ -702,6 +770,9 @@ enum ProcessError:
     case Events(error)        => error.render
     case Journal(error)       => journalMessage(error)
     case Access(error)        => accessMessage(error)
+    case WatchAuth(error)     => error.render
+    case WatchGithubClient(_) => "could not initialize the GitHub OAuth HTTP client"
+    case WatchCrypto(_)       => "could not initialize watch session signing"
     case Subscriptions(error) => subscriptionMessage(error)
     case Server(error)        => error.message
     case Stdio(cause)         => s"stdio ${cause.toString}"
@@ -709,12 +780,35 @@ enum ProcessError:
     case File(error)          => error.render
     case KeyMissing           =>
       "HTTP needs a key: set terret.key.file to a mode 600 env file, or terret.key.service and terret.key.account"
-    case Key(error)     => error.render
-    case KeyBoth        => "set terret.key.file or the keychain item, not both"
-    case KeyPair        => "terret.key.service and terret.key.account are set together"
-    case KeyPath        => "terret.key.file must be an absolute path"
-    case Command(error) => error.render
-    case State          => "terret.state must be an absolute directory"
+    case State               => "terret.state must be an absolute directory"
+    case Key(error)          => error.render
+    case KeyBoth             => "set terret.key.file or the keychain item, not both"
+    case KeyPair             => "terret.key.service and terret.key.account are set together"
+    case KeyPath             => "terret.key.file must be an absolute path"
+    case Command(error)      => error.render
+    case Passkey(error)      => passkeyMessage(error)
+    case PasskeyStore(error) => passkeyStoreMessage(error)
+
+  private def passkeyMessage(error: PasskeyError): String =
+    error match
+      case PasskeyError.RpId                    => "terret.passkey.rpId is empty"
+      case PasskeyError.UserVerification(value) =>
+        s"terret.passkey.userVerification is required or preferred, got $value"
+      case PasskeyError.File => "terret.passkey.file must be an absolute path"
+
+  private def passkeyStoreMessage(error: heddle.oauth.passkey.PasskeyStoreError): String =
+    error match
+      case heddle.oauth.passkey.PasskeyStoreError.Unreadable(_)         => "could not read passkeys"
+      case heddle.oauth.passkey.PasskeyStoreError.Unwritable(_)         => "could not write passkeys"
+      case heddle.oauth.passkey.PasskeyStoreError.Undecodable           => "passkeys could not be decoded"
+      case heddle.oauth.passkey.PasskeyStoreError.Unavailable           => "passkeys are unavailable"
+      case heddle.oauth.passkey.PasskeyStoreError.UnsupportedVersion(_) => "passkeys file version is not supported"
+      case heddle.oauth.passkey.PasskeyStoreError.Capacity(limit)       => s"passkeys exceed $limit"
+      case heddle.oauth.passkey.PasskeyStoreError.Unknown               => "passkey is not registered"
+      case heddle.oauth.passkey.PasskeyStoreError.Counter               => "passkey counter did not advance"
+      case heddle.oauth.passkey.PasskeyStoreError.Duplicate             => "passkey is already registered"
+      case heddle.oauth.passkey.PasskeyStoreError.EmptyId               => "passkey id is empty"
+      case heddle.oauth.passkey.PasskeyStoreError.Key(_)                => "passkey key could not be read"
 
   private def journalMessage(error: JournalBoundError): String =
     error match

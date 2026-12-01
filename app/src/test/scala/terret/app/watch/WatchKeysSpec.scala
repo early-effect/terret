@@ -41,20 +41,4 @@ object WatchKeysSpec extends ZIOSpecDefault:
         WatchKeys.decide(Keys.Vim, KeyFocus.Field, "Escape", ctrl = true).isEmpty,
       )
     },
-    test("the page script is the same table and does not name a mutation") {
-      val script = WatchAssets.js
-      assertTrue(
-        script.contains("""ev.key === "j""""),
-        script.contains("""ev.key === "k""""),
-        script.contains("""ev.key === "/""""),
-        script.contains("""ev.key === "ArrowDown""""),
-        script.contains("""ev.key === "ArrowUp""""),
-        script.contains("ev.ctrlKey && !ev.metaKey && !ev.altKey"),
-        script.contains("""mode === "vim""""),
-        script.contains("""mode === "plain""""),
-        script.contains("watchScroll(48)"),
-        script.contains("watchScroll(-48)"),
-        !script.contains("cancel"),
-      )
-    },
   )

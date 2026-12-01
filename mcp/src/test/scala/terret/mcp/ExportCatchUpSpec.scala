@@ -20,7 +20,7 @@ import zio.test.*
 import zio.{Chunk, ZIO, ZLayer}
 
 object ExportCatchUpSpec extends ZIOSpecDefault:
-  private type Env = Milestones & Events.Env
+  private type Env = Milestones & Events.Env & heddle.mcp.approval.StepUp.Env
 
   private val edit =
     ToolCall(CallId("c1"), EventTool("Edit"), Json.Obj("secret" -> Json.Str("no")))
@@ -95,7 +95,7 @@ object ExportCatchUpSpec extends ZIOSpecDefault:
         memory <- InMemory.make(script)
         terret <- Terret.make(memory, TerretConfig.closed, Hooks.identity)
         mcp    <- ZIO.fromEither(TerretMcp.mcp(terret, "test")).mapError(_.toString)
-        base   <- (mcp.eventsLayer ++ WebhookTransport.unavailable).build
+        base   <- (mcp.eventsLayer ++ WebhookTransport.unavailable ++ StepUpSupport.present).build
         extra  <- layer.build
         result <- use(terret, mcp).provideEnvironment(base.unionAll(extra))
       yield result

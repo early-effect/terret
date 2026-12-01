@@ -2,7 +2,9 @@ package terret.mcp
 
 import heddle.endpoint.Api
 import heddle.http.Response
+import heddle.mcp.apps.AppBuildError
 import heddle.mcp.events.Events
+import heddle.mcp.approval.StepUp
 import heddle.mcp.protocol.{ToolAnnotations, ToolName}
 import heddle.mcp.server.ToolCall
 import heddle.mcp.{Mcp, McpBuildError}
@@ -10,7 +12,7 @@ import heddle.route.Routes
 import terret.Terret
 import terret.github.{Gh, GhAccess}
 import terret.milestone.Milestones
-import zio.{NonEmptyChunk, ZIO}
+import zio.{NonEmptyChunk, UIO, ZIO}
 
 object TerretMcp:
   val name    = "terret"
@@ -37,11 +39,13 @@ object TerretMcp:
       gh: Gh = Gh.closed,
       access: GhAccess = GhAccess.empty,
       removalAccess: RemovalAccess = RemovalAccess.RequireKey,
-  ): Either[TerretMcpError, Mcp[Milestones & Events.Env]] =
-    served(terret, version, events, key, tools, gh, access, removalAccess).map(_.mcp)
+      mcpStepUp: Boolean = false,
+  ): Either[TerretMcpError, Mcp[Milestones & Events.Env & StepUp.Env]] =
+    served(terret, version, events, key, tools, gh, access, removalAccess, mcpStepUp).map(_.mcp)
 
   /** MCP on `/mcp`, plus the API routes. `TrustedStdio` is only for a server dedicated to its owner's stdin. Removal is
-    * advertised in both modes, but fails closed in `RequireKey` when no key is configured.
+    * advertised in both modes, but fails closed in `RequireKey` when no key is configured. `mcpStepUp` adds passkey
+    * approval to mutating MCP tools; mutating HTTP jobs always require it.
     */
   def served(
       terret: Terret,
@@ -52,6 +56,7 @@ object TerretMcp:
       gh: Gh = Gh.closed,
       access: GhAccess = GhAccess.empty,
       removalAccess: RemovalAccess = RemovalAccess.RequireKey,
+      mcpStepUp: Boolean = false,
   ): Either[TerretMcpError, Served] =
     api(terret, version, tools, gh, access).flatMap { built =>
       Mcp.from(built).left.map(TerretMcpError.Rejected(_)).flatMap { raw =>
@@ -69,11 +74,19 @@ object TerretMcp:
           }
           .left
           .map(TerretMcpError.Rejected(_))
-          .map { declared =>
-            val keyed = declared.principal(EventsKey.principal(key))
-            val tuned = keyed.eventPolicy(events.ttl).verificationPolicy(events.verification)
-            val jobs: Routes[Milestones & Events.Env, Response] = built.routes
-            Served(tuned, tuned.routes ++ jobs)
+          .flatMap { declared =>
+            val keyed    = declared.principal(EventsKey.principal(key))
+            val tuned    = keyed.eventPolicy(events.ttl).verificationPolicy(events.verification)
+            val identity = SessionCard.identity(key, removalAccess)
+            for
+              jobs    <- HttpStepUp.routes(built).left.map(TerretMcpError.Rejected(_))
+              viewed  <- Jobs.withSessionCard(tuned).left.map(TerretMcpError.Card(_))
+              guarded <-
+                if mcpStepUp then CardStepUp.require(viewed).left.map(TerretMcpError.Rejected(_))
+                else Right(viewed)
+              cards <- guarded.withResources(SessionCard.states(terret, identity)).left.map(TerretMcpError.Rejected(_))
+              owned = identity.fold(cards)(i => cards.withSessionOwner(i.resolve))
+            yield Served(owned, jobs ++ owned.routes, SessionCard.publish(terret, owned, identity))
           }
       }
     }
@@ -98,8 +111,13 @@ object TerretMcp:
     if version.isEmpty then Left(TerretMcpError.EmptyVersion) else Right(version)
 end TerretMcp
 
-final case class Served(mcp: Mcp[Milestones & Events.Env], routes: Routes[Milestones & Events.Env, Response])
+final case class Served(
+    mcp: Mcp[Milestones & Events.Env & StepUp.Env],
+    routes: Routes[Milestones & Events.Env & StepUp.Env, Response],
+    publishCards: UIO[Unit],
+)
 
 enum TerretMcpError:
   case EmptyVersion
   case Rejected(errors: NonEmptyChunk[McpBuildError])
+  case Card(errors: NonEmptyChunk[AppBuildError])

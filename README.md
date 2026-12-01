@@ -10,6 +10,8 @@ The name is from the rings on a harness that the reins pass through, the way a h
 
 - Hosts speak MCP. Harnesses do not. Terret takes MCP in and talks to the harness through an adapter, so the core stays harness-agnostic.
 - Sessions, a permission ceiling, streamed events, and confined commands are built in.
+- Hosts that support MCP Apps get a read-only Scala.js session card from `open`. Compatible hosts can subscribe to live session state. The card never calls tools.
+- The Cloudflare Access owner can enroll a first passkey directly in `/watch`. Additional enrollment, watch steering, and mutating HTTP job routes require a fresh assertion from an enrolled passkey. Mutating MCP tools require one only with `terret.passkey.mcpStepUp = true` (default `false`). See [watch enrollment and approval](https://www.earlyeffect.rocks/terret/watch.html) and [MCP step-up](https://www.earlyeffect.rocks/terret/security.html).
 - `SpawnSubagents` on `open` lets that session start a helper. The helper keeps the session's confinement. The [ceiling page](https://www.earlyeffect.rocks/terret/ceiling.html) is the contract.
 - `open` can create a linked Git checkout under `terret.worktreeRoot` and confine the session to it. `remove_worktree` removes a managed checkout without deleting its branch.
 - A session command may read the system TLS config (`/etc/ssl`) and nothing else under `/etc`.
@@ -40,7 +42,7 @@ flowchart LR
 
 ## Learn more
 
-- [Docs site](https://www.earlyeffect.rocks/terret/): attach a host, jobs, [events](https://www.earlyeffect.rocks/terret/events.html), the permission ceiling, config, and operations
+- [Docs site](https://www.earlyeffect.rocks/terret/): attach a host, jobs, the watch page, [events](https://www.earlyeffect.rocks/terret/events.html), the permission ceiling, config, and operations
 - [DESIGN.md](DESIGN.md): decisions
 - [ROADMAP.md](ROADMAP.md): which phase is open
 - [LICENSE](LICENSE): Apache License 2.0

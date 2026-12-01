@@ -74,15 +74,6 @@ enum Inactive:
     case Inactive.Hide => "hide"
 end Inactive
 
-enum Keys:
-  case Vim
-  case Plain
-
-  def wire: String = this match
-    case Keys.Vim   => "vim"
-    case Keys.Plain => "plain"
-end Keys
-
 enum WatchQueryError:
   case Oversized(field: String)
   case Bad(field: String)

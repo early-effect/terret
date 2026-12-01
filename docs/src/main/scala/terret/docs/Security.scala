@@ -141,30 +141,40 @@ has to resolve inside a granted root.
 
 There is one key. HTTP, including the local listener, refuses `/mcp` unless header `x-terret-key`
 matches that key. The same match is the event subscriber's principal: `key:` plus the first 8 hex
-characters of the SHA-256. A missing source on HTTP logs the error and exits non-zero. Stdio has
-no headers: tool calls are not checked, and `events/subscribe` on that pipe stays forbidden. The
-key is not logged, and it is not an environment variable of the start script. Set
+characters of the SHA-256. A missing source on HTTP logs the error and exits non-zero. Stdio trusts
+the owner of the pipe. `events/subscribe` on that pipe stays forbidden. The key is not logged,
+and it is not an environment variable of the start script. Set
 `terret.key.file` or the keychain pair `terret.key.service` and `terret.key.account`, not both.
 The [Config](config.html) page lists those keys.
 
-`terret.access.team`, `terret.access.audience`, and `terret.access.owner` (`TERRET_ACCESS_TEAM`,
-`TERRET_ACCESS_AUDIENCE`, `TERRET_ACCESS_OWNER`) are all set or all omitted. When set, the local
-listener (default `127.0.0.1:8080`) has no Access check and does not serve `GET /watch`. `/mcp` on
-that listener still requires `x-terret-key`. The tunnel listener (`127.0.0.1:8081`,
-`terret.access.port`, `TERRET_ACCESS_PORT`) requires the same key on `/mcp`. Every other tunnel
-path, including `GET /watch`, requires a `Cf-Access-Jwt-Assertion` (RS256, the team certs at
-`https://<team>/cdn-cgi/access/certs`, the audience, issuer `https://<team>`, and not expired).
-When `nbf` or `iat` is present it must be an epoch second at most 60 seconds ahead of now. A
-missing `nbf` or `iat` is allowed.
-An `exp`, `nbf`, or `iat` integer outside `Instant`'s range is malformed.
-A protected header `crit` member is rejected, including an empty array.
-The `email` claim must match `terret.access.owner` ignoring
-case, on the whole address. A service-token JWT (`common_name` and no email) is rejected. There
-is no exemption for loopback or a Cloudflare header.
-Point cloudflared at the tunnel port, not 8080.
+## Watch authentication
 
-`GET /watch` reads the feed. Steering is POST on the tunnel listener: `POST /watch/{id}/run`,
-`/cancel`, `/resume`, and `POST /watch/open`. The local listener does not serve them.
+The watch listener starts only when an operator enables at least one provider: native passkeys,
+GitHub OAuth, or Cloudflare Access. Enable any combination. The local listener keeps `/watch`
+closed. `/mcp` on both listeners requires `x-terret-key`, including for a signed-in watch owner.
+
+Native login spends a browser-bound, three-minute challenge and verifies a WebAuthn assertion
+against the enrolled passkeys and configured relying-party policy. Login challenges and mutation
+challenges are separate. GitHub login uses a five-minute, browser-bound, single-use OAuth `state`
+with PKCE (Proof Key for Code Exchange). Terret exchanges the code and checks the login returned
+by GitHub's authenticated user endpoint against `terret.githubAuth.owner`. Failed callbacks give
+a generic denial. OAuth access tokens stay on the server during the exchange.
+
+A successful native or GitHub login issues an eight-hour HMAC-SHA256 session cookie with
+`HttpOnly` and `SameSite=Strict`, plus `Secure` on HTTPS. Signing keys and active sessions are
+process-local. `POST /watch/logout` requires that session, its CSRF token, and the configured
+origin. It clears and revokes the cookie and ends its live streams. A Cloudflare Access session
+remains governed by Cloudflare. On the configured browser host, the login page and its script and
+stylesheet are public when either native login or GitHub login is enabled.
+
+Cloudflare Access verifies `Cf-Access-Jwt-Assertion` with RS256 using the team certificates at
+`https://<team>/cdn-cgi/access/certs`. The token must have the configured audience and issuer
+`https://<team>` and must be unexpired. Optional `nbf` and `iat` must be epoch seconds at most 60
+seconds ahead. Timestamps must fit in `Instant`. A protected `crit` header is rejected. The email
+claim must match the whole `terret.access.owner` address, ignoring case. A service token and a
+loopback request without a valid assertion carry no Access identity. The Access-only listener
+requires this assertion for every non-MCP path. With another provider enabled, paths outside
+watch and MCP still require an Access assertion; they are closed when Access is disabled.
 
 ## Worktree
 
@@ -246,6 +256,70 @@ bare repository. Hooks and `core.sshCommand` in the workspace are not used for t
 
 Tokens, secret-shaped keys, and email addresses are replaced with `[redacted]` before an event
 leaves the process.
+
+## HTTP passkey step-up
+
+Mutating HTTP job routes require step-up regardless of the MCP setting. A first request returns
+403 with `approval_required`, `challenge`, `expiresAt`, and `argsHash` without executing anything.
+Retry with the same arguments and this header:
+
+    x-terret-step-up: {"challenge":"<challenge>","assertion":{...}}
+
+The assertion fields are `credentialId`, `authenticatorData`, `clientDataJSON`, and `signature`,
+encoded as base64url. The 60-second, single-use challenge binds the server, operation, and
+canonical JSON arguments. HTTP and MCP spend the challenge before verifying the assertion.
+Read-only jobs, events, and streams retain their ingress checks.
+
+Watch steering binds the request method, path, query, UTF-8 body, and any `X-CSRF-Token` header.
+Ingress screening runs first, followed by passkey verification and CSRF validation. The Scala.js
+client gives WebAuthn the UTF-8 bytes of the challenge and converts the authenticator's ES256 DER
+signature to the 64-byte `r || s` format the verifier accepts. It sends one signed same-origin retry
+and disables redirects. An approved browser action returns JSON with a location checked by the
+client before navigating. Signed requests without JSON negotiation keep the 303 response.
+
+## Watch passkey enrollment
+
+Both enrollment requests require same-site request headers, a watch CSRF token, an origin in
+`terret.passkey.origins`, and an authenticated owner or the one-time first-key enrollment permit.
+The permit authorizes enrollment only while the store is empty. The three-minute registration
+challenge binds the viewer, origin, and CSRF token. An
+approved completion spends it before verifying the attestation. The server checks `webauthn.create`,
+the challenge and origin in the client data, the relying-party ID hash, user presence, and user
+verification when configured as required. It accepts an ES256 public key on P-256 and requests
+WebAuthn's `none` attestation, which does not establish authenticator vendor identity.
+
+Only one completion can enroll a first credential into an empty store. Once the store has a
+credential, completion requires the same fresh, request-bound step-up as watch steering, before
+Terret adds the new key. A passkey outside the current store cannot approve enrollment. If a
+credential file is configured, one Terret process owns it and persists the enrolled public keys.
+
+## MCP passkey step-up
+
+`terret.passkey.mcpStepUp` (`TERRET_PASSKEY_MCP_STEP_UP`) is a boolean, `false` by default. With
+`false`, MCP tool calls do not require a passkey assertion. HTTP MCP still requires `x-terret-key`,
+and stdio still trusts the owner of the pipe.
+
+With `true`, mutating MCP tools, including `open` and `remove_worktree`, require a fresh assertion
+on both transports. The initial call without an assertion returns an approval challenge without
+running the tool. Retry with the same arguments and send the challenge and assertion under
+`_meta.rocks.earlyeffect/stepUp`. Read-only tools do not require step-up. Mutating calls fail closed
+if the passkey store is empty or no origin is allowed by `terret.passkey.origins`. Enroll discoverable
+passkeys from [Watch](watch.html).
+
+HTTP job approval and `/watch` verification apply independently of this flag. That includes native
+passkey sign-in, steering, and additional passkey enrollment.
+
+## Session card
+
+The session card on `open` uses a static `ui://terret/session` document. The shell bytes omit
+credentials and session data. The host supplies the launch result. The view requests an opaque
+origin, no network destinations, and no browser permissions.
+
+The separate `terret://session-states` resource is private. Terret checks the configured HTTP MCP
+key on every request; a dedicated stdio connection uses the trusted local owner. Heddle binds
+sessions and resource notifications to that owner. The payload contains session IDs and phases
+only. The configured owner can already see all these sessions; the card renders only its launch
+session. A read-only resource capability grants no tool or passkey authority.
 """,
     exampleValue(CommandWait.admit("tail -F target/assembly.log | grep done", CommandBudget.default.command))
       .assert { refused =>

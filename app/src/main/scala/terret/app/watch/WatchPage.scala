@@ -57,8 +57,10 @@ object WatchPage:
       stream: Option[String],
       csrf: String,
       queue: Chunk[Queued],
+      enrollment: EnrollmentState = EnrollmentState.Disabled,
+      showLogout: Boolean = false,
   ): UIO[String] =
-    Html.render(page(rows, selected, feedRows, query, stream, csrf, queue))
+    Html.render(page(rows, selected, feedRows, query, stream, csrf, queue, enrollment, showLogout))
 
   def feedHtml(
       feedRows: Chunk[WatchRow],
@@ -76,6 +78,8 @@ object WatchPage:
       stream: Option[String],
       csrf: String,
       queue: Chunk[Queued],
+      enrollment: EnrollmentState,
+      showLogout: Boolean,
   ): UI[Any] =
     val shown    = visible(rows, query)
     val ended    = endedIds(rows)
@@ -84,7 +88,7 @@ object WatchPage:
     el("div", "id" -> "page")(
       phone(shown, selected, query, tools, statuses, ended),
       desk(shown, selected, query, tools, statuses, ended),
-      composer(selected, query, csrf, queue),
+      composer(selected, query, csrf, queue, enrollment, showLogout),
       feed(feedRows, selected, query, stream),
     )
 
@@ -360,8 +364,17 @@ object WatchPage:
       query: WatchQuery,
       csrf: String,
       queue: Chunk[Queued],
+      enrollment: EnrollmentState,
+      showLogout: Boolean,
   ): UI[Any] =
     el("div", "data-composer" -> "live")(
+      passkeys(enrollment, csrf),
+      if showLogout then
+        el("form", "method" -> "post", "action" -> "/watch/logout", "data-watch-auth-form" -> "")(
+          el("input", "type" -> "hidden", "name" -> "csrf", "value" -> csrf)(),
+          el("button", "type" -> "submit")(t("Sign out")),
+        )
+      else frag(),
       selected.fold(frag()) { id =>
         el("div", "data-steer" -> "turn")(
           el("div", "data-actions" -> "turn")(
@@ -388,6 +401,21 @@ object WatchPage:
         )
       },
       openForm(selected, query, csrf),
+    )
+
+  private[watch] def passkeys(state: EnrollmentState, csrf: String): UI[Any] =
+    val message = state match
+      case EnrollmentState.Disabled => "Passkey enrollment is disabled until an allowed origin is configured."
+      case EnrollmentState.Empty    => "No passkeys enrolled."
+      case EnrollmentState.Enrolled => "Passkeys are enrolled. Approve additional enrollment with an existing passkey."
+    val control = state match
+      case EnrollmentState.Disabled                         => frag()
+      case EnrollmentState.Empty | EnrollmentState.Enrolled =>
+        el("button", "type" -> "button", "data-enroll-passkey" -> "", "disabled" -> "disabled")(t("Enroll passkey"))
+    el("section", "aria-label" -> "Passkeys", "data-watch-passkeys" -> "", "data-csrf" -> csrf)(
+      control,
+      el("span", "data-passkey-state" -> "")(t(message)),
+      el("span", "data-passkey-feedback" -> "", "role" -> "status")(),
     )
 
   /** Closed once a session is selected, so the feed keeps the room. The fields stay in the document. */
