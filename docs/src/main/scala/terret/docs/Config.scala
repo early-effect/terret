@@ -11,15 +11,19 @@ import terret.app.{
   ProcessConfig,
   ProcessError,
   ProcessHarness,
+  RootSetting,
   ServiceConfig,
   ServiceError,
   SupervisorChoice,
   WarpLocal,
 }
+import terret.config.CommandBudget
+import terret.proc.PrivateDir
 import terret.dsh.DshConfig
 import terret.github.{GhAccess, GhCoordinates, GhGrant, GhGrantError}
 import terret.mcp.{EventPolicy, EventPolicyError}
 import terret.grok.{
+  AbsPathError,
   AcpBind,
   GrokConfig,
   GrokTransport,
@@ -28,8 +32,8 @@ import terret.grok.{
   McpPolicy,
   NetworkGrantError,
   NetworkPolicy,
+  RootPathError,
 }
-import terret.workspace.WorkspaceError
 import zio.{Chunk, ConfigProvider, Duration, ZIO}
 import zio.durationInt
 import zio.test.*
@@ -41,9 +45,69 @@ import java.nio.file.Path
 object Config extends DocSpec:
   def doc = page("Config")(
     md"""
-Keys live under `terret`. A dotted key is also an environment variable: `terret.journal.limit`
-is `TERRET_JOURNAL_LIMIT`. Nothing in this config is a secret. The secret itself is not a
-config value and is not an environment variable of the start script.
+Settings are read once, when the process starts. There is no file watcher. Edit the file, then
+restart.
+
+The default file is `~/.config/terret/terret.conf`. That path is `user.home` joined with
+`.config/terret/terret.conf`. A missing default file is empty, and the defaults below apply.
+`--config <path>` or `TERRET_CONFIG` selects another file. An explicit path that is missing is a
+startup error. A value of the wrong type is a startup error that names the key, including when an
+environment variable sets that same key.
+
+Environment variables override the file. The file overrides the defaults. A dotted key is the
+environment variable: `terret.journal.limit` is `TERRET_JOURNAL_LIMIT`.
+
+Paths in the file are absolute and normalized. A `~` is not expanded, in a value or in
+`--config`. `~/work` is a relative path and is rejected. The launch script exports no `TERRET_*`
+variables. It sets `PATH` and `JAVA_HOME`, then `exec`s terret. `examples/terret-serve` is that
+script. `examples/terret.conf` is a filled-in file.
+
+Nothing in this config is a secret. The events key is not a file value and not an environment
+variable of the start script. `key.service` and `key.account` name the keychain item. Unset grants
+stay denied: `mcp`, `network`, and `gh` are empty unless the file or the environment sets them.
+`policy` defaults to `Closed`.
+
+After a change, from a shell that is not a child of the job:
+
+```sh
+launchctl kickstart -k gui/$$(id -u)/rocks.earlyeffect.terret
+```
+
+That is the restart. The new process reads the file. A session under the job dies with it, so that
+session uses `scripts/terret-restart`, which detaches first. `./histos run app -- restart` is the
+in-process supervisor. With `supervisor` left at `none` it does not call launchd.
+
+```hocon
+terret {
+  listen = http
+  host = "127.0.0.1"
+  port = 8080
+  harness = grok
+  policy = Closed
+  allow = ""
+  # root = "/absolute/projects"
+  # worktreeRoot = "/absolute/terret-worktrees"
+  readRoots = ""
+  writeRoots = ""
+  mcp = ""
+  network = ""
+  gh = ""
+  # github.repo = "owner/name"
+  # key.service = "keychain-service"
+  # key.account = "keychain-account"
+  events {
+    verification = Skip
+    floor = "1 minute"
+    default = "2 hours"
+    cap = "24 hours"
+  }
+  journal {
+    limit = 4096
+  }
+  # grok.config = "/absolute/home/.grok/config.toml"
+  supervisor = none
+}
+```
 
 ## Listen and harness
 
@@ -69,16 +133,35 @@ An empty version is rejected. A relative root is rejected.
 | Key | Env | Default | Meaning |
 | --- | --- | --- | --- |
 | `policy` | `TERRET_POLICY` | `Closed` | `Closed`, `Inherit`, or `Clamp`. |
-| `allow` | `TERRET_ALLOW` | empty | Permission names for `Clamp`. `Closed` and `Inherit` ignore `allow`. |
-| `root` | `TERRET_ROOT` | unset | Optional absolute workspace root. A relative root is rejected. |
-| `readRoots` | | empty | Comma-separated absolute paths granted for reads besides the session workspace. |
-| `writeRoots` | | empty | Comma-separated absolute paths granted for writes besides the session workspace. |
+| `allow` | `TERRET_ALLOW` | empty | Permission names for `Clamp`: `ReadWorkspace`, `WriteWorkspace`, `RunCommands`, `Network`, `SpawnSubagents`. `Closed` and `Inherit` ignore `allow`. |
+| `root` | `TERRET_ROOT` | unset | Absolute project root. Required to create, remove, or open a session in a managed worktree. |
+| `worktreeRoot` | `TERRET_WORKTREEROOT` | `java.io.tmpdir` joined with `terret-worktrees` | Absolute checkout root for managed worktrees. It is not a read or write grant. |
+| `readRoots` | `TERRET_READROOTS` | empty | Comma-separated absolute paths granted for reads besides the session workspace. Every write root is included. |
+| `writeRoots` | `TERRET_WRITEROOTS` | empty | Comma-separated absolute paths granted for writes besides the session workspace. Each one is readable. |
 
-A read root does not grant writes, and a write root does not grant reads. When `RunCommands`
+The project and checkout roots must be disjoint, both as configured and after resolving symlinks.
+Neither can equal or contain the other. Choose a real checkout root under a trusted parent. On
+POSIX systems its directories must belong to the service user and allow writes only by that user.
+Startup rejects an invalid checkout root with an error that names `terret.worktreeRoot`. See
+[Jobs](jobs.html) for checkout paths and removal.
+
+A read root does not grant writes. A write root is always readable. When `RunCommands`
 is granted, the shell cwd is the workspace. A command terret starts is confined to the workspace
 and these roots: reads use the workspace and `readRoots`, and writes use the workspace and
 `writeRoots` only when `WriteWorkspace` is granted. The [Security](security.html) page covers that
 seatbelt and how a denial is reported.
+
+A symlinked root grants both its configured path and its resolved target. For example, configuring
+`/tmp` on macOS covers `/tmp` and `/private/tmp`. Terret resolves roots again for each operation.
+Parent directories receive only the metadata and exact symlink reads needed for lookup; their
+contents and sibling directories stay outside the grant.
+
+Startup rejects a root that cannot be resolved or safely represented in the sandbox profile, and
+the error names the root setting and path. An unset or wholly empty root list grants nothing.
+An empty entry within a populated list, including a trailing comma, is an error. A root may name
+a descendant that has yet to be created when its existing prefix can be resolved. Within a
+symlink target, `..` is applied after preceding links resolve. Traversing `..` through a missing
+prefix is rejected.
 
 The session temp directory is not a config key and not an environment variable an operator or an
 agent sets. Terret creates one directory per session, mode 0700, and removes it when the harness
@@ -123,6 +206,9 @@ logged. `TERRET_KEY` in the process environment is not a source.
 | `events.default` | `TERRET_EVENTS_DEFAULT` | 2 hours | Used when a ttl is omitted. |
 | `events.cap` | `TERRET_EVENTS_CAP` | 24 hours | A longer ttl, including an unbounded ttl, is the cap. |
 | `journal.limit` | `TERRET_JOURNAL_LIMIT` | 4096 | How many events one session log keeps. Past that, the oldest entries drop and the indexes that remain do not move. Zero or a negative limit is rejected. |
+| `command.timeout` | `TERRET_COMMAND_TIMEOUT` | 15 minutes | How long one sandboxed command may run. This kill timer is the real limit. A command still running then is killed, and `terminal/wait_for_exit` returns that timeout to the model. The watch check is a best-effort deny-list. Zero or a negative duration is rejected. |
+| `command.stall` | `TERRET_COMMAND_STALL` | 10 minutes | How long a turn may go without new output before one `Stalled` milestone. A live terminal command does not emit one. Zero or a negative duration is rejected. |
+| `command.progress` | `TERRET_COMMAND_PROGRESS` | 5 minutes | How often a running turn may emit a `Progress` milestone. Zero or a negative duration is rejected. |
 | `access.team` | `TERRET_ACCESS_TEAM` | unset | Cloudflare Access team hostname such as `example.cloudflareaccess.com`, with no scheme and no path. Set team, audience, and owner, or none of them. A port without all three is rejected. |
 | `access.audience` | `TERRET_ACCESS_AUDIENCE` | unset | The Access application's tag. |
 | `access.owner` | `TERRET_ACCESS_OWNER` | unset | Email address the Access JWT `email` claim must match, ignoring case. A service token is not this identity. |
@@ -145,11 +231,12 @@ and `open`).
 
 | Key | Env | Default | Meaning |
 | --- | --- | --- | --- |
-| `grok.config` | `TERRET_GROK_CONFIG` | `~/.grok/config.toml` | The file whose `[model.<name>]` tables name the models `open` may request. An empty path is rejected. Nested tables and the `[models]` settings table are not names. The file is read when `open` names a model. |
+| `grok.config` | `TERRET_GROK_CONFIG` | `user.home` joined with `.grok/config.toml` | The file whose `[model.<name>]` tables name the models `open` may request. An empty path is rejected. A `~` written in the file is not expanded. Nested tables and the `[models]` settings table are not names. The file is read when `open` names a model. |
 | `supervisor` | `TERRET_SUPERVISOR` | `none` | `launchd`, `foreground`, or `none`. `none` does not call a service manager. |
 | `launchd.labels` | `TERRET_LAUNCHD_LABELS` | unset | Comma-separated launchd job labels. There is no built-in job label. `launchd` also needs `launchd.plistDir`. |
 | `foreground.command` | | unset | One executable path for the `foreground` supervisor. |
 | `pidFile` | | the default pid path | Written when the server starts. `subscriptions.json` is stored beside it. |
+| `state` | `TERRET_STATE` | the pid file's directory | Absolute directory for `sessions.json`. When omitted, the server uses the pid file's directory. A relative path is rejected, including a pid file with no absolute parent. The directory is created at mode 0700 and the file is mode 0600. Each row is the session id, the workspace, the effective allow list, the model, and the session MCP grant (`narrowed` false keeps the harness grant, `narrowed` true is only those servers). A bad row is skipped. The file holds no transcript and no secrets. |
 | `restart.pace`, `restart.exit`, `restart.port`, `restart.listen` | | 250 ms, 20 s, 20 s, 2 min | Restart waits. |
 
 Restart and launchd install steps are on the [Operations](operations.html) page. Milestone and
@@ -172,26 +259,26 @@ activity events are on the [Events](events.html) page.
     ).assert { built =>
       assertTrue(built.map(_.transport) == Right(GrokTransport.AcpWebSocket))
     },
-    exampleValue(ProcessConfig.load(base.copy(listen = "stdio")).map(_.listen))
+    exampleZIO(ProcessConfig.load(base.copy(listen = "stdio")).either.map(_.map(_.listen)))
       .assert { listen =>
         assertTrue(listen == Right(Listen.Stdio))
       },
-    exampleValue(ProcessConfig.load(base.copy(version = ""))).assert { loaded =>
+    exampleZIO(ProcessConfig.load(base.copy(version = "")).either).assert { loaded =>
       assertTrue(loaded == Left(ProcessError.Version))
     },
-    exampleValue(ProcessConfig.load(base.copy(root = Some("work")))).assert { loaded =>
+    exampleZIO(ProcessConfig.load(base.copy(root = Some("work"))).either).assert { loaded =>
       assertTrue(
         loaded == Left(
-          ProcessError.Workspace(WorkspaceError.Relative("work"))
+          ProcessError.Root(RootSetting.Root, RootPathError.InvalidLiteral("work", AbsPathError.NotAbsolute))
         )
       )
     },
-    exampleValue(
-      ProcessConfig.load(base.copy(transport = Some("AcpWebSocket")))
+    exampleZIO(
+      ProcessConfig.load(base.copy(transport = Some("AcpWebSocket"))).either
     ).assert { loaded =>
       assertTrue(loaded == Left(ProcessError.BindIncomplete))
     },
-    exampleValue(
+    exampleZIO(
       ProcessConfig
         .load(
           base.copy(
@@ -202,39 +289,58 @@ activity events are on the [Events](events.html) page.
             approval = None,
           )
         )
-        .map(_.harness)
+        .either
+        .map(_.map(_.harness))
     ).assert { harness =>
       assertTrue(harness == Right(ProcessHarness.Dsh(DshConfig.headless)))
     },
-    exampleValue(ProcessConfig.load(base.copy(profile = Some("headless"))))
+    exampleZIO(ProcessConfig.load(base.copy(profile = Some("headless"))).either)
       .assert { loaded =>
         assertTrue(loaded == Left(ProcessError.ProfileUnexpected))
       },
-    exampleValue(ProcessConfig.load(base.copy(harness = "dsh"))).assert { loaded =>
+    exampleZIO(ProcessConfig.load(base.copy(harness = "dsh")).either).assert { loaded =>
       assertTrue(loaded == Left(ProcessError.GrokKeys))
     },
-    exampleValue(ProcessConfig.load(base.copy(transport = Some("Cli"))))
+    exampleZIO(ProcessConfig.load(base.copy(transport = Some("Cli"))).either)
       .assert { loaded =>
         assertTrue(loaded == Left(ProcessError.CliAsk))
       },
-    exampleValue(ProcessConfig.load(base.copy(writeRoots = Some("work"))))
+    exampleZIO(ProcessConfig.load(base.copy(writeRoots = Some("work"))).either)
       .assert { loaded =>
         assertTrue(
           loaded == Left(
-            ProcessError.Workspace(WorkspaceError.Relative("work"))
+            ProcessError.Root(RootSetting.WriteRoots, RootPathError.InvalidLiteral("work", AbsPathError.NotAbsolute))
           )
         )
       },
-    exampleValue(ProcessConfig.load(base.copy(readRoots = Some("work"))))
+    exampleZIO(ProcessConfig.load(base.copy(readRoots = Some("work"))).either)
       .assert { loaded =>
         assertTrue(
           loaded == Left(
-            ProcessError.Workspace(WorkspaceError.Relative("work"))
+            ProcessError.Root(RootSetting.ReadRoots, RootPathError.InvalidLiteral("work", AbsPathError.NotAbsolute))
           )
         )
       },
-    exampleValue(
-      ProcessConfig.load(base.copy(mcp = Some("histos:version"))).map(_.mcp)
+    exampleZIO(
+      ZIO.scoped {
+        for
+          dir <- PrivateDir.scoped
+          write = dir.resolve("write")
+          config <- ProcessConfig.load(base.copy(writeRoots = Some(write.toString)))
+        yield (config.readRoots.map(_.path), write)
+      }
+    ).assert { (roots, write) =>
+      assertTrue(roots == Chunk(write))
+    },
+    exampleZIO(ProcessConfig.load(base.copy(root = Some("~/.grok"))).either).assert { loaded =>
+      assertTrue(
+        loaded == Left(
+          ProcessError.Root(RootSetting.Root, RootPathError.InvalidLiteral("~/.grok", AbsPathError.NotAbsolute))
+        )
+      )
+    },
+    exampleZIO(
+      ProcessConfig.load(base.copy(mcp = Some("histos:version"))).either.map(_.map(_.mcp))
     ).assert { policy =>
       assertTrue(
         policy == Right(
@@ -242,21 +348,22 @@ activity events are on the [Events](events.html) page.
         )
       )
     },
-    exampleValue(ProcessConfig.load(base.copy(mcp = Some("histos:")))).assert { loaded =>
+    exampleZIO(ProcessConfig.load(base.copy(mcp = Some("histos:"))).either).assert { loaded =>
       assertTrue(
         loaded == Left(
           ProcessError.McpGrant(McpGrantError.EmptyTool("histos"))
         )
       )
     },
-    exampleValue(
+    exampleZIO(
       ProcessConfig
         .load(base.copy(network = Some("example.com")))
-        .map(_.network)
+        .either
+        .map(_.map(_.network))
     ).assert { policy =>
       assertTrue(policy == Right(NetworkPolicy(Set("example.com"))))
     },
-    exampleValue(ProcessConfig.load(base.copy(network = Some("example.com,"))))
+    exampleZIO(ProcessConfig.load(base.copy(network = Some("example.com,"))).either)
       .assert { loaded =>
         assertTrue(
           loaded == Left(
@@ -264,37 +371,39 @@ activity events are on the [Events](events.html) page.
           )
         )
       },
-    exampleValue(ProcessConfig.load(base.copy(gh = Some("read"))).map(_.gh))
+    exampleZIO(ProcessConfig.load(base.copy(gh = Some("read"))).either.map(_.map(_.gh)))
       .assert { access =>
         assertTrue(access == Right(GhAccess(Set(GhGrant.Read))))
       },
-    exampleValue(ProcessConfig.load(base.copy(gh = Some("merge")))).assert { loaded =>
+    exampleZIO(ProcessConfig.load(base.copy(gh = Some("merge"))).either).assert { loaded =>
       assertTrue(
         loaded == Left(ProcessError.GhGrant(GhGrantError.BadToken("merge")))
       )
     },
-    exampleValue(ProcessConfig.load(base.copy(githubRepo = Some("early-effect/terret"))).map(_.github))
+    exampleZIO(ProcessConfig.load(base.copy(githubRepo = Some("early-effect/terret"))).either.map(_.map(_.github)))
       .assert { found =>
         assertTrue(found == Right(Some(GhCoordinates("early-effect", "terret"))))
       },
-    exampleValue(ProcessConfig.load(base.copy(githubRepo = Some("https://github.com/evil/other")))).assert { loaded =>
-      assertTrue(loaded == Left(ProcessError.GhRepo))
+    exampleZIO(ProcessConfig.load(base.copy(githubRepo = Some("https://github.com/evil/other"))).either).assert {
+      loaded =>
+        assertTrue(loaded == Left(ProcessError.GhRepo))
     },
-    exampleValue(
+    exampleZIO(
       ProcessConfig
         .load(base.copy(grokConfig = Some("/var/terret/grok.toml")))
-        .map(_.grokConfig)
+        .either
+        .map(_.map(_.grokConfig))
     ).assert { path =>
       assertTrue(path == Right(java.nio.file.Path.of("/var/terret/grok.toml")))
     },
-    exampleValue(ProcessConfig.load(base.copy(grokConfig = Some("")))).assert { loaded =>
+    exampleZIO(ProcessConfig.load(base.copy(grokConfig = Some(""))).either).assert { loaded =>
       assertTrue(loaded == Left(ProcessError.GrokConfigPath))
     },
     exampleZIO {
       ZIO
         .config(ProcessConfig.raw)
         .mapError(ProcessError.Config(_))
-        .flatMap(raw => ZIO.fromEither(ProcessConfig.load(raw)))
+        .flatMap(raw => ProcessConfig.load(raw))
         .withConfigProvider(
           ConfigProvider.fromMap(
             Map("terret.grok.config" -> "/var/terret/grok.toml")
@@ -305,7 +414,7 @@ activity events are on the [Events](events.html) page.
         config.grokConfig == java.nio.file.Path.of("/var/terret/grok.toml")
       )
     },
-    exampleValue(ProcessConfig.load(base).map(_.events)).assert { events =>
+    exampleZIO(ProcessConfig.load(base).either.map(_.map(_.events))).assert { events =>
       assertTrue(
         events == Right(EventPolicy.terret),
         EventPolicy.terret.verification == VerificationPolicy.Skip,
@@ -318,7 +427,7 @@ activity events are on the [Events](events.html) page.
       ZIO
         .config(ProcessConfig.raw)
         .mapError(ProcessError.Config(_))
-        .flatMap(raw => ZIO.fromEither(ProcessConfig.load(raw)))
+        .flatMap(raw => ProcessConfig.load(raw))
         .withConfigProvider(
           ConfigProvider.fromMap(
             Map(
@@ -339,7 +448,7 @@ activity events are on the [Events](events.html) page.
         )
       )
     },
-    exampleValue(
+    exampleZIO(
       ProcessConfig
         .load(
           base.copy(
@@ -349,7 +458,8 @@ activity events are on the [Events](events.html) page.
             eventCap = 45.minutes,
           )
         )
-        .map(_.events)
+        .either
+        .map(_.map(_.events))
     ).assert { events =>
       assertTrue(
         events == Right(
@@ -362,7 +472,7 @@ activity events are on the [Events](events.html) page.
         )
       )
     },
-    exampleValue(ProcessConfig.load(base.copy(eventVerification = "Ask")))
+    exampleZIO(ProcessConfig.load(base.copy(eventVerification = "Ask")).either)
       .assert { loaded =>
         assertTrue(
           loaded == Left(
@@ -370,23 +480,23 @@ activity events are on the [Events](events.html) page.
           )
         )
       },
-    exampleValue(ProcessConfig.load(base.copy(eventFloor = 3.hours))).assert { loaded =>
+    exampleZIO(ProcessConfig.load(base.copy(eventFloor = 3.hours)).either).assert { loaded =>
       assertTrue(loaded == Left(ProcessError.Events(EventPolicyError.Order)))
     },
-    exampleValue(ProcessConfig.load(base.copy(eventCap = Duration.Zero)))
+    exampleZIO(ProcessConfig.load(base.copy(eventCap = Duration.Zero)).either)
       .assert { loaded =>
         assertTrue(
           loaded == Left(ProcessError.Events(EventPolicyError.Duration("cap")))
         )
       },
-    exampleValue(ProcessConfig.load(base).map(_.key)).assert { key =>
+    exampleZIO(ProcessConfig.load(base).either.map(_.map(_.key))).assert { key =>
       assertTrue(key == Right(None))
     },
     exampleZIO {
       ZIO
         .config(ProcessConfig.raw)
         .mapError(ProcessError.Config(_))
-        .flatMap(raw => ZIO.fromEither(ProcessConfig.load(raw)))
+        .flatMap(raw => ProcessConfig.load(raw))
         .withConfigProvider(
           ConfigProvider.fromMap(
             Map("terret.key.file" -> "/var/terret/key.env")
@@ -402,7 +512,7 @@ activity events are on the [Events](events.html) page.
       ZIO
         .config(ProcessConfig.raw)
         .mapError(ProcessError.Config(_))
-        .flatMap(raw => ZIO.fromEither(ProcessConfig.load(raw)))
+        .flatMap(raw => ProcessConfig.load(raw))
         .withConfigProvider(
           ConfigProvider.fromMap(Map("terret.key.file" -> ""))
         )
@@ -413,7 +523,7 @@ activity events are on the [Events](events.html) page.
       ZIO
         .config(ProcessConfig.raw)
         .mapError(ProcessError.Config(_))
-        .flatMap(raw => ZIO.fromEither(ProcessConfig.load(raw)))
+        .flatMap(raw => ProcessConfig.load(raw))
         .withConfigProvider(
           ConfigProvider.fromMap(Map("TERRET_KEY" -> "example-events-key"))
         )
@@ -423,22 +533,24 @@ activity events are on the [Events](events.html) page.
         !config.toString.contains("example-events-key"),
       )
     },
-    exampleValue(ProcessConfig.load(base.copy(keyFile = Some("key.env"))))
+    exampleZIO(ProcessConfig.load(base.copy(keyFile = Some("key.env"))).either)
       .assert { loaded =>
         assertTrue(loaded == Left(ProcessError.KeyPath))
       },
-    exampleValue(
-      ProcessConfig.load(
-        base.copy(
-          keyFile = Some("/var/terret/key.env"),
-          keyService = Some("terret"),
-          keyAccount = Some("mcp"),
+    exampleZIO(
+      ProcessConfig
+        .load(
+          base.copy(
+            keyFile = Some("/var/terret/key.env"),
+            keyService = Some("terret"),
+            keyAccount = Some("mcp"),
+          )
         )
-      )
+        .either
     ).assert { loaded =>
       assertTrue(loaded == Left(ProcessError.KeyBoth))
     },
-    exampleValue(ProcessConfig.load(base.copy(keyService = Some("terret"))))
+    exampleZIO(ProcessConfig.load(base.copy(keyService = Some("terret"))).either)
       .assert { loaded =>
         assertTrue(loaded == Left(ProcessError.KeyPair))
       },
@@ -450,10 +562,29 @@ activity events are on the [Events](events.html) page.
     exampleValue(KeyGate.ready(Listen.Stdio, None)).assert { ready =>
       assertTrue(ready == Right(None))
     },
-    exampleValue(ProcessConfig.load(base).map(_.journal.limit)).assert { limit =>
+    exampleValue(CommandBudget.default).assert { budget =>
+      assertTrue(budget.command == 15.minutes, budget.stall == 10.minutes)
+    },
+    exampleZIO(ProcessConfig.load(base.copy(state = Some("/var/terret"))).either.map(_.map(_.state.map(_.toString))))
+      .assert { state =>
+        assertTrue(state == Right(Some("/var/terret")))
+      },
+    exampleZIO {
+      ZIO
+        .config(ProcessConfig.raw)
+        .mapError(ProcessError.Config(_))
+        .flatMap(raw => ProcessConfig.load(raw))
+        .withConfigProvider(ConfigProvider.fromMap(Map("terret.state" -> "/var/terret")))
+    }.assert { config =>
+      assertTrue(config.state == Some(java.nio.file.Path.of("/var/terret")))
+    },
+    exampleZIO(ProcessConfig.load(base.copy(state = Some("relative"))).either).assert { loaded =>
+      assertTrue(loaded == Left(ProcessError.State))
+    },
+    exampleZIO(ProcessConfig.load(base).either.map(_.map(_.journal.limit))).assert { limit =>
       assertTrue(limit == Right(4096))
     },
-    exampleValue(ProcessConfig.load(base.copy(journalLimit = 0))).assert { loaded =>
+    exampleZIO(ProcessConfig.load(base.copy(journalLimit = 0)).either).assert { loaded =>
       assertTrue(
         loaded == Left(
           ProcessError.Journal(
@@ -462,52 +593,60 @@ activity events are on the [Events](events.html) page.
         )
       )
     },
-    exampleValue(
-      ProcessConfig.load(
-        base.copy(accessTeam = Some("example.cloudflareaccess.com"))
-      )
+    exampleZIO(
+      ProcessConfig
+        .load(
+          base.copy(accessTeam = Some("example.cloudflareaccess.com"))
+        )
+        .either
     ).assert { loaded =>
       assertTrue(
         loaded == Left(ProcessError.Access(AccessConfigError.Incomplete))
       )
     },
-    exampleValue(ProcessConfig.load(base.copy(accessPort = Some(8081))))
+    exampleZIO(ProcessConfig.load(base.copy(accessPort = Some(8081))).either)
       .assert { loaded =>
         assertTrue(
           loaded == Left(ProcessError.Access(AccessConfigError.Incomplete))
         )
       },
-    exampleValue(
-      ProcessConfig.load(
-        base.copy(
-          accessTeam = Some("example.cloudflareaccess.com"),
-          accessAudience = Some("aud"),
+    exampleZIO(
+      ProcessConfig
+        .load(
+          base.copy(
+            accessTeam = Some("example.cloudflareaccess.com"),
+            accessAudience = Some("aud"),
+          )
         )
-      )
+        .either
     ).assert { loaded =>
       assertTrue(
         loaded == Left(ProcessError.Access(AccessConfigError.Incomplete))
       )
     },
-    exampleValue(
-      ProcessConfig.load(
-        base.copy(
-          accessTeam = Some("example.cloudflareaccess.com"),
-          accessAudience = Some("aud"),
-          accessOwner = Some("not-an-email"),
+    exampleZIO(
+      ProcessConfig
+        .load(
+          base.copy(
+            accessTeam = Some("example.cloudflareaccess.com"),
+            accessAudience = Some("aud"),
+            accessOwner = Some("not-an-email"),
+          )
         )
-      )
+        .either
     ).assert { loaded =>
       assertTrue(loaded == Left(ProcessError.Access(AccessConfigError.Owner)))
     },
-    exampleValue(
-      ProcessConfig.load(
-        base.copy(
-          accessTeam = Some("example.cloudflareaccess.com"),
-          accessAudience = Some("aud"),
-          accessOwner = Some("owner@example.com"),
+    exampleZIO(
+      ProcessConfig
+        .load(
+          base.copy(
+            accessTeam = Some("example.cloudflareaccess.com"),
+            accessAudience = Some("aud"),
+            accessOwner = Some("owner@example.com"),
+          )
         )
-      )
+        .either
     ).assert { loaded =>
       assertTrue(
         loaded.map(_.access.map(_.audience.value)) == Right(Some("aud")),
@@ -517,15 +656,17 @@ activity events are on the [Events](events.html) page.
         loaded.map(_.access.map(_.port)) == Right(Some(AccessConfig.TunnelPort)),
       )
     },
-    exampleValue(
-      ProcessConfig.load(
-        base.copy(
-          accessTeam = Some("example.cloudflareaccess.com"),
-          accessAudience = Some("aud"),
-          accessOwner = Some("owner@example.com"),
-          accessPort = Some(8080),
+    exampleZIO(
+      ProcessConfig
+        .load(
+          base.copy(
+            accessTeam = Some("example.cloudflareaccess.com"),
+            accessAudience = Some("aud"),
+            accessOwner = Some("owner@example.com"),
+            accessPort = Some(8080),
+          )
         )
-      )
+        .either
     ).assert { loaded =>
       assertTrue(
         loaded == Left(ProcessError.Access(AccessConfigError.SamePort(8080)))

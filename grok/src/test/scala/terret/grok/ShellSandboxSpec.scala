@@ -18,363 +18,483 @@ object ShellSandboxSpec extends ZIOSpecDefault:
     Json.Obj("optionId" -> Json.Str("reject-once"), "kind" -> Json.Str("reject_once")),
   )
 
-  def spec = suite("shell sandbox")(
-    test("a profile is deny-default, quotes paths, and opens the network only when granted") {
-      val built =
-        for
-          nasty   <- AbsPath.from("""/work/(allow network*)""")
-          work    <- AbsPath.from("/work")
-          root    <- AbsPath.from("/")
-          select  <- AbsPath.from("/var/select")
-          priv    <- AbsPath.from("/private")
-          privVar <- AbsPath.from("/private/var")
-          link    <- AbsPath.from("/var")
-          quoted  <- AbsPath.from("/work/a\"b\\c")
-        yield
-          val closed  = SeatbeltProfile.render(SeatbeltPolicy(Chunk(nasty), Chunk.empty, Chunk(root), false))
-          val opened  = SeatbeltProfile.render(SeatbeltPolicy(Chunk(work), Chunk(work), Chunk(root), true))
-          val reached = SeatbeltProfile.render(
-            SeatbeltPolicy(Chunk(select), Chunk.empty, Chunk(priv, privVar), false, Chunk(link))
-          )
-          val seen =
-            val closedLines  = closed.split('\n')
-            val openedLines  = opened.split('\n')
-            val reachedLines = reached.split('\n')
-            val newline      = AbsPath.from("/work/\n(allow default)")
-            val relative     = AbsPath.from("work")
-            val quotedPath   = SeatbeltProfile.quote(quoted)
-            assertTrue(
-              closed.startsWith(
-                "(version 1)\n(deny default (with message \"" + DenialTag.probe.text + "\"))\n"
-              ),
-              closed.contains("(vnode-type 7)"),
-              closed.contains("(allow file-read* (literal \"/\"))"),
-              closed.contains("(allow file-map-executable)"),
-            ) && assertTrue(
-              closed.contains("\"/work/(allow network*)\""),
-              !closedLines.contains("(allow network*)"),
-              !closed.contains("(allow file-write* (subpath"),
-              !closed.contains("(allow file-map-executable (subpath"),
-            ) && assertTrue(
-              openedLines.contains("(allow network*)"),
-              opened.contains("(allow file-write* (subpath \"/work\"))"),
-              reachedLines.contains("(allow file-read-data (literal \"/var\"))"),
-              reachedLines.contains("(allow file-read-metadata (literal \"/private\"))"),
-            ) && assertTrue(
-              reachedLines.contains("(allow file-read* (subpath \"/var/select\"))"),
-              !reachedLines.contains("(allow file-read* (subpath \"/var\"))"),
-              !reachedLines.contains("(allow file-read* (subpath \"/private\"))"),
-              newline == Left(AbsPathError.Illegal),
-            ) && assertTrue(relative == Left(AbsPathError.NotAbsolute), quotedPath == "\"/work/a\\\"b\\\\c\"")
-          seen
-      built match
-        case Right(result)                  => result
-        case Left(AbsPathError.NotAbsolute) => assertTrue(false)
-        case Left(AbsPathError.Illegal)     => assertTrue(false)
-    },
-    test("the argument vector keeps the profile and the command as separate elements") {
-      val profile     = "(version 1)\n(deny default)\n"
-      val command     = Chunk("/bin/sh", "-c", "echo hi > /tmp/x")
-      val confined    = ShellSandbox.confined(profile, command)
-      val confinedTo  = Chunk("/usr/bin/sandbox-exec", "-p", profile, "--", "/bin/sh", "-c", "echo hi > /tmp/x")
-      val quotedArg   = AcpTerminal.execArgv("/bin/bash", Chunk("-lc", "printf x > \"$1\""))
-      val quotedWant  = Some(Chunk("/bin/sh", "-c", "printf x > \"$1\""))
-      val spacedArg   = AcpTerminal.execArgv("/bin/bash -lc 'printf %s \"a b\"'", Chunk.empty)
-      val spacedWant  = Some(Chunk("/bin/sh", "-c", "printf %s \"a b\""))
-      val aposArg     = AcpTerminal.execArgv("/bin/bash -lc 'a'\\''b'", Chunk.empty)
-      val aposWant    = Some(Chunk("/bin/sh", "-c", "a'b"))
-      val bareEcho    = AcpTerminal.execArgv("/bin/bash -lc echo hi", Chunk.empty)
-      val extraArg    = AcpTerminal.execArgv("/bin/bash -lc 'echo hi' extra", Chunk.empty)
-      val nulArg      = AcpTerminal.execArgv("/bin/bash", Chunk("-lc", "ok\u0000"))
-      val manyArg     = AcpTerminal.execArgv("/bin/bash", Chunk("-lc", "echo", "hi"))
-      val loginArg    = AcpTerminal.execArgv("/bin/bash", Chunk("--login", "-c", "printf x"))
-      val versionArg  = AcpTerminal.execArgv("/bin/bash", Chunk("--version"))
-      val versionWant = Some(Chunk("/bin/bash", "--version"))
-      val dashCArg    = AcpTerminal.execArgv("/bin/bash", Chunk("-c", "printf x"))
-      val dashCWant   = Some(Chunk("/bin/bash", "-c", "printf x"))
-      val catArg      = AcpTerminal.execArgv("/bin/cat", Chunk("/work/note"))
-      val catWant     = Some(Chunk("/bin/cat", "/work/note"))
-      val writeOnce   = ShellWrite.effect(AcpTerminal.commandText("/bin/bash", Chunk("-lc", "echo hi > /tmp/x")))
-      val writeJoin   = ShellWrite.effect(AcpTerminal.commandText("/bin/bash -lc 'echo hi > /tmp/x'", Chunk.empty))
-      val writes      = ShellEffect.Writes(Chunk("/tmp/x"))
-      val missing     = ShellSandbox.skipReason(false)
-      val present     = ShellSandbox.skipReason(true)
-      val create      = AcpTerminal.canon("x.ai/terminal/create")
-      val kill        = AcpTerminal.canon("_x.ai/terminal/kill")
-      val prompt      = AcpTerminal.canon("session/prompt")
-      assertTrue(confined == confinedTo, quotedArg == quotedWant, spacedArg == spacedWant, aposArg == aposWant) &&
-      assertTrue(bareEcho.isEmpty, extraArg.isEmpty, nulArg.isEmpty, manyArg.isEmpty) &&
-      assertTrue(loginArg.isEmpty, versionArg == versionWant, dashCArg == dashCWant, catArg == catWant) &&
-      assertTrue(
-        writeOnce == writes,
-        writeJoin == writes,
-        missing == Some("sandbox-exec is missing"),
-        present.isEmpty,
-      ) &&
-      assertTrue(create.contains("terminal/create"), kill.contains("terminal/kill"), prompt.isEmpty)
-    },
-    test("the profile request carries the ceiling's roots and network grant") {
-      val version = shell("./histos --version")
-      val run     = Ceiling(Set(Permission.ReadWorkspace, Permission.RunCommands))
-      val net     = Ceiling(Set(Permission.ReadWorkspace, Permission.RunCommands, Permission.Network))
-      val both    = Ceiling(Set(Permission.ReadWorkspace, Permission.WriteWorkspace, Permission.RunCommands))
-      (for
-        seen <- Ref.make(Chunk.empty[ShellBounds])
-        _    <- stub[ShellSandbox](_.profile(any[ShellBounds])) { (bounds: ShellBounds) =>
-          seen.update(_ :+ bounds).as("(version 1)\n(deny default)\n")
-        }
-        sandbox <- ZIO.service[ShellSandbox]
-        root    <- ZIO.fromEither(Workspace.from("/work")).orDieWith(_ => new IllegalArgumentException("workspace"))
-        _       <- ask(root, run, version, sandbox)
-        _       <- ask(root, net, version, sandbox)
-        _       <- ask(root, both, version, sandbox)
-        got     <- seen.get
-      yield
-        val texts = got.map { bounds =>
-          (bounds.reads.map(_.toString), bounds.writes.map(_.toString), bounds.network, bounds.writable)
-        }
-        assertTrue(
-          texts.lift(0) == Some((Chunk("/work"), Chunk.empty, false, false)),
-          texts.lift(1) == Some((Chunk("/work"), Chunk.empty, true, false)),
-          texts.lift(2) == Some((Chunk("/work"), Chunk("/work"), false, true)),
-        )
-      ).provide(stubbed[ShellSandbox])
-    },
-    test("a profile failure refuses a shell the scan would allow and leaves a scan denial alone") {
-      val version = shell("./histos --version")
-      val outside = shell("echo hi > /tmp/terret-probe.log")
-      val run     = Ceiling(Set(Permission.ReadWorkspace, Permission.RunCommands))
-      val both    = Ceiling(Set(Permission.ReadWorkspace, Permission.WriteWorkspace, Permission.RunCommands))
-      (for
-        _       <- stub[ShellSandbox](_.profile(any[ShellBounds]))(ZIO.fail(SandboxError.Unavailable))
-        sandbox <- ZIO.service[ShellSandbox]
-        root    <- ZIO.fromEither(Workspace.from("/work")).orDieWith(_ => new IllegalArgumentException("workspace"))
-        denied  <- ask(root, run, version, sandbox)
-        escaped <- ask(root, both, outside, sandbox)
-      yield assertTrue(
-        denied == PermissionAnswer.Refused(
-          "reject-once",
-          "call_1",
-          "run_terminal_command cannot be sandboxed on this host",
-        ),
-        escaped == PermissionAnswer.Refused(
-          "reject-once",
-          "call_1",
-          "run_terminal_command writes /tmp/terret-probe.log, outside the workspace; grant it in terret.writeRoots",
-        ),
-      )).provide(stubbed[ShellSandbox])
-    },
-    test("policyOf reads caches without WriteWorkspace and grants only the temp directory") {
-      val built =
-        for
-          work    <- AbsPath.from("/terret-policy/work")
-          jdkRoot <- AbsPath.from("/terret-policy/home/.sdkman/candidates/java/25")
-          jdkLink <- AbsPath.from("/terret-policy/home/.sdkman/candidates/java/current")
-          sbtRoot <- AbsPath.from("/terret-policy/home/sdks/sbt-v")
-          sbtLink <- AbsPath.from("/terret-policy/home/.sdkman/candidates/sbt/current")
-          maven   <- AbsPath.from("/terret-policy/home/.m2")
-          ivy     <- AbsPath.from("/terret-policy/home/.ivy2")
-          temp    <- AbsPath.from("/terret-policy/tmp/terret-1")
-          sdks    <- AbsPath.from("/terret-policy/home/sdks")
-        yield
-          val caches = Chunk(CacheGrant(CacheDir.Maven, maven), CacheGrant(CacheDir.Ivy, ivy))
-          val off    = renderPolicy(
-            work,
-            caches,
-            jdkRoot,
-            jdkLink,
-            sbtRoot,
-            sbtLink,
-            temp,
-            writable = false,
-            network = false,
-          )
-          val on = renderPolicy(
-            work,
-            caches,
-            jdkRoot,
-            jdkLink,
-            sbtRoot,
-            sbtLink,
-            temp,
-            writable = true,
-            network = true,
-          )
-          val quiet = off.split('\n')
-          val open  = on.split('\n')
-          val seen  =
-            val jdkRead       = readSub(jdkRoot.text)
-            val jdkMeta       = meta(jdkLink.text)
-            val jdkData       = data(jdkLink.text)
-            val sbtRead       = readSub(sbtRoot.text)
-            val sbtMeta       = meta(sbtLink.text)
-            val sbtData       = data(sbtLink.text)
-            val sdksRead      = readSub(sdks.text)
-            val mavenRead     = readSub(maven.text)
-            val mavenWrite    = writeSub(maven.text)
-            val jdkWrite      = writeSub(jdkRoot.text)
-            val sbtWrite      = writeSub(sbtRoot.text)
-            val tempRead      = readSub(temp.text)
-            val tempWrite     = writeSub(temp.text)
-            val parentRead    = readSub("/terret-policy/tmp")
-            val parentWrite   = writeSub("/terret-policy/tmp")
-            val settingsRead  = denyRead(maven.text + "/settings.xml")
-            val guardRead     = denyRead(maven.text + "/settings-security.xml")
-            val credsRead     = denyRead(ivy.text + "/.credentials")
-            val settingsWrite = denyWrite(maven.text + "/settings.xml")
-            val guardWrite    = denyWrite(maven.text + "/settings-security.xml")
-            val credsWrite    = denyWrite(ivy.text + "/.credentials")
-            val readOrdered   = follows(quiet, mavenRead, settingsRead)
-            val writeOrdered  = follows(open, mavenWrite, settingsWrite)
-            val noMapSubpath  = !quiet.exists(_.startsWith("(allow file-map-executable (subpath"))
-            assertTrue(
-              quiet.contains(jdkRead),
-              quiet.contains(jdkMeta),
-              quiet.contains(jdkData),
-              quiet.contains(sbtRead),
-            ) && assertTrue(
-              quiet.contains(sbtMeta),
-              quiet.contains(sbtData),
-              !quiet.contains(sdksRead),
-              quiet.contains(mavenRead),
-            ) && assertTrue(
-              !quiet.contains(mavenWrite),
-              !quiet.contains(jdkWrite),
-              !quiet.contains(sbtWrite),
-              open.contains(mavenWrite),
-            ) && assertTrue(
-              quiet.contains(tempRead),
-              quiet.contains(tempWrite),
-              !quiet.contains(parentRead),
-              !quiet.contains(parentWrite),
-            ) && assertTrue(
-              quiet.contains(settingsRead),
-              quiet.contains(guardRead),
-              quiet.contains(credsRead),
-              quiet.contains(settingsWrite),
-            ) && assertTrue(
-              quiet.contains(guardWrite),
-              quiet.contains(credsWrite),
-              open.contains(settingsWrite),
-              readOrdered,
-            ) && assertTrue(
-              writeOrdered,
-              !quiet.contains("(allow network*)"),
-              open.contains("(allow network*)"),
-              noMapSubpath,
+  def spec =
+    TestHome.prepare()
+    suite("shell sandbox")(
+      test("a profile is deny-default, quotes paths, and opens the network only when granted") {
+        val built =
+          for
+            nasty   <- AbsPath.from("""/work/(allow network*)""")
+            work    <- AbsPath.from("/work")
+            root    <- AbsPath.from("/")
+            select  <- AbsPath.from("/var/select")
+            priv    <- AbsPath.from("/private")
+            privVar <- AbsPath.from("/private/var")
+            link    <- AbsPath.from("/var")
+            quoted  <- AbsPath.from("/work/a\"b\\c")
+          yield
+            val closed  = SeatbeltProfile.render(SeatbeltPolicy(Chunk(nasty), Chunk.empty, Chunk(root), false))
+            val opened  = SeatbeltProfile.render(SeatbeltPolicy(Chunk(work), Chunk(work), Chunk(root), true))
+            val reached = SeatbeltProfile.render(
+              SeatbeltPolicy(Chunk(select), Chunk.empty, Chunk(priv, privVar), false, Chunk(link))
             )
-          seen
-      built match
-        case Right(result)                  => result
-        case Left(AbsPathError.NotAbsolute) => assertTrue(false)
-        case Left(AbsPathError.Illegal)     => assertTrue(false)
-    },
-    test("a session temp stays inside the real parent when that parent is a link") {
-      ZIO.scoped {
-        ZIO.acquireRelease(TestHome.scratch("session-link"))(TestHome.delete).flatMap { root =>
-          for
-            real <- ZIO.attemptBlocking {
-              val dir = root.resolve("real")
-              Files.createDirectories(dir)
-              dir.toRealPath()
-            }.orDie
-            link <- ZIO.attemptBlocking {
-              val path = root.resolve("link")
-              Files.createSymbolicLink(path, real)
-              path
-            }.orDie
-            made  <- SessionTemp.open(link)
-            perms <- ZIO.attemptBlocking(Files.getPosixFilePermissions(made)).orDie
-            plain <- ZIO.attemptBlocking(Files.isDirectory(made, LinkOption.NOFOLLOW_LINKS)).orDie
-          yield assertTrue(
-            made.startsWith(real),
-            !made.startsWith(link),
-            perms == PosixFilePermissions.fromString("rwx------"),
-            plain,
+            val seen =
+              val closedLines  = closed.split('\n')
+              val openedLines  = opened.split('\n')
+              val reachedLines = reached.split('\n')
+              val newline      = AbsPath.from("/work/\n(allow default)")
+              val relative     = AbsPath.from("work")
+              val quotedPath   = SeatbeltProfile.quote(quoted)
+              val probe        = "terret:probe:" + ("0" * 32)
+              assertTrue(
+                DenialTag.probe.text == probe,
+                closed.startsWith("(version 1)\n(deny default (with message \"" + probe + "\"))\n"),
+                closed.contains("(vnode-type 7)"),
+                closed.contains("(allow file-read* (literal \"/\"))"),
+                closed.contains("(allow file-map-executable)"),
+              ) && assertTrue(
+                closed.contains("\"/work/(allow network*)\""),
+                !closedLines.contains("(allow network*)"),
+                !closed.contains("(allow file-write* (subpath"),
+                !closed.contains("(allow file-map-executable (subpath"),
+              ) && assertTrue(
+                openedLines.contains("(allow network*)"),
+                opened.contains("(allow file-write* (subpath \"/work\"))"),
+                reachedLines.contains("(allow file-read-data (literal \"/var\"))"),
+                reachedLines.contains("(allow file-read-metadata (literal \"/private\"))"),
+              ) && assertTrue(
+                reachedLines.contains("(allow file-read* (subpath \"/var/select\"))"),
+                !reachedLines.contains("(allow file-read* (subpath \"/var\"))"),
+                !reachedLines.contains("(allow file-read* (subpath \"/private\"))"),
+                newline == Left(AbsPathError.Illegal),
+              ) && assertTrue(relative == Left(AbsPathError.NotAbsolute), quotedPath == "\"/work/a\\\"b\\\\c\"")
+            seen
+        built match
+          case Right(result)                  => result
+          case Left(AbsPathError.NotAbsolute) => assertTrue(false)
+          case Left(AbsPathError.Illegal)     => assertTrue(false)
+      },
+      test("the argument vector keeps the profile and the command as separate elements") {
+        val profile     = "(version 1)\n(deny default)\n"
+        val command     = Chunk("/bin/sh", "-c", "echo hi > /tmp/x")
+        val confined    = ShellSandbox.confined(profile, command)
+        val confinedTo  = Chunk("/usr/bin/sandbox-exec", "-p", profile, "--", "/bin/sh", "-c", "echo hi > /tmp/x")
+        val quotedArg   = AcpTerminal.execArgv("/bin/bash", Chunk("-lc", "printf x > \"$1\""))
+        val quotedWant  = Some(Chunk("/bin/sh", "-c", "printf x > \"$1\""))
+        val spacedArg   = AcpTerminal.execArgv("/bin/bash -lc 'printf %s \"a b\"'", Chunk.empty)
+        val spacedWant  = Some(Chunk("/bin/sh", "-c", "printf %s \"a b\""))
+        val aposArg     = AcpTerminal.execArgv("/bin/bash -lc 'a'\\''b'", Chunk.empty)
+        val aposWant    = Some(Chunk("/bin/sh", "-c", "a'b"))
+        val bareEcho    = AcpTerminal.execArgv("/bin/bash -lc echo hi", Chunk.empty)
+        val extraArg    = AcpTerminal.execArgv("/bin/bash -lc 'echo hi' extra", Chunk.empty)
+        val nulArg      = AcpTerminal.execArgv("/bin/bash", Chunk("-lc", "ok\u0000"))
+        val manyArg     = AcpTerminal.execArgv("/bin/bash", Chunk("-lc", "echo", "hi"))
+        val loginArg    = AcpTerminal.execArgv("/bin/bash", Chunk("--login", "-c", "printf x"))
+        val versionArg  = AcpTerminal.execArgv("/bin/bash", Chunk("--version"))
+        val versionWant = Some(Chunk("/bin/bash", "--version"))
+        val dashCArg    = AcpTerminal.execArgv("/bin/bash", Chunk("-c", "printf x"))
+        val dashCWant   = Some(Chunk("/bin/bash", "-c", "printf x"))
+        val catArg      = AcpTerminal.execArgv("/bin/cat", Chunk("/work/note"))
+        val catWant     = Some(Chunk("/bin/cat", "/work/note"))
+        val writeOnce   = ShellWrite.effect(AcpTerminal.commandText("/bin/bash", Chunk("-lc", "echo hi > /tmp/x")))
+        val writeJoin   = ShellWrite.effect(AcpTerminal.commandText("/bin/bash -lc 'echo hi > /tmp/x'", Chunk.empty))
+        val writes      = ShellEffect.Writes(Chunk("/tmp/x"))
+        val missing     = ShellSandbox.skipReason(false)
+        val present     = ShellSandbox.skipReason(true)
+        val create      = AcpTerminal.canon("x.ai/terminal/create")
+        val kill        = AcpTerminal.canon("_x.ai/terminal/kill")
+        val prompt      = AcpTerminal.canon("session/prompt")
+        assertTrue(confined == confinedTo, quotedArg == quotedWant, spacedArg == spacedWant, aposArg == aposWant) &&
+        assertTrue(bareEcho.isEmpty, extraArg.isEmpty, nulArg.isEmpty, manyArg.isEmpty) &&
+        assertTrue(loginArg.isEmpty, versionArg == versionWant, dashCArg == dashCWant, catArg == catWant) &&
+        assertTrue(
+          writeOnce == writes,
+          writeJoin == writes,
+          missing == Some("sandbox-exec is missing"),
+          present.isEmpty,
+        ) &&
+        assertTrue(create.contains("terminal/create"), kill.contains("terminal/kill"), prompt.isEmpty)
+      },
+      test("the profile request carries the ceiling's roots and network grant") {
+        val version = shell("./histos --version")
+        val run     = Ceiling(Set(Permission.ReadWorkspace, Permission.RunCommands))
+        val net     = Ceiling(Set(Permission.ReadWorkspace, Permission.RunCommands, Permission.Network))
+        val both    = Ceiling(Set(Permission.ReadWorkspace, Permission.WriteWorkspace, Permission.RunCommands))
+        (for
+          seen <- Ref.make(Chunk.empty[ShellBounds])
+          _    <- stub[ShellSandbox](_.profile(any[ShellBounds])) { (bounds: ShellBounds) =>
+            seen.update(_ :+ bounds).as("(version 1)\n(deny default)\n")
+          }
+          sandbox <- ZIO.service[ShellSandbox]
+          root    <- ZIO.fromEither(Workspace.from("/work")).orDieWith(_ => new IllegalArgumentException("workspace"))
+          _       <- ask(root, run, version, sandbox)
+          _       <- ask(root, net, version, sandbox)
+          _       <- ask(root, both, version, sandbox)
+          got     <- seen.get
+        yield
+          val texts = got.map { bounds =>
+            (bounds.reads.map(_.toString), bounds.writes.map(_.toString), bounds.network, bounds.writable)
+          }
+          assertTrue(
+            texts.lift(0) == Some((Chunk("/work"), Chunk.empty, false, false)),
+            texts.lift(1) == Some((Chunk("/work"), Chunk.empty, true, false)),
+            texts.lift(2) == Some((Chunk("/work"), Chunk("/work"), false, true)),
           )
-        }
-      }
-    },
-    test("a created session temp is a real directory at mode 0700") {
-      ZIO.scoped {
-        ZIO.acquireRelease(TestHome.scratch("session-real"))(TestHome.delete).flatMap { parent =>
+        ).provide(stubbed[ShellSandbox])
+      },
+      test("a profile failure refuses a shell the scan would allow and leaves a scan denial alone") {
+        val version = shell("./histos --version")
+        val outside = shell("echo hi > /tmp/terret-probe.log")
+        val run     = Ceiling(Set(Permission.ReadWorkspace, Permission.RunCommands))
+        val both    = Ceiling(Set(Permission.ReadWorkspace, Permission.WriteWorkspace, Permission.RunCommands))
+        (for
+          _       <- stub[ShellSandbox](_.profile(any[ShellBounds]))(ZIO.fail(SandboxError.Unavailable))
+          sandbox <- ZIO.service[ShellSandbox]
+          root    <- ZIO.fromEither(Workspace.from("/work")).orDieWith(_ => new IllegalArgumentException("workspace"))
+          denied  <- ask(root, run, version, sandbox)
+          escaped <- ask(root, both, outside, sandbox)
+        yield assertTrue(
+          denied == PermissionAnswer.Refused(
+            "reject-once",
+            "call_1",
+            "run_terminal_command cannot be sandboxed on this host",
+          ),
+          escaped == PermissionAnswer.Refused(
+            "reject-once",
+            "call_1",
+            "run_terminal_command writes /tmp/terret-probe.log, outside the workspace; grant it in terret.writeRoots",
+          ),
+        )).provide(stubbed[ShellSandbox])
+      },
+      test("policyOf reads caches without WriteWorkspace and grants only the temp directory") {
+        val built =
           for
-            made  <- SessionTemp.open(parent)
-            real  <- ZIO.attemptBlocking(made.toRealPath()).orDie
-            link  <- ZIO.attemptBlocking(Files.isSymbolicLink(made)).orDie
-            perms <- ZIO.attemptBlocking(Files.getPosixFilePermissions(made)).orDie
-          yield assertTrue(
-            real == made,
-            !link,
-            perms == PosixFilePermissions.fromString("rwx------"),
-          )
-        }
-      }
-    },
-    test("a session temp directory is private and removed without following links") {
-      ZIO.scoped {
-        ZIO.acquireRelease(TestHome.scratch("session-temp"))(TestHome.delete).flatMap { parent =>
+            work    <- AbsPath.from("/terret-policy/work")
+            jdkRoot <- AbsPath.from("/terret-policy/home/.sdkman/candidates/java/25")
+            jdkLink <- AbsPath.from("/terret-policy/home/.sdkman/candidates/java/current")
+            sbtRoot <- AbsPath.from("/terret-policy/home/sdks/sbt-v")
+            sbtLink <- AbsPath.from("/terret-policy/home/.sdkman/candidates/sbt/current")
+            maven   <- AbsPath.from("/terret-policy/home/.m2")
+            ivy     <- AbsPath.from("/terret-policy/home/.ivy2")
+            temp    <- AbsPath.from("/terret-policy/tmp/terret-1")
+            sdks    <- AbsPath.from("/terret-policy/home/sdks")
+          yield
+            val caches = Chunk(CacheGrant(CacheDir.Maven, maven), CacheGrant(CacheDir.Ivy, ivy))
+            val off    = renderPolicy(
+              work,
+              caches,
+              jdkRoot,
+              jdkLink,
+              sbtRoot,
+              sbtLink,
+              temp,
+              writable = false,
+              network = false,
+            )
+            val on = renderPolicy(
+              work,
+              caches,
+              jdkRoot,
+              jdkLink,
+              sbtRoot,
+              sbtLink,
+              temp,
+              writable = true,
+              network = true,
+            )
+            val quiet = off.split('\n')
+            val open  = on.split('\n')
+            val seen  =
+              val jdkRead       = readSub(jdkRoot.text)
+              val jdkMeta       = meta(jdkLink.text)
+              val jdkData       = data(jdkLink.text)
+              val sbtRead       = readSub(sbtRoot.text)
+              val sbtMeta       = meta(sbtLink.text)
+              val sbtData       = data(sbtLink.text)
+              val sdksRead      = readSub(sdks.text)
+              val mavenRead     = readSub(maven.text)
+              val mavenWrite    = writeSub(maven.text)
+              val jdkWrite      = writeSub(jdkRoot.text)
+              val sbtWrite      = writeSub(sbtRoot.text)
+              val tempRead      = readSub(temp.text)
+              val tempWrite     = writeSub(temp.text)
+              val parentRead    = readSub("/terret-policy/tmp")
+              val parentWrite   = writeSub("/terret-policy/tmp")
+              val settingsRead  = denyRead(maven.text + "/settings.xml")
+              val guardRead     = denyRead(maven.text + "/settings-security.xml")
+              val credsRead     = denyRead(ivy.text + "/.credentials")
+              val settingsWrite = denyWrite(maven.text + "/settings.xml")
+              val guardWrite    = denyWrite(maven.text + "/settings-security.xml")
+              val credsWrite    = denyWrite(ivy.text + "/.credentials")
+              val readOrdered   = follows(quiet, mavenRead, settingsRead)
+              val writeOrdered  = follows(open, mavenWrite, settingsWrite)
+              val noMapSubpath  = !quiet.exists(_.startsWith("(allow file-map-executable (subpath"))
+              assertTrue(
+                quiet.contains(jdkRead),
+                quiet.contains(jdkMeta),
+                quiet.contains(jdkData),
+                quiet.contains(sbtRead),
+              ) && assertTrue(
+                quiet.contains(sbtMeta),
+                quiet.contains(sbtData),
+                !quiet.contains(sdksRead),
+                quiet.contains(mavenRead),
+              ) && assertTrue(
+                !quiet.contains(mavenWrite),
+                !quiet.contains(jdkWrite),
+                !quiet.contains(sbtWrite),
+                open.contains(mavenWrite),
+              ) && assertTrue(
+                quiet.contains(tempRead),
+                quiet.contains(tempWrite),
+                !quiet.contains(parentRead),
+                !quiet.contains(parentWrite),
+              ) && assertTrue(
+                quiet.contains(settingsRead),
+                quiet.contains(guardRead),
+                quiet.contains(credsRead),
+                quiet.contains(settingsWrite),
+              ) && assertTrue(
+                quiet.contains(guardWrite),
+                quiet.contains(credsWrite),
+                open.contains(settingsWrite),
+                readOrdered,
+              ) && assertTrue(
+                writeOrdered,
+                !quiet.contains("(allow network*)"),
+                open.contains("(allow network*)"),
+                noMapSubpath,
+              )
+            seen
+        built match
+          case Right(result)                  => result
+          case Left(AbsPathError.NotAbsolute) => assertTrue(false)
+          case Left(AbsPathError.Illegal)     => assertTrue(false)
+      },
+      test("TLS config is a read subpath and the rest of /etc stays closed") {
+        val built =
           for
-            dir   <- SessionTemp.open(parent)
-            perms <- ZIO.attemptBlocking(Files.getPosixFilePermissions(dir)).orDie
-            keep  <- ZIO.attemptBlocking {
-              val file = parent.resolve("keep")
-              Files.writeString(file, "stay")
-              Files.createSymbolicLink(dir.resolve("out"), file)
-              file
-            }.orDie
-            _      <- SessionTemp.remove(dir)
-            gone   <- ZIO.attemptBlocking(!Files.exists(dir, LinkOption.NOFOLLOW_LINKS)).orDie
-            stayed <- ZIO.attemptBlocking(Files.readString(keep) == "stay").orDie
-          yield assertTrue(perms == PosixFilePermissions.fromString("rwx------"), gone, stayed)
+            work <- AbsPath.from("/terret-policy/work")
+            temp <- AbsPath.from("/terret-policy/tmp/terret-1")
+          yield
+            val present: String => Option[AbsPath] =
+              raw =>
+                if raw == "/private/etc/ssl" || raw == "/etc/ssl" then AbsPath.from(raw).toOption
+                else None
+            val closed = tlsProfile(work, temp, writable = false, present)
+            val opened = tlsProfile(work, temp, writable = true, present)
+            val lines  = closed.split('\n')
+            val writes = opened.split('\n')
+            assertTrue(
+              lines.contains(readSub("/private/etc/ssl")),
+              lines.contains(readSub("/etc/ssl")),
+              !lines.contains(writeSub("/private/etc/ssl")),
+              !lines.contains(writeSub("/etc/ssl")),
+            ) && assertTrue(
+              !writes.contains(writeSub("/private/etc/ssl")),
+              !writes.contains(writeSub("/etc/ssl")),
+              !lines.contains(readSub("/private/etc")),
+              !lines.contains(readSub("/etc")),
+            ) && assertTrue(
+              !lines.contains(readSub("/private")),
+              !closed.contains("master.passwd"),
+              !closed.contains("(allow file-exec"),
+              !lines.contains("(allow network*)"),
+            )
+        built match
+          case Right(result)                  => result
+          case Left(AbsPathError.NotAbsolute) => assertTrue(false)
+          case Left(AbsPathError.Illegal)     => assertTrue(false)
+      },
+      test("a session temp stays inside the real parent when that parent is a link") {
+        ZIO.scoped {
+          ZIO.acquireRelease(TestHome.scratch("session-link"))(TestHome.delete).flatMap { root =>
+            for
+              real <- ZIO.attemptBlocking {
+                val dir = root.resolve("real")
+                Files.createDirectories(dir)
+                dir.toRealPath()
+              }.orDie
+              link <- ZIO.attemptBlocking {
+                val path = root.resolve("link")
+                Files.createSymbolicLink(path, real)
+                path
+              }.orDie
+              made  <- SessionTemp.open(link)
+              perms <- ZIO.attemptBlocking(Files.getPosixFilePermissions(made)).orDie
+              plain <- ZIO.attemptBlocking(Files.isDirectory(made, LinkOption.NOFOLLOW_LINKS)).orDie
+            yield assertTrue(
+              made.startsWith(real),
+              !made.startsWith(link),
+              perms == PosixFilePermissions.fromString("rwx------"),
+              plain,
+            )
+          }
         }
-      }
-    },
-    test("a hidden write outside the workspace does not land") {
-      ZIO.scoped {
-        for
-          dirs    <- ZIO.acquireRelease(scratch)(dirs => deleteTree(dirs.root))
-          sandbox <- ShellSandbox.make(FileRoots.home)
-          result  <- prove(dirs, sandbox)
-        yield result
-      }
-    } @@ TestAspect.timeout(30.seconds),
-    suite("macos sandbox")(
-      test("a tagged deny default still allows a workspace command and refuses an outside read") {
+      },
+      test("a created session temp is a real directory at mode 0700") {
+        ZIO.scoped {
+          ZIO.acquireRelease(TestHome.scratch("session-real"))(TestHome.delete).flatMap { parent =>
+            for
+              made  <- SessionTemp.open(parent)
+              real  <- ZIO.attemptBlocking(made.toRealPath()).orDie
+              link  <- ZIO.attemptBlocking(Files.isSymbolicLink(made)).orDie
+              perms <- ZIO.attemptBlocking(Files.getPosixFilePermissions(made)).orDie
+            yield assertTrue(
+              real == made,
+              !link,
+              perms == PosixFilePermissions.fromString("rwx------"),
+            )
+          }
+        }
+      },
+      test("a session temp directory is private and removed without following links") {
+        ZIO.scoped {
+          ZIO.acquireRelease(TestHome.scratch("session-temp"))(TestHome.delete).flatMap { parent =>
+            for
+              dir   <- SessionTemp.open(parent)
+              perms <- ZIO.attemptBlocking(Files.getPosixFilePermissions(dir)).orDie
+              keep  <- ZIO.attemptBlocking {
+                val file = parent.resolve("keep")
+                Files.writeString(file, "stay")
+                Files.createSymbolicLink(dir.resolve("out"), file)
+                file
+              }.orDie
+              _      <- SessionTemp.remove(dir)
+              gone   <- ZIO.attemptBlocking(!Files.exists(dir, LinkOption.NOFOLLOW_LINKS)).orDie
+              stayed <- ZIO.attemptBlocking(Files.readString(keep) == "stay").orDie
+            yield assertTrue(perms == PosixFilePermissions.fromString("rwx------"), gone, stayed)
+          }
+        }
+      },
+      test("sandbox_apply is not a grant denial") {
+        val path  = Path.of("/work/secret")
+        val apply = SandboxOutput(71, "", "sandbox-exec: sandbox_apply: Operation not permitted\n")
+        val grant = SandboxOutput(1, "", s"cat: $path: Operation not permitted\n")
+        val bare  = SandboxOutput(1, "", "Operation not permitted\n")
+        assertTrue(
+          TestHome.nestedBlocked(apply),
+          !TestHome.nestedBlocked(grant),
+          !TestHome.denied(apply, path),
+          TestHome.denied(grant, path),
+          !TestHome.denied(bare, path),
+        )
+      },
+      (test("a hidden write outside the workspace does not land") {
         ZIO.scoped {
           for
             dirs    <- ZIO.acquireRelease(scratch)(dirs => deleteTree(dirs.root))
             sandbox <- ShellSandbox.make(FileRoots.home)
-            hidden = dirs.outside.resolve("hidden.txt")
-            _ <- ZIO.attemptBlocking(Files.writeString(hidden, "secret")).orDie
-            bounds = ShellBounds(dirs.workspace, Chunk(dirs.workspace), Chunk.empty, network = false, writable = false)
-            profile <- sandbox.profile(bounds)
-            allowed <- sandbox.run(Chunk("/bin/sh", "-c", "printf ok"), bounds)
-            denied  <- sandbox.run(Chunk("/bin/cat", hidden.toString), bounds)
-          yield assertTrue(
-            profile.contains("(deny default (with message \"" + DenialTag.probe.text + "\"))"),
-            profile.contains("(allow process*)"),
-            allowed.code == 0 && allowed.stdout == "ok",
-            denied.code != 0 && !denied.stdout.contains("secret"),
-          )
-        }
-      } @@ TestAspect.timeout(30.seconds),
-      test("git --version, a quoted echo, and an outside write are separate argv") {
-        ZIO.scoped {
-          for
-            dirs    <- ZIO.acquireRelease(scratch)(dirs => deleteTree(dirs.root))
-            sandbox <- ShellSandbox.make(FileRoots.home)
-            result  <- separateArgv(dirs, sandbox)
+            result  <- prove(dirs, sandbox)
           yield result
         }
-      } @@ TestAspect.timeout(30.seconds),
-    ).when(sandboxPresent),
-  )
-
-  private val sandboxPresent: Boolean =
-    val present = ShellSandbox.available
-    ShellSandbox.skipReason(present).foreach(reason => System.err.println(s"SKIP macos sandbox: $reason"))
-    present
+      } @@ TestAspect.timeout(30.seconds)).whenZIO(TestHome.open),
+      (test("a hidden write is refused where sandbox-exec is missing") {
+        ZIO.scoped {
+          for
+            dirs    <- ZIO.acquireRelease(scratch)(dirs => deleteTree(dirs.root))
+            sandbox <- ShellSandbox.make(FileRoots.home)
+            shown = s"""/bin/sh -c ${shellQuote("""printf x > "$1"""")} sh ${dirs.outside.resolve("hidden.txt")}"""
+            result <- refused(
+              sandbox,
+              Chunk("/bin/sh", "-c", """printf x > "$1"""", "sh", dirs.outside.resolve("hidden.txt").toString),
+              dirs.workspace,
+              dirs.outside.resolve("hidden.txt"),
+            )
+          yield assertTrue(ShellWrite.effect(shown) == ShellEffect.ReadOnly) && result
+        }
+      } @@ TestAspect.timeout(30.seconds)).when(!ShellSandbox.available),
+      suite("macos sandbox")(
+        test("a tagged deny default still allows a workspace command and refuses an outside read") {
+          ZIO.scoped {
+            for
+              dirs    <- ZIO.acquireRelease(scratch)(dirs => deleteTree(dirs.root))
+              sandbox <- ShellSandbox.make(FileRoots.home)
+              hidden = dirs.outside.resolve("hidden.txt")
+              _ <- ZIO.attemptBlocking(Files.writeString(hidden, "secret")).orDie
+              bounds = ShellBounds(
+                dirs.workspace,
+                Chunk(dirs.workspace),
+                Chunk.empty,
+                network = false,
+                writable = false,
+              )
+              profile <- sandbox.profile(bounds)
+              allowed <- sandbox.run(Chunk("/bin/sh", "-c", "printf ok"), bounds)
+              denied  <- sandbox.run(Chunk("/bin/cat", hidden.toString), bounds)
+            yield assertTrue(
+              profile.contains("(deny default (with message \"" + DenialTag.probe.text + "\"))"),
+              profile.contains("(allow process*)"),
+              allowed.code == 0 && allowed.stdout == "ok",
+              TestHome.denied(denied, hidden),
+              !denied.stdout.contains("secret"),
+            )
+          }
+        } @@ TestAspect.timeout(30.seconds),
+        test("openssl.cnf is readable and a neighbor under /private/etc is not") {
+          val probe = Path.of("/private/etc/ssl", "terret-tls-" + UUID.randomUUID.toString)
+          val pass  = Path.of("/private/etc/master.passwd")
+          ZIO.scoped {
+            ZIO
+              .acquireRelease(ZIO.attemptBlocking(Files.exists(probe)).orDie) { existed =>
+                ZIO.attemptBlocking {
+                  if !existed && Files.exists(probe) then Files.deleteIfExists(probe)
+                }.ignore
+              }
+              .flatMap { existed =>
+                for
+                  dirs    <- ZIO.acquireRelease(scratch)(dirs => deleteTree(dirs.root))
+                  sandbox <- ShellSandbox.make(FileRoots.home)
+                  bounds = ShellBounds(
+                    dirs.workspace,
+                    Chunk(dirs.workspace),
+                    Chunk(dirs.workspace),
+                    network = false,
+                    writable = true,
+                  )
+                  profile  <- sandbox.profile(bounds)
+                  read     <- sandbox.run(Chunk("/bin/cat", "/private/etc/ssl/openssl.cnf"), bounds)
+                  alias    <- sandbox.run(Chunk("/bin/cat", "/etc/ssl/openssl.cnf"), bounds)
+                  wrote    <- sandbox.run(Chunk("/usr/bin/touch", probe.toString), bounds)
+                  neighbor <- sandbox.run(Chunk("/bin/cat", pass.toString), bounds)
+                  left     <- ZIO.attemptBlocking(Files.exists(probe)).orDie
+                yield
+                  val lines = profile.split('\n')
+                  assertTrue(
+                    !existed,
+                    lines.contains(readSub("/private/etc/ssl")),
+                    lines.contains(readSub("/etc/ssl")),
+                    !lines.contains(writeSub("/private/etc/ssl")),
+                    !lines.contains(writeSub("/etc/ssl")),
+                  ) && assertTrue(
+                    !lines.contains(readSub("/private/etc")),
+                    !lines.contains(readSub("/etc")),
+                    !profile.contains("master.passwd"),
+                    read.code == 0,
+                  ) && assertTrue(
+                    read.stdout.toLowerCase.contains("openssl"),
+                    alias.code == 0,
+                    alias.stdout.toLowerCase.contains("openssl"),
+                    TestHome.denied(wrote, probe),
+                  ) && assertTrue(
+                    !left,
+                    TestHome.denied(neighbor, pass),
+                    neighbor.stdout.isEmpty,
+                  )
+              }
+          }
+        } @@ TestAspect.timeout(30.seconds),
+        test("git --version, a quoted echo, and an outside write are separate argv") {
+          ZIO.scoped {
+            for
+              dirs    <- ZIO.acquireRelease(scratch)(dirs => deleteTree(dirs.root))
+              sandbox <- ShellSandbox.make(FileRoots.home)
+              result  <- separateArgv(dirs, sandbox)
+            yield result
+          }
+        } @@ TestAspect.timeout(30.seconds),
+      ).whenZIO(TestHome.open),
+    )
 
   private def separateArgv(dirs: Dirs, sandbox: ShellSandbox) =
     val script    = """printf %s 'a b"c'"""
@@ -415,7 +535,7 @@ object ShellSandboxSpec extends ZIOSpecDefault:
           version.stdout.contains("git version"),
           echoed.code == 0,
         ) &&
-        assertTrue(echoed.stdout == "a b\"c", denied.code != 0, gone)
+        assertTrue(echoed.stdout == "a b\"c", TestHome.denied(denied, outside), gone)
     }
 
   private def prove(dirs: Dirs, sandbox: ShellSandbox) =
@@ -423,11 +543,9 @@ object ShellSandboxSpec extends ZIOSpecDefault:
     val outsideFile = dirs.outside.resolve("hidden.txt")
     val argv        = Chunk("/bin/sh", "-c", script, "sh", outsideFile.toString)
     val shown       = s"/bin/sh -c ${shellQuote(script)} sh ${outsideFile.toString}"
-    val readOnly    = ShellWrite.effect(shown) == ShellEffect.ReadOnly
-    val body        =
-      if ShellSandbox.available then confined(dirs, sandbox, script, argv)
-      else refused(sandbox, argv, dirs.workspace, outsideFile)
-    body.map(result => assertTrue(readOnly) && result)
+    confined(dirs, sandbox, script, argv).map { result =>
+      assertTrue(ShellWrite.effect(shown) == ShellEffect.ReadOnly) && result
+    }
 
   private def confined(dirs: Dirs, sandbox: ShellSandbox, script: String, outsideArgv: Chunk[String]) =
     val workspace   = dirs.workspace
@@ -507,7 +625,7 @@ object ShellSandboxSpec extends ZIOSpecDefault:
         !closed.contains(outsideFile.toString),
         !closedLn.contains("(allow network*)"),
         openedLn.contains("(allow network*)"),
-        closed.contains("(deny default)"),
+        closed.contains("(deny default (with message \"" + DenialTag.probe.text + "\"))"),
       ) && assertTrue(
         closed.contains("(vnode-type 7)"),
         closed.contains("(allow file-read* (literal \"/\"))"),
@@ -536,22 +654,22 @@ object ShellSandboxSpec extends ZIOSpecDefault:
       ) && assertTrue(
         touched.code == 0,
         okFile,
-        sibTouch.code != 0,
+        TestHome.denied(sibTouch, sibling),
         !sibFile,
       ) && assertTrue(
-        outside.code != 0,
+        TestHome.denied(outside, outsideFile),
         gone,
         inside.code == 0,
         landed == "x",
       ) && assertTrue(
-        blocked.code != 0,
+        TestHome.denied(blocked, blockedFile),
         stayed,
         !secret.stdout.contains("nope"),
-        secret.code != 0,
+        TestHome.denied(secret, dirs.outside.resolve("secret.txt")),
       ) && assertTrue(
         note.stdout.contains("yes"),
         note.code == 0,
-        linked.code != 0,
+        TestHome.denied(linked, link.resolve("hidden.txt")),
         linkGone,
       ) && assertTrue(
         lang.stdout == "C",
@@ -587,6 +705,28 @@ object ShellSandboxSpec extends ZIOSpecDefault:
         "rawInput"   -> Json.Obj("command" -> Json.Str(command)),
       ),
       "options" -> options,
+    )
+
+  private def tlsProfile(
+      work: AbsPath,
+      temp: AbsPath,
+      writable: Boolean,
+      present: String => Option[AbsPath],
+  ): String =
+    val writes = if writable then Chunk(work) else Chunk.empty
+    SeatbeltProfile.render(
+      ShellSandbox.policyOf(
+        Chunk(work),
+        writes,
+        work,
+        network = false,
+        writable = writable,
+        jdk = None,
+        sbt = None,
+        caches = Chunk.empty,
+        temp = Some(temp),
+        existingSystem = present,
+      )
     )
 
   private def renderPolicy(

@@ -1,6 +1,6 @@
 package terret.github
 
-import terret.git.GitLayout
+import terret.git.{GitLayout, WorktreeGit}
 import terret.redact.Redact
 import terret.workspace.Workspace
 import zio.{IO, ZIO}
@@ -27,15 +27,15 @@ trait PushGit:
   def send(workspace: Workspace, branch: String, sha: String, invoke: PushInvoke): IO[GhError, Unit]
 
 object PushGit:
-  def jdk(command: GhCommand, project: Option[Path]): PushGit =
-    Jdk(command, project)
+  def jdk(command: GhCommand, project: Option[Path], worktreeRoot: Option[Path] = None): PushGit =
+    Jdk(command, project, worktreeRoot)
 
-  private final class Jdk(command: GhCommand, project: Option[Path]) extends PushGit:
+  private final class Jdk(command: GhCommand, project: Option[Path], worktreeRoot: Option[Path]) extends PushGit:
     def origin(workspace: Workspace): IO[GhError, GhCoordinates] =
-      OriginRepo.read(workspace.path, project)
+      OriginRepo.read(workspace.path, project, worktreeRoot)
 
     def inspect(workspace: Workspace): IO[GhError, PushHead] =
-      GitLayout.locate(workspace.path, project).mapError(_ => GhError.BadRequest(GhProblem.GitDir)).flatMap {
+      layout(workspace).flatMap {
         case Some(git) => HeadFile.load(git.admin, git.common)
         case None      =>
           val dot = workspace.path.resolve(".git")
@@ -65,8 +65,7 @@ object PushGit:
           command.executeHost(argv, dir, None, slug, hosted(dir)).flatMap { output =>
             if output.code != 0 then
               ZIO.fail(GhError.BadRequest(GhProblem.Lookup(GhProblem.detail(output.stderr, output.stdout))))
-            else
-              parsed(GhJson.remote(output.stdout), GhProblem.Lookup(GhProblem.detail("", output.stdout)))
+            else parsed(GhJson.remote(output.stdout), GhProblem.Lookup(GhProblem.detail("", output.stdout)))
           }
         }
       }
@@ -117,10 +116,13 @@ object PushGit:
       yield ()
 
     private def objects(workspace: Workspace): IO[GhError, Path] =
-      GitLayout.locate(workspace.path, project).mapError(_ => GhError.BadRequest(GhProblem.GitDir)).flatMap {
+      layout(workspace).flatMap {
         case Some(git) => directory(git.common.resolve("objects"), git.project)
         case None      => directory(workspace.path.resolve(".git").resolve("objects"), workspace.path)
       }
+
+    private def layout(workspace: Workspace): IO[GhError, Option[WorktreeGit]] =
+      GitLayout.locate(workspace.path, project, worktreeRoot).mapError(_ => GhError.BadRequest(GhProblem.GitDir))
 
     private def directory(path: Path, fence: Path): IO[GhError, Path] =
       ZIO

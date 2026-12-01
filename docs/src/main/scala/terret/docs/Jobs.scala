@@ -19,7 +19,8 @@ A host attaches to these jobs. The names are the jobs, not a harness.
 
 | Job | Role |
 | --- | --- |
-| `open` | Start a session on a workspace. Optional `model` must be a `[model.<name>]` key in the grok config. A grok process terret spawns is started with `--model`. An unknown name fails and lists the known keys. The result reports the chosen model. Omit `model` to keep grok's default. |
+| `open` | Start a session on a workspace. `allow` names `ReadWorkspace`, `WriteWorkspace`, `RunCommands`, `Network`, and `SpawnSubagents`. Optional `model` must be a `[model.<name>]` key in the grok config. A grok process terret spawns is started with `--model`. An unknown name fails and lists the known keys. The result reports the chosen model. Omit `model` to keep grok's default. Optional `worktree` is a `branch` and a `base`. Terret creates the worktree and opens that directory. Optional `resume` reopens a session id already stored for this server. An unknown id is rejected. |
+| `remove_worktree` | Remove a managed linked checkout while keeping its branch. MCP only. |
 | `run` | Accept one prompt and return while the turn is running. The turn keeps going if that call is cancelled. |
 | `status` | The poll: it stays `Running` until the turn ends, and then it carries the outcome. |
 | `resume` | Replay the retained log. It does not send a prompt. |
@@ -31,7 +32,58 @@ A host attaches to these jobs. The names are the jobs, not a harness.
 `list` is `GET /sessions` and is not an MCP tool. It returns each session this process holds, with
 its state. `GET /watch` is served only on the tunnel listener and reads the feed. Steering is POST
 on that listener: `POST /watch/{id}/run`, `/cancel`, `/resume`, and `POST /watch/open`. The local
-listener does not serve those paths.
+listener does not serve those paths. The watch form does not take a worktree.
+
+`resume` on `open` is a session id already in the index. An id that is not there is rejected, and
+it is not attached to the caller's workspace. `sessions.json` stores that id, the workspace, the
+effective allow list, the model, and the session MCP grant. The directory is mode 0700 and the file
+is mode 0600. It holds no transcript and no secrets, because Grok stores the conversation. After a
+restart, a CLI run uses `-r` and that id. An ACP run uses `session/load` and that id, and does not
+also pass `--resume`. The grant on that load is the grant stored for the session.
+
+## Worktree
+
+`open` takes an optional `worktree` object with `branch` and `base`. Terret, not the session, runs
+`git worktree add` and then confines the session to the new directory. Its path is
+`<checkout-root>/<repo>/<branch-with-slashes-replaced>`, where `<checkout-root>` is
+`terret.worktreeRoot` and branch slashes become hyphens. With `/srv/terret-worktrees` as the
+checkout root, `fix/sandbox` in the `terret` repository opens `/srv/terret-worktrees/terret/fix-sandbox`.
+
+    {"workspace":"/src/early-effect/terret","allow":["ReadWorkspace","WriteWorkspace"],"worktree":{"branch":"fix/sandbox","base":"main"}}
+
+- The source repository must resolve strictly inside `terret.root`. The linked checkout must
+  resolve strictly inside `terret.worktreeRoot`. A project root is required to create a worktree or
+  admit a session in one under the checkout root.
+- `branch` and `base` must be git ref names. A leading `-`, `..`, and control characters are refused.
+- `main`, `master`, `HEAD`, and the repository's default branch are refused as the new branch. The
+  base may be that default. Terret does not move the main checkout.
+- An existing path or branch is refused unless the managed path is already this repository's
+  worktree for that branch. A second open can reuse that managed checkout, not an old sibling
+  worktree next to the repository.
+- Hosted Git disables hooks and fsmonitor and ignores system and global Git configuration. It
+  refuses repository filters, includes, and worktree redirects. The session's Git writes stay
+  within the linked-worktree grant on the [Ceiling](ceiling.html) page.
+- A worktree open or indexed resume reports the selected path in `workspace`.
+
+### Removal
+
+`remove_worktree` is MCP only. It takes `repository`, the absolute path of the source checkout,
+and `workspace`, the absolute path of the linked checkout. `force` is an optional boolean and
+defaults to `false`.
+
+    {"repository":"/src/early-effect/terret","workspace":"/srv/terret-worktrees/terret/fix-sandbox"}
+
+Terret verifies that the source is inside `terret.root`, that the target is inside
+`terret.worktreeRoot`, and that the source repository owns the linked checkout. It always refuses
+the main checkout and old sibling worktrees. Clean-only removal requires Git to report a clean
+checkout with no untracked or ignored files and no hidden or submodule index entries. `force`
+permits removing dirty files. Active workspace use, live terminals, Git locks, and nested Git
+checkouts always block removal. Terret retires idle sessions on that checkout and forgets their
+saved resume entries before asking Git to remove it. Those sessions stay retired if Git refuses
+the final removal. Terret keeps the branch and prunes stale registration metadata across the
+source repository after removal. `PruneFailed` means the checkout was removed and pruning failed.
+`AddIncomplete` means Git may have left a partial checkout or a new branch. Inspect both before
+retrying.
 
 ## Grants
 

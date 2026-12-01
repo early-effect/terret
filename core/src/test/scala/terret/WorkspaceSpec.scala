@@ -18,4 +18,3 @@ object WorkspaceSpec extends ZIOSpecDefault:
       assertTrue(Workspace.from("\u0000") == Left(WorkspaceError.Invalid("\u0000")))
     },
   )
-end WorkspaceSpec

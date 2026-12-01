@@ -44,7 +44,7 @@ object BuildSite extends DocsSite:
     EarlyEffectTheme.layers
 
   override def afterBuild(out: Path, result: SiteOutput): IO[SiteError, Unit] =
-    val _ = result
+    val _       = result
     val front   = out.resolve(s"${Run.doc.slug}.html")
     val index   = out.resolve("index.html")
     val promote =

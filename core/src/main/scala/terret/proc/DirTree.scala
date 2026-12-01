@@ -16,4 +16,3 @@ private[terret] object DirTree:
       finally kids.close()
       Files.deleteIfExists(path)
     else Files.deleteIfExists(path)
-end DirTree

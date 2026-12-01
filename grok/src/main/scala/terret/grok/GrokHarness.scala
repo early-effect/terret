@@ -1,6 +1,7 @@
 package terret.grok
 
 import heddle.LinePipe
+import terret.config.CommandBudget
 import terret.event.{Event, ToolName, TurnOutcome}
 import terret.harness.{Harness, HarnessFailure, ProtocolFault}
 import terret.milestone.MilestoneSink
@@ -13,7 +14,9 @@ import terret.transcript.{Entry, Journal, Page, Retain, Transcript}
 import terret.workspace.Workspace
 import zio.json.ast.Json
 import zio.stream.{Take, ZStream}
-import zio.{Chunk, IO, Promise, Queue, Random, Ref, Scope, UIO, ZIO, ZLayer}
+import zio.{Chunk, Exit, IO, Promise, Queue, Random, Ref, Scope, UIO, ZIO, ZLayer}
+
+import java.nio.file.Path
 
 final class GrokHarness private (
     config: GrokConfig,
@@ -30,6 +33,7 @@ final class GrokHarness private (
     readRoots: Chunk[Workspace],
     files: FileRoots,
     sandboxes: SessionSandboxes,
+    budget: CommandBudget,
 ) extends Harness:
 
   def open(
@@ -87,25 +91,51 @@ final class GrokHarness private (
 
   def cancel(id: SessionId): IO[HarnessFailure, Unit] =
     require(id).flatMap { slot =>
-      slot.hostCancel.set(true) *>
-        gates.get.flatMap(open => ZIO.foreachDiscard(open.get(id))(_.succeed(()))) *>
+      release(id, slot) *>
         ZIO.foreachDiscard(slot.pipe) { pipe =>
-          pipe.write(Wire.notify("session/cancel", Json.Obj("sessionId" -> Json.Str(id.value)))).ignore
+          pipe.write(Wire.notify("session/cancel", Json.Obj("sessionId" -> Json.Str(slot.grok.value)))).ignore
         }
     }
 
+  /** The confinement a running helper was given. Empty when that call is not a live helper. */
+  private[grok] def helperSeat(id: SessionId, callId: String): UIO[Option[Confinement]] =
+    sessions.get.flatMap { rows =>
+      rows.get(id) match
+        case Some(slot) => slot.helpers.seat(callId)
+        case None       => ZIO.succeed(None)
+    }
+
+  override def checkRetirement(id: SessionId): ZIO[Scope, HarnessFailure, Unit] =
+    sessions.get.flatMap { rows =>
+      ZIO.foreachDiscard(rows.get(id)) { slot =>
+        slot.terminals.reserveRetirement.mapError(_ => HarnessFailure.Protocol(ProtocolFault.Refused))
+      }
+    }
+
+  def retire(id: SessionId): UIO[Unit] =
+    sessions.modify(rows => (rows.get(id), rows.removed(id))).flatMap { slot =>
+      ZIO.foreachDiscard(slot) { held =>
+        release(id, held) *> held.terminals.retireExited *> ZIO.foreachDiscard(held.pipe)(_.close) *>
+          held.lifetime.close(Exit.unit)
+      }
+    } *> journal.retire(id)
+
   def close: UIO[Unit] =
-    sessions.get.zip(gates.get).flatMap { (rows, open) =>
+    sessions.get.flatMap { rows =>
       ZIO.foreachDiscard(rows) { (id, slot) =>
-        slot.hostCancel.set(true) *>
+        release(id, slot) *>
           slot.terminals.shutdown *>
-          ZIO.foreachDiscard(open.get(id))(_.succeed(())) *>
           ZIO.foreachDiscard(slot.pipe) { pipe =>
-            pipe.write(Wire.notify("session/cancel", Json.Obj("sessionId" -> Json.Str(id.value)))).ignore *>
+            pipe.write(Wire.notify("session/cancel", Json.Obj("sessionId" -> Json.Str(slot.grok.value)))).ignore *>
               pipe.close
           }
       }
     }
+
+  private def release(id: SessionId, slot: GrokHarness.Slot): UIO[Unit] =
+    slot.hostCancel.set(true) *>
+      slot.helpers.cancel *>
+      gates.get.flatMap(open => ZIO.foreachDiscard(open.get(id))(_.succeed(())))
 
   private def openCli(
       workspace: Workspace,
@@ -114,27 +144,43 @@ final class GrokHarness private (
       model: Option[ModelKey],
       grants: McpPolicy,
   ): IO[HarnessFailure, SessionId] =
-    for
-      uuid <- Random.nextUUID
-      id   <- ZIO
-        .fromEither(SessionId.from(uuid.toString))
-        .mapError(_ => HarnessFailure.Protocol(ProtocolFault.Incomplete))
-      network    <- hosts.load
-      names      <- Ref.make(Map.empty[String, ToolName])
-      refusals   <- Ref.make(Map.empty[String, String])
-      printed    <- Ref.make(Map.empty[String, String])
-      hostCancel <- Ref.make(false)
-      bound      <- bindSession
-      _          <- journal.open(id)
-      _          <- sessions.update(
-        _.updated(
-          id,
-          GrokHarness.Slot
-            .empty(workspace, ceiling, policy, names, refusals, printed, hostCancel, bound.sandbox, bound.terminals)
-            .copy(network = network, model = model, grants = grants),
+    sessionScope { lifetime =>
+      for
+        uuid <- Random.nextUUID
+        id   <- ZIO
+          .fromEither(SessionId.from(uuid.toString))
+          .mapError(_ => HarnessFailure.Protocol(ProtocolFault.Incomplete))
+        network    <- hosts.load
+        names      <- Ref.make(Map.empty[String, ToolName])
+        refusals   <- Ref.make(Map.empty[String, String])
+        printed    <- Ref.make(Map.empty[String, String])
+        hostCancel <- Ref.make(false)
+        helpers    <- Helpers.make
+        bound      <- bindSession(lifetime)
+        _          <- journal.open(id)
+        _          <- sessions.update(
+          _.updated(
+            id,
+            GrokHarness.Slot
+              .empty(
+                workspace,
+                ceiling,
+                policy,
+                names,
+                refusals,
+                printed,
+                hostCancel,
+                bound.sandbox,
+                bound.terminals,
+                helpers,
+                id,
+                lifetime,
+              )
+              .copy(network = network, model = model, grants = grants),
+          )
         )
-      )
-    yield id
+      yield id
+    }
 
   private def openAcp(
       workspace: Workspace,
@@ -143,25 +189,39 @@ final class GrokHarness private (
       model: Option[ModelKey],
       grants: McpPolicy,
   ): IO[HarnessFailure, SessionId] =
-    scope.extend {
+    sessionScope { lifetime =>
       for
         loaded <- catalog.load(workspace).mapError(_ => HarnessFailure.Protocol(ProtocolFault.Malformed))
         passed = grants.granted(loaded)
         network    <- hosts.load
-        pipe       <- acp.open(workspace, policy, ceiling, grants, network, model)
+        pipe       <- lifetime.extend(acp.open(workspace, policy, ceiling, grants, network, model))
         result     <- handshake(pipe, workspace, passed).tapError(_ => pipe.close)
         id         <- ZIO.fromEither(AcpEvents.sessionId(result)).mapError(HarnessFailure.Protocol(_))
         names      <- Ref.make(Map.empty[String, ToolName])
         refusals   <- Ref.make(Map.empty[String, String])
         printed    <- Ref.make(Map.empty[String, String])
         hostCancel <- Ref.make(false)
-        bound      <- bindSession
+        helpers    <- Helpers.make
+        bound      <- bindSession(lifetime)
         _          <- journal.open(id)
         _          <- sessions.update(
           _.updated(
             id,
             GrokHarness.Slot
-              .empty(workspace, ceiling, policy, names, refusals, printed, hostCancel, bound.sandbox, bound.terminals)
+              .empty(
+                workspace,
+                ceiling,
+                policy,
+                names,
+                refusals,
+                printed,
+                hostCancel,
+                bound.sandbox,
+                bound.terminals,
+                helpers,
+                id,
+                lifetime,
+              )
               .copy(
                 pipe = Some(pipe),
                 nextId = 3,
@@ -173,6 +233,54 @@ final class GrokHarness private (
           )
         )
       yield id
+    }
+
+  override def attach(
+      session: SessionId,
+      grok: SessionId,
+      workspace: Workspace,
+      ceiling: Ceiling,
+      policy: PermissionPolicy,
+      model: Option[ModelKey],
+      tools: SessionTools = SessionTools.Unset,
+  ): IO[HarnessFailure, Unit] =
+    sessions.get.flatMap { rows =>
+      if rows.contains(session) then ZIO.unit
+      else
+        sessionScope { lifetime =>
+          for
+            network    <- hosts.load
+            names      <- Ref.make(Map.empty[String, ToolName])
+            refusals   <- Ref.make(Map.empty[String, String])
+            printed    <- Ref.make(Map.empty[String, String])
+            hostCancel <- Ref.make(false)
+            helpers    <- Helpers.make
+            bound      <- bindSession(lifetime)
+            _          <- journal.open(session)
+            created    <- sessions.modify { current =>
+              if current.contains(session) then (false, current)
+              else
+                val slot = GrokHarness.Slot
+                  .empty(
+                    workspace,
+                    ceiling,
+                    policy,
+                    names,
+                    refusals,
+                    printed,
+                    hostCancel,
+                    bound.sandbox,
+                    bound.terminals,
+                    helpers,
+                    grok,
+                    lifetime,
+                  )
+                  .copy(prompted = true, network = network, model = model, grants = grantsOf(tools))
+                (true, current.updated(session, slot))
+            }
+            _ <- lifetime.close(Exit.unit).unless(created)
+          yield ()
+        }
     }
 
   private def handshake(pipe: RpcPipe, workspace: Workspace, servers: Chunk[McpServer]): IO[HarnessFailure, Json] =
@@ -214,7 +322,7 @@ final class GrokHarness private (
               else ZIO.unit
             } *> queue.offer(Take.end)
           }
-          .forkDaemon
+          .forkIn(slot.lifetime)
         _ <- ZIO.addFinalizer(fiber.interruptFork)
       yield ZStream.fromQueue(queue).flattenTake
     }
@@ -230,16 +338,19 @@ final class GrokHarness private (
       .tap(append(id, _))
 
   private def turn(id: SessionId, slot: GrokHarness.Slot, prompt: Prompt): ZStream[Any, HarnessFailure, Event] =
-    slot.pipe match
-      case None       => cliTurn(id, slot, prompt)
-      case Some(pipe) => acpTurn(id, prompt, pipe, slot)
+    config.transport match
+      case GrokTransport.Cli => cliTurn(id, slot, prompt)
+      case _                 =>
+        slot.pipe match
+          case Some(pipe) => acpTurn(id, prompt, pipe, slot)
+          case None       => resumed(id, slot, prompt)
 
   private def cliTurn(id: SessionId, slot: GrokHarness.Slot, prompt: Prompt): ZStream[Any, HarnessFailure, Event] =
     ZStream.unwrapScoped {
       val argv =
         Launch.cli(
           config,
-          id,
+          slot.grok,
           prompt,
           slot.prompted,
           slot.policy,
@@ -264,10 +375,55 @@ final class GrokHarness private (
     ZStream.unwrap {
       nextId(id).map { number =>
         val expect = Json.Num(BigDecimal(number))
-        ZStream.fromZIO(pipe.write(Wire.request(number, "session/prompt", promptBody(id, prompt)))) *>
-          AcpTurn.prompt(pipe, expect, scope(slot))
+        ZStream.fromZIO(pipe.write(Wire.request(number, "session/prompt", promptBody(slot, prompt)))) *>
+          AcpTurn.prompt(pipe, expect, scope(id, slot))
       }
     }
+
+  private def resumed(
+      id: SessionId,
+      slot: GrokHarness.Slot,
+      prompt: Prompt,
+  ): ZStream[Any, HarnessFailure, Event] =
+    ZStream.unwrap(openResumed(id, slot).map(pipe => acpTurn(id, prompt, pipe, slot)))
+
+  private def openResumed(id: SessionId, slot: GrokHarness.Slot): IO[HarnessFailure, RpcPipe] =
+    slot.lifetime.extend {
+      for
+        loaded <- catalog.load(slot.workspace).mapError(_ => HarnessFailure.Protocol(ProtocolFault.Malformed))
+        passed = slot.grants.granted(loaded)
+        // The session id is loaded with session/load. The process is not also started with --resume.
+        pipe <- acp.open(
+          slot.workspace,
+          slot.policy,
+          slot.ceiling,
+          slot.grants,
+          slot.network,
+          slot.model,
+        )
+        _ <- loadSession(id, pipe, slot.copy(mcpServers = passed)).tapError(_ => pipe.close)
+        _ <- sessions.update { rows =>
+          rows.get(id) match
+            case None          => rows
+            case Some(current) => rows.updated(id, current.copy(pipe = Some(pipe), nextId = 3, mcpServers = passed))
+        }
+      yield pipe
+    }
+
+  private def loadSession(id: SessionId, pipe: RpcPipe, slot: GrokHarness.Slot): IO[HarnessFailure, Unit] =
+    for
+      _ <- pipe.write(Wire.request(1, "initialize", AcpOpen.initialize))
+      _ <- AcpTurn.await(pipe, 1)
+      _ <- pipe.write(Wire.request(2, "session/load", loadBody(slot)))
+      _ <- AcpTurn.load(pipe, Json.Num(BigDecimal(2)), scope(id, slot)).runDrain
+    yield ()
+
+  private def loadBody(slot: GrokHarness.Slot): Json =
+    Json.Obj(
+      "sessionId"  -> Json.Str(slot.grok.value),
+      "cwd"        -> Json.Str(slot.workspace.path.toString),
+      "mcpServers" -> McpServer.encodeAll(slot.mcpServers),
+    )
 
   private def reload(
       id: SessionId,
@@ -277,17 +433,17 @@ final class GrokHarness private (
     nextId(id).map { number =>
       val expect = Json.Num(BigDecimal(number))
       val body   = Json.Obj(
-        "sessionId"  -> Json.Str(id.value),
+        "sessionId"  -> Json.Str(slot.grok.value),
         "cwd"        -> Json.Str(slot.workspace.path.toString),
         "mcpServers" -> McpServer.encodeAll(slot.mcpServers),
       )
       ZStream.fromZIO(pipe.write(Wire.request(number, "session/load", body))) *>
-        AcpTurn.load(pipe, expect, scope(slot))
+        AcpTurn.load(pipe, expect, scope(id, slot))
     }
 
-  private def promptBody(id: SessionId, prompt: Prompt): Json =
+  private def promptBody(slot: GrokHarness.Slot, prompt: Prompt): Json =
     Json.Obj(
-      "sessionId" -> Json.Str(id.value),
+      "sessionId" -> Json.Str(slot.grok.value),
       "prompt"    -> Json.Arr(Json.Obj("type" -> Json.Str("text"), "text" -> Json.Str(prompt.text))),
     )
 
@@ -307,7 +463,7 @@ final class GrokHarness private (
         case Some(slot) => rows.updated(id, slot.copy(prompted = true))
     }
 
-  private def scope(slot: GrokHarness.Slot): AcpTurn.Scope =
+  private def scope(id: SessionId, slot: GrokHarness.Slot): AcpTurn.Scope =
     AcpTurn.Scope(
       slot.policy,
       slot.ceiling,
@@ -323,17 +479,31 @@ final class GrokHarness private (
       slot.network,
       slot.sandbox,
       slot.terminals,
+      budget,
+      slot.helpers,
+      event => journal.append(id, event),
     )
 
-  private def bindSession: IO[HarnessFailure, SessionBound] =
-    scope.extend(sandboxes.open).mapError(sandboxOpened).tap { bound =>
+  private def sessionScope[A](use: Scope.Closeable => IO[HarnessFailure, A]): IO[HarnessFailure, A] =
+    ZIO.uninterruptibleMask { restore =>
+      scope.fork.flatMap { lifetime =>
+        restore(use(lifetime)).onExit {
+          case Exit.Success(_) => ZIO.unit
+          case failed          => lifetime.close(failed)
+        }
+      }
+    }
+
+  private def bindSession(lifetime: Scope): IO[HarnessFailure, SessionBound] =
+    lifetime.extend(sandboxes.open).mapError(sandboxOpened).tap { bound =>
       // Shutdown is registered after the temp directory, so a scope close kills commands before removing it.
-      scope.addFinalizer(bound.terminals.shutdown)
+      lifetime.addFinalizer(bound.terminals.shutdown)
     }
 
   private def sandboxOpened(error: SandboxError): HarnessFailure =
     error match
-      case SandboxError.Unavailable | SandboxError.BadPath(_) | SandboxError.Rejected | SandboxError.TooLarge =>
+      case SandboxError.Unavailable | SandboxError.BadPath(_) | SandboxError.Rejected | SandboxError.TooLarge |
+          SandboxError.TimedOut =>
         HarnessFailure.Protocol(ProtocolFault.Incomplete)
 
   private def grantsOf(tools: SessionTools): McpPolicy =
@@ -365,6 +535,9 @@ object GrokHarness:
       hostCancel: Ref[Boolean],
       sandbox: ShellSandbox,
       terminals: ShellTerminals,
+      helpers: Helpers,
+      grok: SessionId,
+      lifetime: Scope.Closeable,
       mcpServers: Chunk[McpServer] = Chunk.empty,
       network: NetworkPolicy = NetworkPolicy.empty,
       model: Option[ModelKey] = None,
@@ -382,6 +555,9 @@ object GrokHarness:
         hostCancel: Ref[Boolean],
         sandbox: ShellSandbox,
         terminals: ShellTerminals,
+        helpers: Helpers,
+        grok: SessionId,
+        lifetime: Scope.Closeable,
     ): Slot =
       Slot(
         workspace,
@@ -396,6 +572,9 @@ object GrokHarness:
         hostCancel,
         sandbox = sandbox,
         terminals = terminals,
+        helpers = helpers,
+        grok = grok,
+        lifetime = lifetime,
       )
 
   def make(
@@ -412,12 +591,13 @@ object GrokHarness:
       files: FileRoots = FileRoots.live,
       sandbox: ShellSandbox,
       denials: SandboxLog = SandboxLog.quiet,
+      budget: CommandBudget = CommandBudget.default,
   ): ZIO[Scope, Nothing, GrokHarness] =
     build(
       config,
       spawner,
       acp,
-      SessionSandboxes.shared(sandbox, denials),
+      SessionSandboxes.shared(sandbox, denials, budget),
       writeRoots,
       mcp,
       catalog,
@@ -426,6 +606,7 @@ object GrokHarness:
       journalBound,
       readRoots,
       files,
+      budget,
     )
 
   private[grok] def build(
@@ -441,6 +622,7 @@ object GrokHarness:
       journalBound: JournalBound = JournalBound.default,
       readRoots: Chunk[Workspace] = Chunk.empty,
       files: FileRoots = FileRoots.live,
+      budget: CommandBudget = CommandBudget.default,
   ): ZIO[Scope, Nothing, GrokHarness] =
     for
       scope    <- ZIO.scope
@@ -462,6 +644,7 @@ object GrokHarness:
         readRoots,
         files,
         sandboxes,
+        budget,
       )
       _ <- ZIO.addFinalizer(harness.close)
     yield harness
@@ -476,6 +659,8 @@ object GrokHarness:
       journal: JournalBound = JournalBound.default,
       readRoots: Chunk[Workspace] = Chunk.empty,
       root: Option[Workspace] = None,
+      budget: CommandBudget = CommandBudget.default,
+      worktreeRoot: Option[Path] = None,
   ): ZLayer[Scope, SandboxError, Harness] =
     val services = ZLayer.succeed(config) ++ Spawner.layer
     (services ++ (services >>> AcpOpen.layer)) >>> ZLayer.scoped {
@@ -487,7 +672,7 @@ object GrokHarness:
           config,
           spawner,
           acp,
-          SessionSandboxes.fresh(FileRoots.home, root.map(_.path), denials),
+          SessionSandboxes.fresh(FileRoots.home, root.map(_.path), denials, budget, worktreeRoot = worktreeRoot),
           writeRoots,
           mcp,
           catalog,
@@ -495,6 +680,7 @@ object GrokHarness:
           milestones,
           journal,
           readRoots,
+          budget = budget,
         )
       yield harness: Harness
     }

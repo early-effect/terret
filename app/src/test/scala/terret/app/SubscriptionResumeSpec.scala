@@ -33,8 +33,8 @@ object SubscriptionResumeSpec extends ZIOSpecDefault:
           stored <- Ref.make(Option(snapshot))
           ran    <- passed(stored)
           (first, restored, second) = ran
-          kept  = decoded(first.written)
-          later = decoded(second.written)
+          kept                      = decoded(first.written)
+          later                     = decoded(second.written)
         yield assertTrue(
           first.skipped.map(_.render) == Chunk(
             "skipped event subscription sub_session: session gone is not open",
@@ -53,7 +53,7 @@ object SubscriptionResumeSpec extends ZIOSpecDefault:
     },
     test("a file that cannot be decoded fails and is not rewritten") {
       for
-        wrote <- Ref.make(false)
+        wrote  <- Ref.make(false)
         failed <- undecodable(wrote)
         called <- wrote.get
       yield assertTrue(failed == Exit.fail(StoreError.Undecodable), !called)
@@ -62,12 +62,12 @@ object SubscriptionResumeSpec extends ZIOSpecDefault:
 
   private def passed(stored: Ref[Option[String]]) =
     (for
-      _ <- TestClock.setTime(Start)
-      _ <- stubs(stored)
-      first <- current(stored)
+      _        <- TestClock.setTime(Start)
+      _        <- stubs(stored)
+      first    <- current(stored)
       restored <- reopen(first.written)
-      _ <- TestClock.adjust(31.minutes)
-      second <- current(stored)
+      _        <- TestClock.adjust(31.minutes)
+      second   <- current(stored)
     yield (first, restored, second))
       .provideSome[Scope](SubscriptionResume.layer, stubbed[OpenSessions], stubbed[SubscriptionJournal])
 
@@ -84,8 +84,8 @@ object SubscriptionResumeSpec extends ZIOSpecDefault:
 
   private def undecodable(wrote: Ref[Boolean]) =
     (for
-      _ <- stub[SubscriptionJournal](_.load)(ZIO.succeed(Some("{")))
-      _ <- stub[SubscriptionJournal](_.save(any[String]))((_: String) => wrote.set(true))
+      _      <- stub[SubscriptionJournal](_.load)(ZIO.succeed(Some("{")))
+      _      <- stub[SubscriptionJournal](_.save(any[String]))((_: String) => wrote.set(true))
       failed <- SubscriptionResume.prepare.exit
     yield failed).provide(SubscriptionResume.layer, stubbed[OpenSessions], stubbed[SubscriptionJournal])
 
@@ -110,9 +110,9 @@ object SubscriptionResumeSpec extends ZIOSpecDefault:
     written.flatMap(text => EventSnapshot.decode(text).toOption)
 
   private def snapshot: String =
-    val live    = Start.plusSeconds(30 * 60)
-    val holding = Start.plusSeconds(2 * 60 * 60)
-    val later   = Start.plusSeconds(60 * 60)
+    val live              = Start.plusSeconds(30 * 60)
+    val holding           = Start.plusSeconds(2 * 60 * 60)
+    val later             = Start.plusSeconds(60 * 60)
     val rows: Chunk[Json] = Chunk(
       row("sub_live", MilestoneEvents.name.value, arguments(MilestoneFilter(None, Chunk.empty)), live),
       row("sub_open", MilestoneEvents.name.value, arguments(MilestoneFilter(Some(LiveSession), Chunk.empty)), holding),

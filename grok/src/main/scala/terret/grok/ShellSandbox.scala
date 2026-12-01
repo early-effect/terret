@@ -9,6 +9,7 @@ import zio.{Chunk, Fiber, IO, Promise, Ref, Scope, UIO, ZIO, ZLayer}
 import java.io.{ByteArrayOutputStream, IOException, InputStream, OutputStream}
 import java.nio.charset.StandardCharsets
 import java.nio.file.{Files, InvalidPathException, Path}
+import java.util.concurrent.{CompletableFuture, TimeUnit}
 import scala.jdk.CollectionConverters.*
 
 /** Why a confined command did not produce an exit code. */
@@ -18,12 +19,17 @@ enum SandboxError:
   case Rejected
   case TooLarge
 
+  /** The command was still running when `terret.command.timeout` elapsed. */
+  case TimedOut
+
   def explain(name: String): String =
     this match
       case Unavailable   => s"$name cannot be sandboxed on this host"
       case BadPath(path) => s"$name cannot be sandboxed at $path"
       case Rejected      => s"$name cannot be sandboxed"
       case TooLarge      => s"$name cannot be sandboxed"
+      case TimedOut      =>
+        s"$name hit terret.command.timeout and was stopped. Run the command in the foreground and wait for its exit code."
 end SandboxError
 
 final case class ShellBounds(
@@ -60,6 +66,7 @@ trait SandboxHandle:
   def snapshot: UIO[(String, Boolean, Option[Int])]
   def awaitExit: IO[SandboxError, Int]
   def kill: UIO[Unit]
+  private[grok] def retirementReady: UIO[Boolean] = snapshot.map(_._3.isDefined)
 
 /** Runs a command inside the session roots.
   *
@@ -86,12 +93,16 @@ object ShellSandbox:
 
   /** One sandbox and its temp directory. The directory is removed when the scope closes.
     *
-    * `project` is the session root. Linked-worktree git paths are granted only when they resolve strictly inside it. An
-    * empty root uses the nearest ancestor of the workspace that contains those paths, and never `/`.
+    * `project` fences linked-worktree Git metadata. `worktreeRoot` is an optional second boundary for checkout
+    * discovery only. Neither is a general filesystem grant.
     */
-  def make(home: Path, project: Option[Path] = None): ZIO[Scope, SandboxError, ShellSandbox] =
+  def make(
+      home: Path,
+      project: Option[Path] = None,
+      worktreeRoot: Option[Path] = None,
+  ): ZIO[Scope, SandboxError, ShellSandbox] =
     ZIO.acquireRelease(openTemp)(path => SessionTemp.remove(Path.of(path.text))).flatMap { temp =>
-      Ref.make(Noted.empty).map(noted => Live(home, temp, noted, project))
+      Ref.make(Noted.empty).map(noted => Live(home, temp, noted, project, worktreeRoot))
     }
 
   def layer(project: Option[Path] = None): ZLayer[Any, SandboxError, ShellSandbox] =
@@ -159,6 +170,9 @@ object ShellSandbox:
     "/usr/local",
     "/private/var/select",
     "/var/select",
+    // Both spellings. /etc links to private/etc. A subpath of either parent would open the rest of that directory.
+    "/private/etc/ssl",
+    "/etc/ssl",
   )
 
   /** Reads, writes, ancestors, and link literals for one command. Caches are writable only when `writable` is set. The
@@ -178,6 +192,8 @@ object ShellSandbox:
       existingSystem: String => Option[AbsPath],
       git: GitSeat = GitSeat.empty,
       hooks: Option[AbsPath] = None,
+      ancestors: Chunk[AbsPath] = Chunk.empty,
+      links: Chunk[AbsPath] = Chunk.empty,
   ): SeatbeltPolicy =
     val toolReads   = rootOf(jdk) ++ rootOf(sbt)
     val toolLinks   = linkOf(jdk) ++ linkOf(sbt)
@@ -186,7 +202,7 @@ object ShellSandbox:
     val tempPaths   = temp.fold(Chunk.empty[AbsPath])(path => Chunk(path))
     val hookReads   = hooks.fold(Chunk.empty[AbsPath])(Chunk(_))
     val system      = SystemReads.flatMap(existingSystem)
-    val allReads    = dedup(reads ++ system ++ toolReads ++ cacheReads ++ tempPaths ++ git.reads ++ hookReads)
+    val allReads    = dedup(reads ++ writes ++ system ++ toolReads ++ cacheReads ++ tempPaths ++ git.reads ++ hookReads)
     val allWrites   = dedup(writes ++ cacheWrites ++ tempPaths ++ git.writes)
     val reached     = allReads.foldLeft(Reach(Chunk.empty, Chunk.empty)) { (acc, path) =>
       Option(Path.of(path.text).getParent) match
@@ -198,9 +214,9 @@ object ShellSandbox:
     SeatbeltPolicy(
       allReads,
       allWrites,
-      dedup(SeatbeltProfile.ancestors(cwd) ++ reached.ancestors ++ toolLinks),
+      dedup(SeatbeltProfile.ancestors(cwd) ++ reached.ancestors ++ toolLinks ++ ancestors ++ links),
       network,
-      dedup(reached.links ++ toolLinks),
+      dedup(reached.links ++ toolLinks ++ links),
       secrets(caches),
     )
 
@@ -265,7 +281,13 @@ object ShellSandbox:
   private object Noted:
     val empty: Noted = Noted(None, None, Chunk.empty, None, None)
 
-  private final class Live(home: Path, temp: AbsPath, noted: Ref[Noted], project: Option[Path]) extends ShellSandbox:
+  private final class Live(
+      home: Path,
+      temp: AbsPath,
+      noted: Ref[Noted],
+      project: Option[Path],
+      worktreeRoot: Option[Path],
+  ) extends ShellSandbox:
     override def launchEnv: UIO[Map[String, String]] =
       zio.System
         .env(SessionLaunch.JdkOptions)
@@ -293,10 +315,11 @@ object ShellSandbox:
         ZIO.uninterruptibleMask { restore =>
           restore(open(argv, bounds, tag, combined = true)).flatMap { process =>
             for
-              buffer <- Ref.make(Captured.empty)
-              exit   <- Promise.make[Nothing, Int]
-              fiber  <- pump(process, buffer, limit, exit).forkDaemon
-            yield LiveHandle(process, buffer, exit, fiber)
+              buffer   <- Ref.make(Captured.empty)
+              exit     <- Promise.make[Nothing, Int]
+              observed <- Ref.make(Set.empty[ProcessHandle])
+              fiber    <- pump(process, buffer, limit, exit).forkDaemon
+            yield LiveHandle(process, buffer, exit, fiber, observed)
           }
         }
 
@@ -304,19 +327,19 @@ object ShellSandbox:
       if !ShellSandbox.available then ZIO.fail(SandboxError.Unavailable)
       else
         for
-          cwd    <- real(bounds.cwd)
-          reads  <- ZIO.foreach(bounds.reads)(real)
-          writes <- ZIO.foreach(bounds.writes)(real)
+          cwd    <- rootsOf(bounds.cwd)
+          reads  <- ZIO.foreach(bounds.reads)(rootsOf)
+          writes <- ZIO.foreach(bounds.writes)(rootsOf)
           host   <- hostGrants
-          git    <- gitSeat(Path.of(cwd.text), bounds.writable)
+          git    <- gitSeat(Path.of(cwd.resolved.text), bounds.writable)
           hooks  <- hooksGrant
           policy <- assembled(reads, writes, cwd, bounds, host, temp, git, hooks)
-        yield Prepared(SeatbeltProfile.render(policy, tag), Path.of(cwd.text), temp)
+        yield Prepared(SeatbeltProfile.render(policy, tag), Path.of(cwd.resolved.text), temp)
 
     private def assembled(
-        reads: Chunk[AbsPath],
-        writes: Chunk[AbsPath],
-        cwd: AbsPath,
+        reads: Chunk[RootPaths],
+        writes: Chunk[RootPaths],
+        cwd: RootPaths,
         bounds: ShellBounds,
         host: HostGrants,
         temp: AbsPath,
@@ -327,9 +350,9 @@ object ShellSandbox:
       ZIO
         .attemptBlocking(
           policyOf(
-            reads,
-            writes,
-            cwd,
+            reads.flatMap(_.aliases.toChunk),
+            writes.flatMap(_.aliases.toChunk),
+            cwd.resolved,
             bounds.network,
             bounds.writable,
             host.jdk,
@@ -339,21 +362,16 @@ object ShellSandbox:
             existing,
             git,
             hooks,
+            (cwd +: (reads ++ writes)).flatMap(_.ancestors),
+            (cwd +: (reads ++ writes)).flatMap(_.links),
           )
         )
         .refineOrDie { case _: IOException | _: SecurityException | _: InvalidPathException =>
           SandboxError.Unavailable
         }
 
-    private def real(path: Path): IO[SandboxError, AbsPath] =
-      FileRoots.live.resolve(path).flatMap {
-        case Some(found) =>
-          AbsPath.from(found.toAbsolutePath.normalize.toString) match
-            case Right(abs)                     => ZIO.succeed(abs)
-            case Left(AbsPathError.NotAbsolute) => ZIO.fail(SandboxError.BadPath(found.toString))
-            case Left(AbsPathError.Illegal)     => ZIO.fail(SandboxError.BadPath(found.toString))
-        case None => ZIO.fail(SandboxError.BadPath(path.toString))
-      }
+    private def rootsOf(path: Path): IO[SandboxError, RootPaths] =
+      RootPaths.resolve(path).mapError(_ => SandboxError.BadPath(path.toString))
 
     private def hostGrants: UIO[HostGrants] =
       for
@@ -377,7 +395,7 @@ object ShellSandbox:
 
     private def gitSeat(workspace: Path, writable: Boolean): UIO[GitSeat] =
       GitLayout
-        .locate(workspace, project)
+        .locate(workspace, project, worktreeRoot = worktreeRoot)
         .foldZIO(
           fault => noteGit(fault.explain).as(GitSeat.empty),
           {
@@ -532,21 +550,55 @@ object ShellSandbox:
         buffer: Ref[Captured],
         exit: Promise[Nothing, Int],
         fiber: Fiber[Nothing, Unit],
+        observed: Ref[Set[ProcessHandle]],
     ) extends SandboxHandle:
       def snapshot: UIO[(String, Boolean, Option[Int])] =
-        buffer.get.zip(done).map { (got, code) => (got.text, got.truncated, code) }
+        tree.ignore *> buffer.get.zip(done).map { (got, code) => (got.text, got.truncated, code) }
 
       def awaitExit: IO[SandboxError, Int] =
-        exit.await
+        tree *> exit.await
+
+      override private[grok] def retirementReady: UIO[Boolean] =
+        (tree
+          .zip(done)
+          .flatMap { (children, code) =>
+            ZIO.attemptBlocking(code.isDefined && children.forall(!_.isAlive)).orElseFail(SandboxError.Unavailable)
+          })
+          .orElseSucceed(false)
 
       def kill: UIO[Unit] =
-        (
-          stop(process) *> fiber.interrupt.ignore *> done.flatMap {
-            case Some(_) => ZIO.unit
-            case None    =>
-              ZIO.attemptBlockingInterrupt(process.waitFor()).orDie.flatMap(code => exit.succeed(code).unit)
+        retirementReady.flatMap { ready =>
+          if ready then ZIO.unit
+          else stopTerminal.flatMap { code => fiber.interruptFork *> exit.succeed(code).unit }.ignore
+        }.uninterruptible
+
+      private def tree: IO[SandboxError, Set[ProcessHandle]] =
+        ZIO
+          .attemptBlocking {
+            val stream = process.descendants()
+            try stream.iterator().asScala.toSet
+            finally stream.close()
           }
-        ).uninterruptible
+          .orElseFail(SandboxError.Unavailable)
+          .flatMap(children => observed.updateAndGet(_ ++ children))
+
+      private def stopTerminal: IO[SandboxError, Int] =
+        tree.flatMap { children =>
+          ZIO
+            .attemptBlocking {
+              // Process.destroy also closes streams and can block behind the output pump.
+              val root = process.toHandle
+              children.foreach(_.destroy())
+              root.destroy()
+              val stopped = process.waitFor(250, TimeUnit.MILLISECONDS)
+              children.filter(_.isAlive).foreach(_.destroyForcibly())
+              if !stopped then root.destroyForcibly()
+              val active = (children + root).filter(_.isAlive)
+              CompletableFuture.allOf(active.toList.map(_.onExit())*).get(2, TimeUnit.SECONDS)
+              process.exitValue()
+            }
+            .orElseFail(SandboxError.Unavailable)
+        }
 
       private def done: UIO[Option[Int]] =
         exit.poll.flatMap {

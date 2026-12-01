@@ -118,7 +118,7 @@ object WatchPage:
         sessionLinks(rows, selected, query),
       ),
       el("div", "data-chrome-part" -> "main")(
-        toolbar(selected, query, tools, statuses, ended, compact = false),
+        toolbar(selected, query, tools, statuses, ended, compact = false)
       ),
     )
 
@@ -134,7 +134,7 @@ object WatchPage:
     frag(rows.map { row =>
       val id      = row.session.id.value
       val session = row.session
-      val model = session.model.fold("default")(_.value)
+      val model   = session.model.fold("default")(_.value)
       el("div", "data-session-card" -> id)(
         el(
           "a",
@@ -394,7 +394,7 @@ object WatchPage:
   private def openForm(selected: Option[String], query: WatchQuery, csrf: String): UI[Any] =
     val attrs =
       if selected.isEmpty then List("data-steer" -> "open", "open" -> "open")
-      else List("data-steer" -> "open")
+      else List("data-steer"                     -> "open")
     el("details", attrs*)(
       el("summary")(t("Open a session")),
       form("/watch/open", query, csrf)(
@@ -475,6 +475,7 @@ object WatchPage:
       case Permission.WriteWorkspace => "write workspace"
       case Permission.RunCommands    => "run commands"
       case Permission.Network        => "network"
+      case Permission.SpawnSubagents => "spawn subagents"
 
   private def kindLabel(kind: WatchKind): String =
     kind match

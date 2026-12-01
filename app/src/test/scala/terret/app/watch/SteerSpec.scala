@@ -38,9 +38,9 @@ object SteerSpec extends ZIOSpecDefault:
     test("send waits for the running turn, and the audit time is the clock") {
       ZIO.scoped {
         for
-          _       <- TestClock.setTime(when)
-          hold    <- Promise.make[Nothing, Unit]
-          opened  <- running(blocking(hold))
+          _      <- TestClock.setTime(when)
+          hold   <- Promise.make[Nothing, Unit]
+          opened <- running(blocking(hold))
           (_, terret, steer, id) = opened
           queued  <- steer.send(id, "later", "viewer")
           waiting <- steer.queue(id)
@@ -69,8 +69,8 @@ object SteerSpec extends ZIOSpecDefault:
           hold   <- Promise.make[Nothing, Unit]
           opened <- running(blocking(hold))
           (memory, terret, steer, id) = opened
-          _    <- steer.stopAndSend(id, "now", "viewer")
-          _    <- spin(terret, id) { events =>
+          _ <- steer.stopAndSend(id, "now", "viewer")
+          _ <- spin(terret, id) { events =>
             events.collect { case Event.Assistant(text) => text }.contains("now")
           }
           page <- terret.page(id, None).mapError(_.toString)
@@ -82,7 +82,7 @@ object SteerSpec extends ZIOSpecDefault:
           },
           page.events.map(_.event).exists {
             case Event.SteerSent("viewer", "now", at) => at == when
-            case _                                   => false
+            case _                                    => false
           },
           page.events.collect { case entry if entry.event == Event.Assistant("unblocked") => entry }.isEmpty,
           gone.exists(_.value == id.value),
@@ -126,14 +126,16 @@ object SteerSpec extends ZIOSpecDefault:
     test("open admits a path under a root and rejects a parent segment") {
       ZIO.scoped {
         for
-          _     <- TestClock.setTime(when)
-          root  <- ZIO.fromEither(Workspace.from("/allowed")).mapError(_.toString)
-          pair  <- opened(Script.echo, Chunk(root))
+          _    <- TestClock.setTime(when)
+          root <- ZIO.fromEither(Workspace.from("/allowed")).mapError(_.toString)
+          pair <- opened(Script.echo, Chunk(root))
           (memory, _, steer) = pair
-          good  <- steer.open(OpenRequest("/allowed/proj", None, Ceiling.closed, SessionTools.refused), "viewer")
-          dots  <- steer.open(OpenRequest("/allowed/../etc", None, Ceiling.closed, SessionTools.refused), "viewer").either
-          out   <- steer.open(OpenRequest("/etc", None, Ceiling.closed, SessionTools.refused), "viewer").either
-          rel   <- steer.open(OpenRequest("proj", None, Ceiling.closed, SessionTools.refused), "viewer").either
+          good <- steer.open(OpenRequest("/allowed/proj", None, Ceiling.closed, SessionTools.refused), "viewer")
+          dots <- steer
+            .open(OpenRequest("/allowed/../etc", None, Ceiling.closed, SessionTools.refused), "viewer")
+            .either
+          out     <- steer.open(OpenRequest("/etc", None, Ceiling.closed, SessionTools.refused), "viewer").either
+          rel     <- steer.open(OpenRequest("proj", None, Ceiling.closed, SessionTools.refused), "viewer").either
           applied <- memory.applied(good.id).mapError(_.toString)
           page    <- pair._2.page(good.id, None).mapError(_.toString)
         yield assertTrue(

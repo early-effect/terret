@@ -1,7 +1,7 @@
 package terret.docs
 
 import specular.*
-import terret.app.{Command, Listen, ProcessConfig, ProcessHarness, WarpLocal}
+import terret.app.{Command, Invocation, Listen, ProcessConfig, ProcessHarness, WarpLocal}
 import terret.dsh.DshConfig
 import terret.grok.GrokConfig
 import zio.Chunk
@@ -54,14 +54,14 @@ dep"rocks.earlyeffect::terret-app:<terret ship>"
         WarpLocal.File == ".warp/.mcp.json",
       )
     },
-    exampleValue(ProcessConfig.load(dsh).map(_.harness)).assert { harness =>
+    exampleZIO(ProcessConfig.load(dsh).either.map(_.map(_.harness))).assert { harness =>
       assertTrue(harness == Right(ProcessHarness.Dsh(DshConfig.headless)))
     },
     exampleValue(Command.parse(Chunk.empty)).assert { parsed =>
-      assertTrue(parsed == Right(Command.Serve))
+      assertTrue(parsed == Right(Invocation(Command.Serve, None)))
     },
     exampleValue(Command.parse(Chunk("restart"))).assert { parsed =>
-      assertTrue(parsed == Right(Command.Restart))
+      assertTrue(parsed == Right(Invocation(Command.Restart, None)))
     },
   )
 

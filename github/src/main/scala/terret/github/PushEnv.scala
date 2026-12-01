@@ -63,8 +63,8 @@ object PushEnv:
     "GH_NO_UPDATE_NOTIFIER" -> "1",
   )
 
-  /** Service environment for `gh`, plus `GH_HOST` and `GH_REPO`. A parent git dir cannot select the workspace.
-    * `plain` is applied after `extra`, so a caller cannot turn terminal formatting back on.
+  /** Service environment for `gh`, plus `GH_HOST` and `GH_REPO`. A parent git dir cannot select the workspace. `plain`
+    * is applied after `extra`, so a caller cannot turn terminal formatting back on.
     */
   def host(inherited: Map[String, String], repo: String, extra: Map[String, String]): Map[String, String] =
     inherited.filterNot((key, _) => hostHide(key)) ++ extra.filterNot((key, _) => hostHide(key)) ++ hostPin(repo)

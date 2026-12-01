@@ -1,7 +1,7 @@
 package terret.dsh
 
 import terret.harness.HarnessFailure
-import terret.proc.ChildEnv
+import terret.proc.{ChildEnv, DirTree}
 import terret.workspace.Workspace
 import zio.test.*
 import zio.{Chunk, Scope, UIO, ZIO}
@@ -13,7 +13,7 @@ import java.nio.file.{Files, InvalidPathException, LinkOption, Path}
 import java.util.HashMap
 
 object SpawnerSpec extends ZIOSpecDefault:
-  private val allowed = ChildEnv.allowlist(None, None, "/t").keySet
+  private val allowed   = ChildEnv.allowlist(None, None, "/t").keySet
   private val ownerOnly = PosixFilePermissions.fromString("rwx------")
 
   def spec = suite("dsh spawner")(
@@ -120,8 +120,8 @@ object SpawnerSpec extends ZIOSpecDefault:
         Files.deleteIfExists(probe)
       }
       .unit
-      .refineOrDie {
-        case _: IOException | _: SecurityException | _: InvalidPathException => ()
+      .refineOrDie { case _: IOException | _: SecurityException | _: InvalidPathException =>
+        ()
       }
       .as(true)
       .orElseSucceed(false)
@@ -135,10 +135,18 @@ object SpawnerSpec extends ZIOSpecDefault:
       ()
     }.orDie
 
-  private def root: ZIO[Any, Nothing, Workspace] =
-    val path = Path.of("target", "dsh-spawn").toAbsolutePath.normalize
-    ZIO.attemptBlocking(Files.createDirectories(path)).orDie *>
-      ZIO.fromEither(Workspace.from(path.toString)).orDieWith(_ => new IllegalArgumentException("workspace"))
+  private def root: ZIO[Scope, Nothing, Workspace] =
+    ZIO
+      .acquireRelease(
+        ZIO.attemptBlocking {
+          val base = Path.of("target").toAbsolutePath
+          Files.createDirectories(base)
+          Files.createTempDirectory(base, "dsh-spawn")
+        }.orDie
+      )(path => ZIO.attemptBlocking(DirTree.remove(path)).orDie)
+      .flatMap { path =>
+        ZIO.fromEither(Workspace.from(path.toString)).orDieWith(_ => new IllegalArgumentException("workspace"))
+      }
 
   private def child(workspace: Workspace): ZIO[Scope, HarnessFailure, (Int, Map[String, String])] =
     for
@@ -148,17 +156,20 @@ object SpawnerSpec extends ZIOSpecDefault:
     yield (code, entries(text))
 
   private def entries(raw: String): Map[String, String] =
-    raw.split('\u0000').flatMap { entry =>
-      val cut = entry.indexOf('=')
-      if cut <= 0 then None
-      else Some(entry.substring(0, cut) -> entry.substring(cut + 1))
-    }.toMap
+    raw
+      .split('\u0000')
+      .flatMap { entry =>
+        val cut = entry.indexOf('=')
+        if cut <= 0 then None
+        else Some(entry.substring(0, cut) -> entry.substring(cut + 1))
+      }
+      .toMap
 
   private final case class DirStat(real: Boolean, link: Boolean, perms: Boolean)
 
   private def stat(tmp: Option[String]): ZIO[Any, Nothing, DirStat] =
     tmp.filter(_.nonEmpty) match
-      case None => ZIO.succeed(DirStat(real = false, link = true, perms = false))
+      case None       => ZIO.succeed(DirStat(real = false, link = true, perms = false))
       case Some(path) =>
         ZIO.attemptBlocking {
           val dir       = Path.of(path)

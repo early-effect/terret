@@ -34,9 +34,10 @@ object Gh:
   def layer: ZLayer[GhCommand & PushGit, Nothing, Gh] =
     ZLayer.fromFunction(Live(_, _))
 
-  def live(project: Option[Path] = None): ZLayer[Any, Nothing, Gh] =
-    GhCommand.layer(project) >>>
-      ZLayer.fromFunction((command: GhCommand) => Live(command, PushGit.jdk(command, project)))
+  /** `worktreeRoot` admits relocated session checkouts, not Git directories outside `project`. */
+  def live(project: Option[Path] = None, worktreeRoot: Option[Path] = None): ZLayer[Any, Nothing, Gh] =
+    GhCommand.layer(project, worktreeRoot) >>>
+      ZLayer.fromFunction((command: GhCommand) => Live(command, PushGit.jdk(command, project, worktreeRoot)))
 
   private final class Live(command: GhCommand, git: PushGit) extends Gh:
     def perform(op: GhOp, workspace: Workspace, access: GhAccess): IO[GhError, String] =

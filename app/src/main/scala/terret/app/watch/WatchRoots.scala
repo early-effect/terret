@@ -24,8 +24,8 @@ object WatchRoots:
     else
       Workspace.from(raw) match
         case Left(WorkspaceError.Empty)       => Left(WatchPathError.Empty)
-        case Left(WorkspaceError.Relative(_))  => Left(WatchPathError.Relative)
-        case Left(WorkspaceError.Invalid(_))   => Left(WatchPathError.Invalid)
+        case Left(WorkspaceError.Relative(_)) => Left(WatchPathError.Relative)
+        case Left(WorkspaceError.Invalid(_))  => Left(WatchPathError.Invalid)
         case Right(_) if roots.isEmpty        => Left(WatchPathError.Outside)
         case Right(workspace)                 =>
           val path = workspace.path.normalize

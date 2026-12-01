@@ -47,12 +47,11 @@ end KeyError
 
 object KeyGate:
   /** Stdio may omit the key. The pipe is the trust boundary, and `events/subscribe` has no headers, so it stays
-    * forbidden. HTTP may not. A source that is set is still loaded for stdio, so an exposed file fails before the
-    * pipe opens.
+    * forbidden. HTTP may not. A source that is set is still loaded for stdio, so an exposed file fails before the pipe
+    * opens.
     */
   def ready(listen: Listen, source: Option[KeySource]): Either[ProcessError, Option[KeySource]] =
     (listen, source) match
       case (Listen.Stdio, chosen)      => Right(chosen)
       case (_: Listen.Http, None)      => Left(ProcessError.KeyMissing)
       case (_: Listen.Http, Some(src)) => Right(Some(src))
-end KeyGate

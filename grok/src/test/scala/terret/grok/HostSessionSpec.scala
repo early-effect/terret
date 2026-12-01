@@ -56,8 +56,9 @@ object HostSessionSpec extends ZIOSpecDefault:
           any[McpPolicy],
           any[NetworkPolicy],
           any[Option[ModelKey]],
+          any[Option[terret.session.SessionId]],
         )
-      ) { (_, _, _, _, network, _) =>
+      ) { (_, _, _, _, network, _, _) =>
         seen.set(network) *> ZIO.succeed(pipe)
       }
       _       <- stub[RpcPipe](_.read)(pull(pending))

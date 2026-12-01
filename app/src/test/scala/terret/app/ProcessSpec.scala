@@ -1,15 +1,23 @@
 package terret.app
 
-import heddle.mcp.protocol.{ClientRequest, Message, Methods, ProtocolVersion, RequestId}
+import heddle.{Body, Request, Status}
+import heddle.mcp.events.WebhookTransport
+import heddle.mcp.protocol.{ClientRequest, Message, Methods, ProtocolVersion, RequestId, ToolName}
 import heddle.mcp.transport.Http
-import terret.mcp.{EventsKey, OpenJob, Opened, RunJob, SessionJob, StatusView, WireState}
+import terret.Terret
+import terret.config.TerretConfig
+import terret.hooks.Hooks
+import terret.mcp.{EventsKey, OpenJob, Opened, RunJob, SessionJob, StatusView, TerretMcp, WireState}
 import terret.memory.{InMemory, Script}
+import terret.milestone.Milestones
 import terret.model.ModelCatalog
 import terret.permission.{Permission, PermissionPolicy}
+import terret.proc.WritableTmp
 import terret.workspace.Workspace
 import zio.json.ast.Json
 import zio.json.*
 import zio.test.*
+import terret.config.{CommandBudget, CommandBudgetError}
 import zio.durationInt
 import zio.{Chunk, ConfigProvider, Exit, Scope, ZIO, ZLayer}
 import java.net.URI
@@ -25,11 +33,12 @@ object ProcessSpec extends ZIOSpecDefault:
       ZIO
         .config(ProcessConfig.raw)
         .mapError(ProcessError.Config(_))
-        .flatMap(raw => ZIO.fromEither(ProcessConfig.load(raw)))
+        .flatMap(raw => ProcessConfig.load(raw))
         .withConfigProvider(ConfigProvider.fromMap(Map.empty))
         .map { config =>
           assertTrue(
             config == ProcessConfig.local,
+            config.budget == CommandBudget.default,
             config.listen match
               case http: Listen.Http =>
                 WarpLocal
@@ -38,81 +47,119 @@ object ProcessSpec extends ZIOSpecDefault:
           )
         }
     },
-    test("stdio, a clamp, and a socket bind decode") {
-      val parsed = ProcessConfig.load(
-        ProcessConfig.Raw(
-          listen = "stdio",
-          host = WarpLocal.Host,
-          port = WarpLocal.Port,
-          policy = "Clamp",
-          allow = "ReadWorkspace, Network",
-          root = Some("/work"),
-          version = "dev",
-          harness = "grok",
-          command = Some("grok"),
-          profile = None,
-          transport = Some("AcpWebSocket"),
-          approval = Some("Always"),
-          bindHost = Some("127.0.0.1"),
-          bindPort = Some(6767),
-          bindSecret = Some("secret"),
+    test("command timeout, stall, and progress reject a non-positive duration") {
+      val base     = defaults.copy(transport = None)
+      val provided = ZIO
+        .config(ProcessConfig.raw)
+        .mapError(ProcessError.Config(_))
+        .flatMap(raw => ProcessConfig.load(raw))
+        .withConfigProvider(
+          ConfigProvider.fromMap(Map("terret.command.timeout" -> "20 minutes", "terret.command.stall" -> "0 seconds"))
         )
-      )
-      assertTrue(
-        parsed.map(_.listen) == Right(Listen.Stdio),
-        parsed.map(_.policy) == Right(
-          PermissionPolicy.Clamp(
-            terret.permission.Ceiling(
-              Set(
-                terret.permission.Permission.ReadWorkspace,
-                terret.permission.Permission.Network,
-              )
-            )
-          )
-        ),
-        parsed.map(_.root) == Workspace.from("/work").map(Some(_)),
-        parsed.map(_.harness) == terret.grok.AcpBind
-          .make("127.0.0.1", 6767, "secret")
-          .map { bind =>
-            ProcessHarness.Grok(
-              terret.grok.GrokConfig
-                .socket(bind)
-                .withApproval(terret.grok.GrokApproval.Always)
-            )
-          }
-          .left
-          .map(ProcessError.Grok(_)),
+        .either
+      val decodedPace = ZIO
+        .config(ProcessConfig.raw)
+        .mapError(ProcessError.Config(_))
+        .flatMap(raw => ProcessConfig.load(raw))
+        .withConfigProvider(ConfigProvider.fromMap(Map("terret.command.progress" -> "2 minutes")))
+      for
+        zero     <- ProcessConfig.load(base.copy(commandTimeout = zio.Duration.Zero)).either
+        negative <- ProcessConfig.load(base.copy(commandStall = (-1).seconds)).either
+        pace     <- ProcessConfig.load(base.copy(commandProgress = zio.Duration.Zero)).either
+        decoded  <- provided
+        config   <- decodedPace
+      yield assertTrue(
+        zero == Left(ProcessError.Command(CommandBudgetError.NonPositive("command.timeout"))),
+        negative == Left(ProcessError.Command(CommandBudgetError.NonPositive("command.stall"))),
+        pace == Left(ProcessError.Command(CommandBudgetError.NonPositive("command.progress"))),
+        decoded == Left(ProcessError.Command(CommandBudgetError.NonPositive("command.stall"))),
+        config.budget.progress == 2.minutes,
+        config.budget.command == CommandBudget.commandDefault,
       )
     },
+    test("stdio, a clamp, and a socket bind decode") {
+      ProcessConfig
+        .load(
+          ProcessConfig.Raw(
+            listen = "stdio",
+            host = WarpLocal.Host,
+            port = WarpLocal.Port,
+            policy = "Clamp",
+            allow = "ReadWorkspace, Network",
+            root = Some("/work"),
+            version = "dev",
+            harness = "grok",
+            command = Some("grok"),
+            profile = None,
+            transport = Some("AcpWebSocket"),
+            approval = Some("Always"),
+            bindHost = Some("127.0.0.1"),
+            bindPort = Some(6767),
+            bindSecret = Some("secret"),
+          )
+        )
+        .either
+        .map { parsed =>
+          assertTrue(
+            parsed.map(_.listen) == Right(Listen.Stdio),
+            parsed.map(_.policy) == Right(
+              PermissionPolicy.Clamp(
+                terret.permission.Ceiling(
+                  Set(
+                    terret.permission.Permission.ReadWorkspace,
+                    terret.permission.Permission.Network,
+                  )
+                )
+              )
+            ),
+            parsed.map(_.root) == Workspace.from("/work").map(Some(_)),
+            parsed.map(_.harness) == terret.grok.AcpBind
+              .make("127.0.0.1", 6767, "secret")
+              .map { bind =>
+                ProcessHarness.Grok(
+                  terret.grok.GrokConfig
+                    .socket(bind)
+                    .withApproval(terret.grok.GrokApproval.Always)
+                )
+              }
+              .left
+              .map(ProcessError.Grok(_)),
+          )
+        }
+    },
     test("dsh is the other harness, and the other harness's keys are refused") {
-      val selected = ProcessConfig.load(
-        defaults.copy(
-          harness = "dsh",
-          command = None,
-          profile = Some("sdk"),
-          transport = None,
-          approval = None,
-        )
-      )
-      val blank = ProcessConfig.load(
-        defaults.copy(
-          harness = "dsh",
-          command = None,
-          profile = Some(""),
-          transport = None,
-          approval = None,
-        )
-      )
-      val profile =
-        ProcessConfig.load(defaults.copy(profile = Some("headless")))
-      val keys    = ProcessConfig.load(defaults.copy(harness = "dsh"))
-      val unknown = ProcessConfig.load(defaults.copy(harness = "codex"))
-      val made    = terret.dsh.DshConfig
+      val made = terret.dsh.DshConfig
         .make("dsh", "sdk")
         .map(ProcessHarness.Dsh(_))
         .left
         .map(ProcessError.Dsh(_))
-      assertTrue(
+      for
+        selected <- ProcessConfig
+          .load(
+            defaults.copy(
+              harness = "dsh",
+              command = None,
+              profile = Some("sdk"),
+              transport = None,
+              approval = None,
+            )
+          )
+          .either
+        blank <- ProcessConfig
+          .load(
+            defaults.copy(
+              harness = "dsh",
+              command = None,
+              profile = Some(""),
+              transport = None,
+              approval = None,
+            )
+          )
+          .either
+        profile <- ProcessConfig.load(defaults.copy(profile = Some("headless"))).either
+        keys    <- ProcessConfig.load(defaults.copy(harness = "dsh")).either
+        unknown <- ProcessConfig.load(defaults.copy(harness = "codex")).either
+      yield assertTrue(
         selected.map(_.harness) == made,
         blank == Left(ProcessError.Dsh(terret.dsh.DshConfigError.EmptyProfile)),
         profile == Left(ProcessError.ProfileUnexpected),
@@ -121,17 +168,16 @@ object ProcessSpec extends ZIOSpecDefault:
       )
     },
     test("ask under a ceiling uses stdio, and an explicit cli ask is refused") {
-      val omitted   = ProcessConfig.load(defaults.copy(transport = None))
-      val explicit  = ProcessConfig.load(defaults)
-      val inherited =
-        ProcessConfig.load(defaults.copy(policy = "Inherit", transport = None))
-      val roots = ProcessConfig.load(
-        defaults.copy(transport = None, writeRoots = Some("work"))
-      )
-      val scratch = ProcessConfig.load(
-        defaults.copy(transport = None, writeRoots = Some("/tmp"))
-      )
-      assertTrue(
+      for
+        dir       <- scratch("process-extra-roots")
+        omitted   <- ProcessConfig.load(defaults.copy(transport = None)).either
+        explicit  <- ProcessConfig.load(defaults).either
+        inherited <- ProcessConfig.load(defaults.copy(policy = "Inherit", transport = None)).either
+        roots     <- ProcessConfig.load(defaults.copy(transport = None, writeRoots = Some("work"))).either
+        writes    <- ProcessConfig.load(defaults.copy(transport = None, writeRoots = Some(dir.toString))).either
+        readWork  <- ProcessConfig.load(defaults.copy(transport = None, readRoots = Some("work"))).either
+        reads     <- ProcessConfig.load(defaults.copy(transport = None, readRoots = Some(dir.toString))).either
+      yield assertTrue(
         omitted.map(_.harness) == Right(
           ProcessHarness.Grok(terret.grok.GrokConfig.stdio)
         ),
@@ -140,61 +186,265 @@ object ProcessSpec extends ZIOSpecDefault:
           ProcessHarness.Grok(terret.grok.GrokConfig.cli)
         ),
         roots == Left(
-          ProcessError.Workspace(
-            terret.workspace.WorkspaceError.Relative("work")
+          ProcessError.Root(
+            RootSetting.WriteRoots,
+            terret.grok.RootPathError.InvalidLiteral("work", terret.grok.AbsPathError.NotAbsolute),
           )
         ),
-        scratch.map(_.writeRoots) == terret.workspace.Workspace
-          .from("/tmp")
-          .map(root => zio.Chunk(root))
-          .left
-          .map(ProcessError.Workspace(_)),
-        ProcessConfig.load(
-          defaults.copy(transport = None, readRoots = Some("work"))
-        ) ==
+        writes.map(_.writeRoots.map(_.path)) == Right(Chunk(dir)),
+        writes.map(_.readRoots.map(_.path)) == Right(Chunk(dir)),
+        readWork ==
           Left(
-            ProcessError.Workspace(
-              terret.workspace.WorkspaceError.Relative("work")
+            ProcessError.Root(
+              RootSetting.ReadRoots,
+              terret.grok.RootPathError.InvalidLiteral("work", terret.grok.AbsPathError.NotAbsolute),
             )
           ),
-        ProcessConfig
-          .load(defaults.copy(transport = None, readRoots = Some("/tmp")))
-          .map(_.readRoots) ==
-          terret.workspace.Workspace
-            .from("/tmp")
-            .map(root => zio.Chunk(root))
-            .left
-            .map(ProcessError.Workspace(_)),
+        reads.map(_.readRoots.map(_.path)) == Right(Chunk(dir)),
+        reads.map(_.writeRoots) == Right(Chunk.empty),
+      )
+    },
+    test("configured roots reject controls before trimming and populated CSV rejects empty components") {
+      val base  = defaults.copy(transport = None)
+      val cases = Chunk(
+        (base.copy(root = Some("/tmp/root\n")), "terret.root"),
+        (base.copy(readRoots = Some("\t/tmp/root")), "terret.readRoots"),
+        (base.copy(writeRoots = Some("/tmp/root\u007f")), "terret.writeRoots"),
+        (base.copy(writeRoots = Some("/tmp/root\u0000")), "terret.writeRoots"),
+        (base.copy(readRoots = Some("/tmp/root,,/tmp/other")), "terret.readRoots"),
+        (base.copy(writeRoots = Some("/tmp/root,")), "terret.writeRoots"),
+        (base.copy(readRoots = Some(",/tmp/root")), "terret.readRoots"),
+        (base.copy(writeRoots = Some("/tmp/root, ,/tmp/other")), "terret.writeRoots"),
+      )
+      ZIO
+        .foreach(cases) { (raw, setting) =>
+          ProcessConfig.load(raw).either.map(result => assertTrue(result.left.exists(_.render.contains(setting))))
+        }
+        .map(results => results.foldLeft(assertTrue(true))(_ && _))
+    },
+    test("unset and intentionally empty root lists stay empty") {
+      for
+        unset <- ProcessConfig.load(defaults.copy(transport = None))
+        empty <- ProcessConfig.load(defaults.copy(transport = None, readRoots = Some(""), writeRoots = Some("   ")))
+      yield assertTrue(
+        unset.readRoots.isEmpty,
+        unset.writeRoots.isEmpty,
+        empty.readRoots.isEmpty,
+        empty.writeRoots.isEmpty,
+      )
+    },
+    test("root validation fails on cycles and retains valid aliases without caching their targets") {
+      ZIO.scoped {
+        for
+          dir   <- scratch("process-roots")
+          paths <- ZIO.attempt {
+            val root   = dir.toAbsolutePath
+            val target = Files.createDirectory(root.resolve("real"))
+            val alias  = Files.createSymbolicLink(root.resolve("alias"), target)
+            val cycle  = Files.createSymbolicLink(root.resolve("cycle"), Path.of("cycle"))
+            (alias, cycle)
+          }
+          (alias, cycle) = paths
+          base           = defaults.copy(transport = None)
+          loaded <- ProcessConfig.load(
+            base.copy(root = Some(alias.toString), readRoots = Some(alias.toString), writeRoots = Some(alias.toString))
+          )
+          failed <- ProcessConfig.load(base.copy(root = Some(cycle.toString), state = Some("relative"))).either
+          _      <- ZIO.attempt {
+            Files.delete(alias)
+            Files.createSymbolicLink(alias, cycle)
+          }
+          changed <- ProcessConfig.load(base.copy(writeRoots = Some(alias.toString))).either
+        yield assertTrue(
+          loaded.root.map(_.path).contains(alias),
+          loaded.readRoots.map(_.path) == Chunk(alias),
+          loaded.writeRoots.map(_.path) == Chunk(alias),
+          failed.left.exists(error => error.render.contains("terret.root") && error.render.contains(cycle.toString)),
+          changed.left.exists(_.render.contains("terret.writeRoots")),
+        )
+      }
+    },
+    test("startup rejects a root beneath a regular file for every root setting") {
+      ZIO.scoped {
+        for
+          dir  <- scratch("process-file-prefix")
+          file <- ZIO.attemptBlocking {
+            Files.writeString(dir.resolve(".gitconfig"), "").toRealPath()
+          }
+          invalid = file.resolve("missing/child").toString
+          base    = defaults.copy(transport = None)
+          cases   = Chunk(
+            (base.copy(root = Some(invalid)), RootSetting.Root),
+            (base.copy(readRoots = Some(invalid)), RootSetting.ReadRoots),
+            (base.copy(writeRoots = Some(invalid)), RootSetting.WriteRoots),
+          )
+          results <- ZIO.foreach(cases) { (raw, setting) =>
+            ProcessConfig.load(raw).either.map { result =>
+              assertTrue(result == Left(ProcessError.Root(setting, terret.grok.RootPathError.NotDirectory(file))))
+            }
+          }
+        yield results.foldLeft(assertTrue(true))(_ && _)
+      }
+    },
+    test("startup rejects a link target that traverses a regular file before parent traversal") {
+      ZIO.scoped {
+        for
+          dir   <- scratch("process-link-parent")
+          paths <- ZIO.attemptBlocking {
+            val root  = dir.toRealPath()
+            val file  = Files.writeString(root.resolve("regular-file"), "")
+            val alias = Files.createSymbolicLink(root.resolve("alias"), Path.of("regular-file/../future"))
+            (file, alias)
+          }
+          (file, alias) = paths
+          base          = defaults.copy(transport = None)
+          cases         = Chunk(
+            (base.copy(root = Some(alias.toString)), RootSetting.Root),
+            (base.copy(readRoots = Some(alias.toString)), RootSetting.ReadRoots),
+            (base.copy(writeRoots = Some(alias.toString)), RootSetting.WriteRoots),
+          )
+          results <- ZIO.foreach(cases) { (raw, setting) =>
+            ProcessConfig.load(raw).either.map { result =>
+              assertTrue(result == Left(ProcessError.Root(setting, terret.grok.RootPathError.NotDirectory(file))))
+            }
+          }
+        yield results.foldLeft(assertTrue(true))(_ && _)
+      }
+    },
+    test("startup rejects aliases that skip search permission through dot or parent traversal") {
+      ZIO.scoped {
+        for
+          dir   <- scratch("process-search-permission")
+          paths <- ZIO.attemptBlocking {
+            val root    = dir.toRealPath()
+            val blocked = Files.createDirectory(root.resolve("blocked"))
+            Files.createDirectory(root.resolve("granted"))
+            val parent = Files.createSymbolicLink(root.resolve("parent"), Path.of("blocked/../granted"))
+            val dot    = Files.createSymbolicLink(root.resolve("dot"), Path.of("blocked/."))
+            (blocked, parent, dot)
+          }
+          (blocked, parent, dot) = paths
+          _ <- ZIO.acquireRelease(
+            ZIO.attemptBlocking {
+              val permissions = Files.getPosixFilePermissions(blocked)
+              Files.setPosixFilePermissions(blocked, PosixFilePermissions.fromString("r--------"))
+              permissions
+            }
+          )(permissions => ZIO.attemptBlocking(Files.setPosixFilePermissions(blocked, permissions)).orDie)
+          base = defaults.copy(transport = None)
+          results <- ZIO.foreach(Chunk((parent, blocked.resolve("..")), (dot, blocked.resolve(".")))) {
+            (alias, denied) =>
+              val cases = Chunk(
+                (base.copy(root = Some(alias.toString)), RootSetting.Root),
+                (base.copy(readRoots = Some(alias.toString)), RootSetting.ReadRoots),
+                (base.copy(writeRoots = Some(alias.toString)), RootSetting.WriteRoots),
+              )
+              ZIO.foreach(cases) { (raw, setting) =>
+                ProcessConfig.load(raw).either.map { result =>
+                  assertTrue(result == Left(ProcessError.Root(setting, terret.grok.RootPathError.AccessDenied(denied))))
+                }
+              }
+          }
+        yield results.flatten.foldLeft(assertTrue(true))(_ && _)
+      }
+    },
+    test("all root settings reject aliases whose resolved spelling contains controls") {
+      ZIO.scoped {
+        for
+          dir   <- scratch("process-root-controls")
+          paths <- ZIO.attemptBlocking {
+            val root   = dir.toRealPath()
+            val target = Files.createDirectory(root.resolve("control\n"))
+            val alias  = Files.createSymbolicLink(root.resolve("alias"), target)
+            (alias, target.toRealPath())
+          }
+          (alias, target) = paths
+          base            = defaults.copy(transport = None)
+          cases           = Chunk(
+            (base.copy(root = Some(alias.toString)), RootSetting.Root),
+            (base.copy(readRoots = Some(alias.toString)), RootSetting.ReadRoots),
+            (base.copy(writeRoots = Some(alias.toString)), RootSetting.WriteRoots),
+          )
+          results <- ZIO.foreach(cases) { (raw, setting) =>
+            ProcessConfig.load(raw).either.map { result =>
+              assertTrue(
+                result == Left(
+                  ProcessError.Root(
+                    setting,
+                    terret.grok.RootPathError.InvalidResolved(target.toString, terret.grok.AbsPathError.Illegal),
+                  )
+                )
+              )
+            }
+          }
+        yield results.foldLeft(assertTrue(true))(_ && _)
+      }
+    },
+    test("a write root is readable, normalized, and not duplicated") {
+      for
+        dir <- scratch("process-readable-roots")
+        read  = dir.resolve("r")
+        write = dir.resolve("w")
+        both <- ProcessConfig
+          .load(
+            defaults.copy(transport = None, readRoots = Some(read.toString), writeRoots = Some(write.toString))
+          )
+          .either
+        same <- ProcessConfig
+          .load(
+            defaults.copy(transport = None, readRoots = Some(write.toString), writeRoots = Some(write.toString))
+          )
+          .either
+        normalized <- ProcessConfig
+          .load(
+            defaults.copy(transport = None, writeRoots = Some(dir.resolve("foo/../bar").toString))
+          )
+          .either
+        tilde <- ProcessConfig.load(defaults.copy(transport = None, root = Some("~/.grok"))).either
+      yield assertTrue(
+        both.map(_.readRoots.map(_.path)) == Right(Chunk(read, write)),
+        both.map(_.writeRoots.map(_.path)) == Right(Chunk(write)),
+        same.map(_.readRoots.map(_.path)) == Right(Chunk(write)),
+        same.map(_.writeRoots.map(_.path)) == Right(Chunk(write)),
+        normalized.map(_.readRoots.map(_.path)) == Right(Chunk(dir.resolve("bar"))),
+        normalized.map(_.writeRoots.map(_.path)) == Right(Chunk(dir.resolve("bar"))),
+        tilde == Left(
+          ProcessError.Root(
+            RootSetting.Root,
+            terret.grok.RootPathError.InvalidLiteral("~/.grok", terret.grok.AbsPathError.NotAbsolute),
+          )
+        ),
       )
     },
     test("an empty version and a relative root are refused") {
-      val empty    = ProcessConfig.load(defaults.copy(version = ""))
-      val relative = ProcessConfig.load(defaults.copy(root = Some("work")))
-      assertTrue(
+      for
+        empty    <- ProcessConfig.load(defaults.copy(version = "")).either
+        relative <- ProcessConfig.load(defaults.copy(root = Some("work"))).either
+      yield assertTrue(
         empty == Left(ProcessError.Version),
         relative == Left(
-          ProcessError.Workspace(
-            terret.workspace.WorkspaceError.Relative("work")
+          ProcessError.Root(
+            RootSetting.Root,
+            terret.grok.RootPathError.InvalidLiteral("work", terret.grok.AbsPathError.NotAbsolute),
           )
         ),
       )
     },
     test("terret.grok.config selects the model file") {
-      val stdio    = defaults.copy(transport = None)
-      val selected = ProcessConfig.load(
-        stdio.copy(grokConfig = Some("/var/terret/grok.toml"))
-      )
-      val empty      = ProcessConfig.load(stdio.copy(grokConfig = Some("")))
+      val stdio      = defaults.copy(transport = None)
       val overridden = ZIO
         .config(ProcessConfig.raw)
         .mapError(ProcessError.Config(_))
-        .flatMap(raw => ZIO.fromEither(ProcessConfig.load(raw)))
+        .flatMap(raw => ProcessConfig.load(raw))
         .withConfigProvider(
           ConfigProvider.fromMap(
             Map("terret.grok.config" -> "/var/terret/grok.toml")
           )
         )
-      for chosen <- overridden
+      for
+        selected <- ProcessConfig.load(stdio.copy(grokConfig = Some("/var/terret/grok.toml"))).either
+        empty    <- ProcessConfig.load(stdio.copy(grokConfig = Some(""))).either
+        chosen   <- overridden
       yield assertTrue(
         selected.map(_.grokConfig) == Right(
           java.nio.file.Path.of("/var/terret/grok.toml")
@@ -206,86 +456,65 @@ object ProcessSpec extends ZIOSpecDefault:
     test(
       "journal limit must be positive, and access is team, audience, and owner or none"
     ) {
-      val open = ProcessConfig.load(defaults.copy(transport = None))
-      val zero =
-        ProcessConfig.load(defaults.copy(transport = None, journalLimit = 0))
-      val half = ProcessConfig.load(
-        defaults.copy(
-          transport = None,
-          accessTeam = Some("example.cloudflareaccess.com"),
-        )
-      )
-      val pair = ProcessConfig.load(
-        defaults.copy(
-          transport = None,
-          accessTeam = Some("example.cloudflareaccess.com"),
-          accessAudience = Some("aud"),
-        )
-      )
-      val bad = ProcessConfig.load(
-        defaults.copy(
-          transport = None,
-          accessTeam = Some("https://example.cloudflareaccess.com"),
-          accessAudience = Some("aud"),
-          accessOwner = Some("owner@example.com"),
-        )
-      )
-      val enabled = ProcessConfig.load(
-        defaults.copy(
-          transport = None,
-          journalLimit = 128,
-          accessTeam = Some("example.cloudflareaccess.com"),
-          accessAudience = Some("aud"),
-          accessOwner = Some("owner@example.com"),
-        )
-      )
-      val spaced = ProcessConfig.load(
-        defaults.copy(
-          transport = None,
-          accessTeam = Some("example.cloudflareaccess.com"),
-          accessAudience = Some("two words"),
-          accessOwner = Some("owner@example.com"),
-        )
-      )
-      val mailbox = ProcessConfig.load(
-        defaults.copy(
-          transport = None,
-          accessTeam = Some("example.cloudflareaccess.com"),
-          accessAudience = Some("aud"),
-          accessOwner = Some("not-an-email"),
-        )
-      )
-      assertTrue(
-        open.map(_.journal.limit) == Right(4096),
-        open.map(_.access) == Right(None),
-        zero == Left(
-          ProcessError.Journal(
-            terret.transcript.JournalBoundError.NonPositive(0)
+      for
+        open <- ProcessConfig.load(defaults.copy(transport = None)).either
+        zero <- ProcessConfig.load(defaults.copy(transport = None, journalLimit = 0)).either
+        half <- ProcessConfig
+          .load(
+            defaults.copy(transport = None, accessTeam = Some("example.cloudflareaccess.com"))
           )
-        ),
-        half == Left(ProcessError.Access(AccessConfigError.Incomplete)),
-      ) &&
-      assertTrue(
-        pair == Left(ProcessError.Access(AccessConfigError.Incomplete)),
-        bad == Left(ProcessError.Access(AccessConfigError.Team)),
-        spaced == Left(ProcessError.Access(AccessConfigError.Audience)),
-        mailbox == Left(ProcessError.Access(AccessConfigError.Owner)),
-      ) &&
-      assertTrue(
-        enabled.map(_.journal.limit) == Right(128),
-        enabled.map(_.access.map(_.team.value)) == Right(
-          Some("example.cloudflareaccess.com")
-        ),
-        enabled.map(_.access.map(_.audience.value)) == Right(Some("aud")),
-        enabled.map(_.access.map(_.owner.value)) == Right(
-          Some("owner@example.com")
-        ),
-      ) &&
-      assertTrue(
-        enabled.map(_.access.map(_.port)) == Right(
-          Some(AccessConfig.TunnelPort)
-        ),
-        ProcessConfig
+          .either
+        pair <- ProcessConfig
+          .load(
+            defaults.copy(
+              transport = None,
+              accessTeam = Some("example.cloudflareaccess.com"),
+              accessAudience = Some("aud"),
+            )
+          )
+          .either
+        bad <- ProcessConfig
+          .load(
+            defaults.copy(
+              transport = None,
+              accessTeam = Some("https://example.cloudflareaccess.com"),
+              accessAudience = Some("aud"),
+              accessOwner = Some("owner@example.com"),
+            )
+          )
+          .either
+        enabled <- ProcessConfig
+          .load(
+            defaults.copy(
+              transport = None,
+              journalLimit = 128,
+              accessTeam = Some("example.cloudflareaccess.com"),
+              accessAudience = Some("aud"),
+              accessOwner = Some("owner@example.com"),
+            )
+          )
+          .either
+        spaced <- ProcessConfig
+          .load(
+            defaults.copy(
+              transport = None,
+              accessTeam = Some("example.cloudflareaccess.com"),
+              accessAudience = Some("two words"),
+              accessOwner = Some("owner@example.com"),
+            )
+          )
+          .either
+        mailbox <- ProcessConfig
+          .load(
+            defaults.copy(
+              transport = None,
+              accessTeam = Some("example.cloudflareaccess.com"),
+              accessAudience = Some("aud"),
+              accessOwner = Some("not-an-email"),
+            )
+          )
+          .either
+        samePort <- ProcessConfig
           .load(
             defaults.copy(
               transport = None,
@@ -295,14 +524,44 @@ object ProcessSpec extends ZIOSpecDefault:
               accessPort = Some(8080),
             )
           )
-          .left
-          .exists(_.render.contains("8080")),
-        !ProcessError
-          .Journal(terret.transcript.JournalBoundError.NonPositive(-3))
-          .render
-          .contains("secret"),
-        !ProcessError.Access(AccessConfigError.Owner).render.contains("@"),
-      )
+          .either
+      yield assertTrue(
+        open.map(_.journal.limit) == Right(4096),
+        open.map(_.access) == Right(None),
+        zero == Left(
+          ProcessError.Journal(
+            terret.transcript.JournalBoundError.NonPositive(0)
+          )
+        ),
+        half == Left(ProcessError.Access(AccessConfigError.Incomplete)),
+      ) &&
+        assertTrue(
+          pair == Left(ProcessError.Access(AccessConfigError.Incomplete)),
+          bad == Left(ProcessError.Access(AccessConfigError.Team)),
+          spaced == Left(ProcessError.Access(AccessConfigError.Audience)),
+          mailbox == Left(ProcessError.Access(AccessConfigError.Owner)),
+        ) &&
+        assertTrue(
+          enabled.map(_.journal.limit) == Right(128),
+          enabled.map(_.access.map(_.team.value)) == Right(
+            Some("example.cloudflareaccess.com")
+          ),
+          enabled.map(_.access.map(_.audience.value)) == Right(Some("aud")),
+          enabled.map(_.access.map(_.owner.value)) == Right(
+            Some("owner@example.com")
+          ),
+        ) &&
+        assertTrue(
+          enabled.map(_.access.map(_.port)) == Right(
+            Some(AccessConfig.TunnelPort)
+          ),
+          samePort.left.exists(_.render.contains("8080")),
+          !ProcessError
+            .Journal(terret.transcript.JournalBoundError.NonPositive(-3))
+            .render
+            .contains("secret"),
+          !ProcessError.Access(AccessConfigError.Owner).render.contains("@"),
+        )
     },
     test("subscriptions sit beside the pid file") {
       assertTrue(
@@ -343,6 +602,7 @@ object ProcessSpec extends ZIOSpecDefault:
           status == Right(
             Set(
               "open",
+              "remove_worktree",
               "run",
               "status",
               "resume",
@@ -446,6 +706,7 @@ object ProcessSpec extends ZIOSpecDefault:
           mcp == Right(
             Set(
               "open",
+              "remove_worktree",
               "run",
               "status",
               "resume",
@@ -589,6 +850,59 @@ object ProcessSpec extends ZIOSpecDefault:
             .Key(KeyError.Exposed)
             .render == "key file must be mode 600",
           !ProcessError.Key(KeyError.Exposed).render.contains(HttpSecret),
+        )
+      }
+    },
+    test("HTTP gates remove_worktree on the configured MCP key and has no direct removal route") {
+      ZIO.scoped {
+        for
+          memory <- InMemory.make(Script.echo)
+          terret <- Terret.make(memory, TerretConfig.closed, Hooks.identity)
+          key    <- ZIO.fromOption(EventsKey.from(HttpSecret))
+          served <- ZIO.fromEither(TerretMcp.served(terret, "test", key = Some(key)))
+          tool   <- ZIO.fromEither(ToolName.from("remove_worktree"))
+          args = Json.Obj(
+            "repository" -> Json.Str("/work/repo"),
+            "workspace"  -> Json.Str("/checkouts/repo/feature"),
+            "force"      -> Json.Bool(true),
+          )
+          id   = RequestId.Num(1)
+          call = Request
+            .post("/mcp", Body.json(Message.stateless(id, ClientRequest.CallTool(tool, args)).json.toJson))
+            .withHeader("Content-Type", "application/json")
+            .withHeader(Http.ProtocolHeader, ProtocolVersion.Current.value)
+            .withHeader(Http.MethodHeader, Methods.CallTool)
+            .withHeader(Http.NameHeader, tool.value)
+            .withHeader("Accept", "application/json")
+          direct = Request
+            .post("/worktrees/remove", Body.json(args.toJson))
+            .withHeader("Content-Type", "application/json")
+          routes = Ingress.local(served.routes, key)
+          responses <- (for
+            missing <- routes(call)
+            wrong   <- routes(call.withHeader(EventsKey.Header, WrongSecret))
+            granted <- routes(call.withHeader(EventsKey.Header, HttpSecret))
+            absent  <- routes(direct)
+          yield (missing, wrong, granted, absent)).provide(
+            served.mcp.eventsLayer,
+            WebhookTransport.unavailable,
+            Milestones.live,
+            AccessGate.open,
+            AuthLog.live,
+          )
+          (missing, wrong, granted, absent) = responses
+          text <- granted.body.utf8
+          reached = text.fromJson[Json].toOption.flatMap(json => Message.decode(json).toOption).exists {
+            case Message.Result(`id`, body) =>
+              body.get("isError").contains(Json.Bool(true)) && body.get("structuredContent").isDefined
+            case _ => false
+          }
+        yield assertTrue(
+          missing.status == Status.Unauthorized,
+          wrong.status == Status.Unauthorized,
+          granted.status == Status.Ok,
+          reached,
+          absent.status == Status.NotFound,
         )
       }
     },
@@ -808,12 +1122,10 @@ object ProcessSpec extends ZIOSpecDefault:
 
   private def scratch(prefix: String): ZIO[Scope, Throwable, Path] =
     ZIO.acquireRelease(
-      ZIO.attempt {
-        val root = Path.of("target")
-        Files.createDirectories(root)
-        Files.createTempDirectory(root, prefix)
+      ZIO.attemptBlocking {
+        Files.createTempDirectory(WritableTmp.directory(), prefix).toAbsolutePath.normalize
       }
-    )(root => ZIO.attempt(deleteTree(root)).ignore)
+    )(root => ZIO.attemptBlocking(deleteTree(root)).ignore)
 
   private def keyFile(dir: Path, mode: String): ZIO[Any, Throwable, KeySource] =
     ZIO.attempt {

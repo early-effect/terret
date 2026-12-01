@@ -50,11 +50,11 @@ enum GhProblem:
     case Lookup(detail)     => GhProblem.told("refusing to push because branch protection could not be checked", detail)
     case Unresolved(detail) =>
       GhProblem.told("refusing to push because the GitHub repository lookup failed", detail)
-    case Formatted          => "output had terminal formatting"
-    case Repo               => "refusing to push because the GitHub repository is not configured"
-    case Origin             => "the session origin could not be determined"
-    case NotAllowed         => "the session repository is not allowed"
-    case Sha                => "commit sha is not valid"
+    case Formatted  => "output had terminal formatting"
+    case Repo       => "refusing to push because the GitHub repository is not configured"
+    case Origin     => "the session origin could not be determined"
+    case NotAllowed => "the session repository is not allowed"
+    case Sha        => "commit sha is not valid"
 end GhProblem
 
 object GhProblem:

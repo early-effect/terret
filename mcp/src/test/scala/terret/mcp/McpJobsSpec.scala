@@ -1,6 +1,7 @@
 package terret.mcp
 
 import heddle.{Body, LinePipe, Request, Response, Status}
+import heddle.http.header.Headers
 import heddle.mcp.Mcp
 import heddle.mcp.events.{Events, WebhookTransport}
 import heddle.mcp.protocol.{
@@ -39,9 +40,11 @@ import terret.find.{
   ToolRef,
   Withheld,
 }
+import terret.git.{SessionWorktree, WorktreeRequest, WorktreeRoot}
 import terret.github.{Gh, GhAccess, GhCommand, GhGrant, GhOp, PushGit, PushResult}
 import terret.session.SessionId
 import terret.permission.{Permission, PermissionPolicy}
+import terret.proc.ChildEnv
 import terret.workspace.Workspace
 import zio.json.*
 import zio.json.ast.Json
@@ -50,9 +53,14 @@ import zio.test.*
 import zio.durationInt
 import zio.{Chunk, IO, Promise, Queue, Ref, Scope, UIO, ZIO, ZLayer}
 
+import java.io.IOException
+import java.nio.file.{Files, Path}
+import scala.jdk.CollectionConverters.*
+
 object McpJobsSpec extends ZIOSpecDefault:
   private val jobs = Set(
     "open",
+    "remove_worktree",
     "run",
     "status",
     "resume",
@@ -411,7 +419,7 @@ object McpJobsSpec extends ZIOSpecDefault:
       val job     = OpenJob("/work", Chunk.empty)
       val decoded = job.toJsonAST match
         case Right(obj: Json.Obj) =>
-          Json.Obj(obj.fields.filter((name, _) => name != "model")).toJson.fromJson[OpenJob]
+          Json.Obj(obj.fields.filter((name, _) => name != "model" && name != "worktree")).toJson.fromJson[OpenJob]
         case Right(other) => Left(other.toJson)
         case Left(error)  => Left(error)
       val opened = Opened("s", Chunk.empty, Chunk.empty, WireState.Open, Some("grok-4.7"))
@@ -420,7 +428,95 @@ object McpJobsSpec extends ZIOSpecDefault:
         opened.toJson.fromJson[Opened] == Right(opened),
         JobFailure.from(TerretError.Models(CatalogError.Malformed("/var/terret/grok.toml", 3))) ==
           JobFailure.ModelsMalformed("/var/terret/grok.toml", 3),
+        JobFailure.from(TerretError.Worktree(terret.git.WorktreeError.Protected)) ==
+          JobFailure.WorktreeRefused(WireWorktree.Protected),
+        JobFailure.from(TerretError.Worktree(terret.git.WorktreeError.Failed)) == JobFailure.WorktreeFailed,
       )
+    },
+    test("a worktree name that is not a ref is refused") {
+      hosted(Script.echo) { (_, host) =>
+        for refused <- host.call(
+            "open",
+            OpenJob("/work", Chunk(Permission.ReadWorkspace), None, Some(OpenWorktree("-rf", "main"))),
+          )
+        yield assertTrue(failure(refused) == Right(JobFailure.WorktreeRefused(WireWorktree.BadBranch)))
+      }
+    },
+    test("a worktree without a configured root is refused") {
+      hosted(Script.echo) { (_, host) =>
+        for refused <- host.call(
+            "open",
+            OpenJob("/work", Chunk(Permission.ReadWorkspace), None, Some(OpenWorktree("feature", "main"))),
+          )
+        yield assertTrue(failure(refused) == Right(JobFailure.WorktreeRefused(WireWorktree.NoRoot)))
+      }
+    },
+    test("raw remove_worktree preserves the checkout without the configured key and removes it with the key") {
+      ZIO.scoped {
+        for
+          scratch <- ZIO.acquireRelease(worktreeScratch)(deleteTree)
+          project <- fileIO(Files.createDirectory(scratch.resolve("project")))
+          repo    <- fileIO(Files.createDirectory(project.resolve("demo")))
+          _       <- git(repo, "init", "-q", "-b", "main", "--template=")
+          _       <- fileIO(Files.writeString(repo.resolve("a.txt"), "original\n"))
+          _       <- git(repo, "add", "a.txt")
+          _       <- git(
+            repo,
+            "-c",
+            "user.name=Russ White",
+            "-c",
+            "user.email=356303+russwyte@users.noreply.github.com",
+            "commit",
+            "-qm",
+            "init",
+          )
+          root    <- ZIO.fromEither(Workspace.from(project.toString))
+          managed <- ZIO.fromEither(WorktreeRoot.from(scratch.resolve("checkouts").toString))
+          target  <- SessionWorktree.open(Some(project), managed, repo, WorktreeRequest("feature", "main"))
+          memory  <- InMemory.make(Script.echo)
+          terret  <- Terret.make(memory, TerretConfig(PermissionPolicy.Closed, Some(root), managed), Hooks.identity)
+          secret = "remove-worktree-test-key"
+          keyed   <- ZIO.fromEither(TerretMcp.mcp(terret, "test", key = EventsKey.from(secret)))
+          unkeyed <- ZIO.fromEither(TerretMcp.mcp(terret, "test"))
+          args    <- ZIO.fromEither(asObj(RemoveWorktreeJob(repo.toString, target.toString))).mapError(Fail.Decode(_))
+          call    = Message.stateless(RequestId.Num(1), ClientRequest.CallTool(ToolName("remove_worktree"), args)).json
+          headers = Headers.empty.add(EventsKey.Header, secret)
+          list    = Message.stateless(RequestId.Num(2), ClientRequest.ListTools(None)).json
+          listed <- rawResult(unkeyed, list, Headers.empty)
+          denied <- ZIO.foreach(
+            Chunk(
+              (keyed, Headers.empty),
+              (keyed, Headers.empty.add(EventsKey.Header, "wrong")),
+              (unkeyed, headers),
+            )
+          ) { (mcp, presented) =>
+            for
+              reply <- rawResult(mcp, call, presented)
+              file  <- fileIO(Files.readString(target.resolve("a.txt")))
+            yield assertTrue(
+              reply.get("isError").contains(Json.Bool(true)),
+              reply.get("structuredContent").isEmpty,
+              file == "original\n",
+            )
+          }
+          removed <- rawResult(keyed, call, headers)
+          exists  <- fileIO(Files.exists(target))
+        yield assertTrue(
+          toolNames(listed).contains("remove_worktree"),
+          structured(removed).flatMap(_.as[RemovedWorktree]) == Right(RemovedWorktree(target.toString)),
+          !exists,
+        ) && denied.foldLeft(assertTrue(true))(_ && _)
+      }
+    },
+    test("trusted stdio remove_worktree accepts an omitted force and returns a typed refusal without a root") {
+      hosted(Script.echo) { (_, host) =>
+        val args = Json.Obj("repository" -> Json.Str("/work/repo"), "workspace" -> Json.Str("/checkouts/repo/feature"))
+        for refused <- host.call("remove_worktree", args)
+        yield assertTrue(
+          refused.result.get("isError").contains(Json.Bool(true)),
+          failure(refused) == Right(JobFailure.WorktreeRefused(WireWorktree.NoRoot)),
+        )
+      }
     },
     test("call refuses a missing server, an ungranted tool, and a seed before the runner") {
       for
@@ -678,6 +774,8 @@ object McpJobsSpec extends ZIOSpecDefault:
       case _: WireEvent.SessionResumed => "SessionResumed"
       case _: WireEvent.SessionOpened  => "SessionOpened"
       case _: WireEvent.Pushed         => "Pushed"
+      case _: WireEvent.Stalled        => "Stalled"
+      case _: WireEvent.Progress       => "Progress"
       case _: WireEvent.Activity       => "Activity"
 
   private def awaitEvent(queue: Queue[Message], id: String, kind: String): UIO[Unit] =
@@ -783,6 +881,43 @@ object McpJobsSpec extends ZIOSpecDefault:
           }
       (access, searching)
 
+  private def fileIO[A](effect: => A): IO[IOException, A] =
+    ZIO.attemptBlocking(effect).refineToOrDie[IOException]
+
+  private def worktreeScratch: IO[IOException, Path] =
+    fileIO(Files.createTempDirectory(Files.createDirectories(Path.of("target")), "mcp-worktree").toRealPath())
+
+  private def deleteTree(root: Path): UIO[Unit] =
+    fileIO {
+      val paths = Files.walk(root)
+      try paths.iterator.asScala.toVector.sortBy(_.getNameCount).reverse.foreach(Files.delete(_))
+      finally paths.close()
+    }.orDie
+
+  private def git(repo: Path, args: String*): IO[Fail, Unit] =
+    val start = fileIO {
+      val builder = new ProcessBuilder((Seq("git", "-C", repo.toString) ++ args)*)
+      val env     = builder.environment()
+      ChildEnv.replace(env, ChildEnv.gitConfig ++ Option(env.get("PATH")).map("PATH" -> _))
+      builder.redirectOutput(ProcessBuilder.Redirect.DISCARD).redirectError(ProcessBuilder.Redirect.INHERIT).start()
+    }.mapError(Fail.Failed(_))
+    ZIO.scoped {
+      ZIO.acquireRelease(start)(process => ZIO.attemptBlocking(process.destroyForcibly().waitFor()).ignore).flatMap {
+        process =>
+          ZIO.attemptBlockingInterrupt(process.waitFor()).mapError(Fail.Failed(_)).flatMap { code =>
+            ZIO.fail(Fail.Git(args.mkString(" "), code)).unless(code == 0).unit
+          }
+      }
+    }
+
+  private def rawResult(mcp: Mcp[Env], message: Json, headers: Headers): ZIO[Scope, Fail, Json.Obj] =
+    supply(mcp)(mcp.handle(message, headers)).flatMap { response =>
+      response.flatMap(json => Message.decode(json).toOption) match
+        case Some(Message.Result(_, body)) => ZIO.succeed(body)
+        case Some(other)                   => ZIO.fail(Fail.Unexpected(other))
+        case None                          => ZIO.fail(Fail.Undecodable)
+    }
+
   private def hosted(
       script: Script,
       config: TerretConfig = TerretConfig.closed,
@@ -796,8 +931,13 @@ object McpJobsSpec extends ZIOSpecDefault:
       for
         memory <- InMemory.make(script)
         terret <- Terret.make(memory, config, Hooks.identity, catalog = catalog)
-        mcp    <- ZIO.fromEither(TerretMcp.mcp(terret, "test", gh = gh, access = access)).mapError(Fail.Build(_))
-        pipes  <- LinePipe.connected
+        mcp    <- ZIO
+          .fromEither(
+            TerretMcp
+              .mcp(terret, "test", gh = gh, access = access, removalAccess = TerretMcp.RemovalAccess.TrustedStdio)
+          )
+          .mapError(Fail.Build(_))
+        pipes <- LinePipe.connected
         (client, remote) = pipes
         fiber  <- supply(mcp)(mcp.stdio(remote)).forkScoped
         host   <- Host.make(client)
@@ -999,4 +1139,5 @@ object McpJobsSpec extends ZIOSpecDefault:
     case BadTool(name: String)
     case Http(response: Response)
     case Failed(error: Throwable)
+    case Git(command: String, exitCode: Int)
 end McpJobsSpec

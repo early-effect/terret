@@ -3,16 +3,32 @@ package terret.docs
 import heddle.mcp.events.VerificationPolicy
 import specular.*
 import terret.app.ProcessConfig
+import terret.config.CommandBudget
+import terret.event.Event
 import terret.mcp.EventPolicy
-import zio.durationInt
+import terret.milestone.{MilestoneKind, Milestones, Notice}
+import zio.{Chunk, durationInt}
 import zio.test.*
+
+import java.time.Instant
 
 /** Milestones, activity, follow, the journal, and webhook TTL. */
 object Events extends DocSpec:
   def doc = page("Events")(
     md"""
-`session.milestone` is the short list: a turn, a commit, a push, a pull-request state, an error,
-or a wait. A tool call and a test line are not milestones.
+`session.milestone` is the short list a webhook relays. A turn starts and finishes. A commit, a
+push, and a pull-request state come from finished tool output. `ask_user_question` is
+`WaitingOnPermission`. A sandbox or policy refusal is `Refused` and names the path or the command.
+A finished `histos`, `sbt`, `test`, or `compile` command is `CommandFinished`, with the exit code
+and one line of its result. Any non-zero exit is `CommandFailed`, so a failed build is both. An
+ordinary tool call is not a milestone. A notice never carries file contents.
+
+`Progress` fires while a turn is still running, at most once per `terret.command.progress`
+(default 5 minutes), and only after that window had tool calls. The text names those calls, for
+example `reading NOTES.md, ran ./histos test`. A command shows its program and its subcommand.
+A later window does not repeat an earlier call. When output has not changed for
+`terret.command.stall` (default 10 minutes), and no terminal command is running, the milestone
+kind is `Stalled`, once, until output moves again.
 
 `session.activity` is the finer stream. Each fact has a stable id, a parent (the turn id
 `turn:<epoch>` or the tool call id), a kind, and the journal time. A tool update on that stream
@@ -42,6 +58,27 @@ and a longer one, including an unbounded ttl, is the cap. The event subscriber's
 Tokens, secret-shaped keys, and email addresses are replaced with `[redacted]` before an event
 leaves the process.
 """,
+    exampleValue(
+      Milestones.classify(Event.Stalled("turn output has not changed for 10 minutes", Instant.EPOCH))
+    ).assert { notes =>
+      assertTrue(
+        notes == Chunk(
+          Notice(MilestoneKind.Stalled, "turn output has not changed for 10 minutes", "stalled:0")
+        )
+      )
+    },
+    exampleValue(
+      Milestones.classify(Event.Progress("reading NOTES.md, ran ./histos test", Instant.EPOCH))
+    ).assert { notes =>
+      assertTrue(
+        notes == Chunk(
+          Notice(MilestoneKind.Progress, "reading NOTES.md, ran ./histos test", "progress:0")
+        )
+      )
+    },
+    exampleValue(CommandBudget.default).assert { budget =>
+      assertTrue(budget.stall == 10.minutes, budget.progress == 5.minutes)
+    },
     exampleValue(ProcessConfig.local.events).assert { events =>
       assertTrue(
         events == EventPolicy.terret,
@@ -52,4 +89,3 @@ leaves the process.
       )
     },
   )
-end Events

@@ -21,10 +21,11 @@ object DshTurn:
             if now.closed then ZIO.fail(None)
             else
               stdout.readLine.mapError(_ => Some(HarnessFailure.Protocol(ProtocolFault.Incomplete))).flatMap {
-                case None => finish(state, exit)
+                case None       => finish(state, exit)
                 case Some(line) =>
                   ZIO.fromEither(DshLine.parse(line)).mapError(fault => Some(HarnessFailure.Protocol(fault))).flatMap {
-                    notice => step(state, adopted, expected, notice).mapError(fault => Some(HarnessFailure.Protocol(fault)))
+                    notice =>
+                      step(state, adopted, expected, notice).mapError(fault => Some(HarnessFailure.Protocol(fault)))
                   }
               }
           }
@@ -39,15 +40,15 @@ object DshTurn:
       notice: DshNotice,
   ): IO[ProtocolFault, Chunk[Event]] =
     notice match
-      case DshNotice.Skip                    => ZIO.succeed(Chunk.empty)
-      case DshNotice.Session(id)             => adopt(adopted, expected, id).as(Chunk.empty)
-      case DshNotice.Thought(text)           => ZIO.succeed(Chunk(Event.Thought(text)))
-      case DshNotice.Assistant(text)         => ZIO.succeed(Chunk(Event.Assistant(text)))
-      case DshNotice.ToolStarted(call)       => learn(state, call)
+      case DshNotice.Skip                           => ZIO.succeed(Chunk.empty)
+      case DshNotice.Session(id)                    => adopt(adopted, expected, id).as(Chunk.empty)
+      case DshNotice.Thought(text)                  => ZIO.succeed(Chunk(Event.Thought(text)))
+      case DshNotice.Assistant(text)                => ZIO.succeed(Chunk(Event.Assistant(text)))
+      case DshNotice.ToolStarted(call)              => learn(state, call)
       case DshNotice.ToolResult(id, status, result) => recall(state, id, status, result)
-      case DshNotice.Turn(outcome)           => state.update(_.copy(outcome = Some(outcome))).as(Chunk.empty)
-      case DshNotice.Final(_)                => closeIfDecided(state)
-      case DshNotice.Failed                  => fail(state)
+      case DshNotice.Turn(outcome)                  => state.update(_.copy(outcome = Some(outcome))).as(Chunk.empty)
+      case DshNotice.Final(_)                       => closeIfDecided(state)
+      case DshNotice.Failed                         => fail(state)
 
   private def adopt(adopted: Ref[Option[String]], expected: Option[String], id: String): IO[ProtocolFault, Unit] =
     adopted.get.flatMap { have =>
@@ -57,9 +58,16 @@ object DshTurn:
     }
 
   private def learn(state: Ref[State], call: ToolCall): IO[ProtocolFault, Chunk[Event]] =
-    state.update(now => now.copy(names = now.names.updated(call.id.value, call.name))).as(Chunk(Event.ToolStarted(call)))
+    state
+      .update(now => now.copy(names = now.names.updated(call.id.value, call.name)))
+      .as(Chunk(Event.ToolStarted(call)))
 
-  private def recall(state: Ref[State], callId: String, status: String, result: String): IO[ProtocolFault, Chunk[Event]] =
+  private def recall(
+      state: Ref[State],
+      callId: String,
+      status: String,
+      result: String,
+  ): IO[ProtocolFault, Chunk[Event]] =
     state.get.map { now =>
       (now.names.get(callId), CallId.from(callId)) match
         case (Some(name), Right(id)) =>

@@ -51,7 +51,7 @@ object PrivateDir:
   /** Mode 0700 is the create mode. A later chmod is a window, and `toRealPath` would follow a swapped link. */
   private def accept(made: (Path, Path)): IO[PrivateDirError, Path] =
     val (parent, dir) = made
-    val checked =
+    val checked       =
       read(dir).flatMap { stat =>
         if sound(stat) && inside(parent, dir) then ZIO.succeed(dir)
         else ZIO.fail(PrivateDirError.Unavailable)

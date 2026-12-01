@@ -24,6 +24,7 @@ enum CacheDir:
       case CacheSbt    => Chunk(".cache", "sbt")
       case Ivy         => Chunk(".ivy2")
       case Maven       => Chunk(".m2")
+end CacheDir
 
 /** A cache directory that resolved inside home. Writability is decided with the profile, not here. */
 final case class CacheGrant(dir: CacheDir, root: AbsPath)
@@ -50,6 +51,7 @@ enum CacheSkip:
       case BadPath      => s"$name path is rejected"
       case Unreadable   => s"$name path is unreadable"
       case NotDirectory => s"$name is not a directory"
+end CacheSkip
 
 object CacheDir:
   val allowlist: Chunk[CacheDir] =
@@ -65,8 +67,8 @@ object CacheDir:
 
   /** Directories from `allowlist` that are real, strictly inside `home`, and not a symlink elsewhere.
     *
-    * `CacheDir.decide(home)` grants `home/.cache/coursier` when that directory is real. A missing directory is
-    * skipped. A link to another directory, including one inside `home`, is skipped. `.cache/sbt` covers `boot`.
+    * `CacheDir.decide(home)` grants `home/.cache/coursier` when that directory is real. A missing directory is skipped.
+    * A link to another directory, including one inside `home`, is skipped. `.cache/sbt` covers `boot`.
     */
   def decide(home: Path): UIO[Chunk[CacheGrant]] =
     if !home.isAbsolute then ZIO.logWarning("cache home is not absolute").as(Chunk.empty)
@@ -88,8 +90,8 @@ object CacheDir:
   private def one(home: Path, dir: CacheDir): UIO[Look] =
     ZIO
       .attemptBlocking(inspect(home, dir))
-      .refineOrDie {
-        case _: IOException | _: SecurityException | _: InvalidPathException => CacheSkip.Unreadable
+      .refineOrDie { case _: IOException | _: SecurityException | _: InvalidPathException =>
+        CacheSkip.Unreadable
       }
       .flatMap(ZIO.fromEither)
       .foldZIO(

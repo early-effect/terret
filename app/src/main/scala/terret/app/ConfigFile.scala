@@ -1,0 +1,171 @@
+package terret.app
+
+import com.typesafe.config.ConfigException
+import zio.config.typesafe.TypesafeConfigProvider
+import zio.{Chunk, Config, ConfigProvider, IO, ZIO}
+
+import java.nio.file.{Files, Path}
+
+/** Settings file. Read once at startup. There is no watcher.
+  *
+  * `--config`, then `TERRET_CONFIG`, then `home/.config/terret/terret.conf`. Environment variables override the file,
+  * and the file overrides the defaults. A missing default file is empty. A missing explicit path is an error. A path is
+  * absolute and normalized. A leading `~` is not expanded.
+  */
+object ConfigFile:
+  val EnvName  = "TERRET_CONFIG"
+  val FileName = "terret.conf"
+
+  final case class Loaded(process: ProcessConfig, service: ServiceConfig)
+
+  enum Source:
+    case Default(location: Path)
+    case Explicit(location: Path)
+
+    def path: Path = this match
+      case Default(location)  => location
+      case Explicit(location) => location
+  end Source
+
+  def defaultPath(home: Path): Path =
+    home.resolve(".config").resolve("terret").resolve(FileName).normalize
+
+  def source(flag: Option[String], env: Option[String], home: Path): Either[ConfigFileError, Source] =
+    flag.orElse(env) match
+      case Some(raw) => absolute(raw).map(Source.Explicit(_))
+      case None      =>
+        val path = defaultPath(home)
+        if path.isAbsolute then Right(Source.Default(path))
+        else Left(ConfigFileError.NotAbsolute(path.toString))
+
+  def load(flag: Option[String]): ZIO[Any, AppFailure, Loaded] =
+    zio.System
+      .env(EnvName)
+      .mapError(_ => AppFailure.Process(ProcessError.File(ConfigFileError.Env)))
+      .flatMap: named =>
+        loadFrom(flag, named.map(_.trim).filter(_.nonEmpty), homeDirectory)
+
+  def loadFrom(flag: Option[String], envPath: Option[String], home: Path): ZIO[Any, AppFailure, Loaded] =
+    ZIO.fromEither(source(flag, envPath, home)).mapError(fail).flatMap { chosen =>
+      open(chosen).mapError(fail).flatMap { file =>
+        val provider = file.getOrElse(ConfigProvider.fromMap(Map.empty[String, String]))
+        val chained  = ConfigProvider.fromEnv().orElse(provider)
+        val checked  = file.fold(ZIO.unit)(parsed => check(chosen.path, parsed))
+        checked.mapError(fail) *>
+          readProcess(chained).zipWith(readService(chained))(Loaded(_, _))
+      }
+    }
+
+  private def fail(error: ConfigFileError): AppFailure =
+    AppFailure.Process(ProcessError.File(error))
+
+  private def open(source: Source): IO[ConfigFileError, Option[ConfigProvider]] =
+    read(source.path).flatMap {
+      case None =>
+        source match
+          case Source.Default(_)     => ZIO.succeed(None)
+          case Source.Explicit(path) => ZIO.fail(ConfigFileError.Missing(path))
+      case Some(text) => hocon(source.path, text).map(Some(_))
+    }
+
+  private def read(path: Path): IO[ConfigFileError, Option[String]] =
+    ZIO.attemptBlocking(classify(path)).mapError(_ => ConfigFileError.Unreadable(path)).flatMap {
+      case Read.Missing     => ZIO.succeed(None)
+      case Read.Unusable    => ZIO.fail(ConfigFileError.Unreadable(path))
+      case Read.Text(value) => ZIO.succeed(Some(value))
+    }
+
+  private def classify(path: Path): Read =
+    if !Files.exists(path) then Read.Missing
+    else if !Files.isRegularFile(path) then Read.Unusable
+    else Read.Text(Files.readString(path))
+
+  private def hocon(path: Path, text: String): IO[ConfigFileError, ConfigProvider] =
+    ZIO.attempt(TypesafeConfigProvider.fromHoconString(text)).mapError(syntax(path, _))
+
+  private def syntax(path: Path, error: Throwable): ConfigFileError =
+    error match
+      case parsed: ConfigException => ConfigFileError.Syntax(path, message(parsed))
+      case other                   =>
+        Option(other.getCause) match
+          case Some(parsed: ConfigException) => ConfigFileError.Syntax(path, message(parsed))
+          case _                             => ConfigFileError.Unreadable(path)
+
+  private def message(error: ConfigException): String =
+    Option(error.getMessage).getOrElse("could not parse")
+
+  private def check(path: Path, provider: ConfigProvider): IO[ConfigFileError, Unit] =
+    accept(path, ProcessConfig.raw, provider) *> accept(path, ServiceConfig.raw, provider)
+
+  private def accept[A](path: Path, config: Config[A], provider: ConfigProvider): IO[ConfigFileError, Unit] =
+    ZIO.config(config).withConfigProvider(provider).mapError(error => malformed(path, error)).unit
+
+  private def malformed(path: Path, error: Config.Error): ConfigFileError =
+    ConfigFileError.Malformed(path, keyOf(error), detail(error))
+
+  private def keyOf(error: Config.Error): String =
+    paths(error).find(_.nonEmpty).map(_.mkString(".")).getOrElse("terret")
+
+  private def detail(error: Config.Error): String =
+    error match
+      case Config.Error.InvalidData(_, message)          => message
+      case Config.Error.MissingData(_, message)          => message
+      case Config.Error.Unsupported(_, message)          => message
+      case Config.Error.SourceUnavailable(_, message, _) => message
+      case Config.Error.And(left, _)                     => detail(left)
+      case Config.Error.Or(left, _)                      => detail(left)
+
+  private def paths(error: Config.Error): Chunk[Chunk[String]] =
+    error match
+      case Config.Error.And(left, right)              => paths(left) ++ paths(right)
+      case Config.Error.Or(left, right)               => paths(left) ++ paths(right)
+      case Config.Error.InvalidData(path, _)          => Chunk(path)
+      case Config.Error.MissingData(path, _)          => Chunk(path)
+      case Config.Error.SourceUnavailable(path, _, _) => Chunk(path)
+      case Config.Error.Unsupported(path, _)          => Chunk(path)
+
+  private def readProcess(provider: ConfigProvider): ZIO[Any, AppFailure, ProcessConfig] =
+    ZIO
+      .config(ProcessConfig.raw)
+      .withConfigProvider(provider)
+      .mapError(error => AppFailure.Process(ProcessError.Config(error)))
+      .flatMap(raw => ProcessConfig.load(raw).mapError(AppFailure.Process(_)))
+
+  private def readService(provider: ConfigProvider): ZIO[Any, AppFailure, ServiceConfig] =
+    ZIO
+      .config(ServiceConfig.raw)
+      .withConfigProvider(provider)
+      .mapError(error => AppFailure.Service(ServiceError.Config(error)))
+      .flatMap(raw => ZIO.fromEither(ServiceConfig.load(raw)).mapError(AppFailure.Service(_)))
+
+  private def homeDirectory: Path =
+    val raw = java.lang.System.getProperty("user.home", "")
+    if raw.isEmpty || raw.indexOf('\u0000') >= 0 || !raw.startsWith("/") then Path.of("")
+    else Path.of(raw)
+
+  private def absolute(raw: String): Either[ConfigFileError, Path] =
+    if raw.isEmpty || raw.indexOf('\u0000') >= 0 || !raw.startsWith("/") then Left(ConfigFileError.NotAbsolute(raw))
+    else Right(Path.of(raw).normalize)
+
+  private enum Read:
+    case Missing
+    case Unusable
+    case Text(value: String)
+end ConfigFile
+
+enum ConfigFileError:
+  case Missing(path: Path)
+  case NotAbsolute(raw: String)
+  case Unreadable(path: Path)
+  case Env
+  case Malformed(path: Path, key: String, detail: String)
+  case Syntax(path: Path, detail: String)
+
+  def render: String = this match
+    case Missing(path)                => s"config file $path does not exist"
+    case NotAbsolute(raw)             => s"config path must be absolute and is not tilde-expanded, got $raw"
+    case Unreadable(path)             => s"could not read config file $path"
+    case Env                          => s"could not read ${ConfigFile.EnvName}"
+    case Malformed(path, key, detail) => s"malformed config $path at $key: $detail"
+    case Syntax(path, detail)         => s"malformed config $path: $detail"
+end ConfigFileError

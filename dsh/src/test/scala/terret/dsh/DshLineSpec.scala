@@ -6,8 +6,8 @@ import zio.json.ast.Json
 import zio.test.*
 
 object DshLineSpec extends ZIOSpecDefault:
-  private val call = ToolCall(CallId("call_1"), ToolName("read_file"), Json.Obj("path" -> Json.Str("a")))
-  private val failed = TurnOutcome.Failed(HarnessFailure.Protocol(ProtocolFault.Incomplete))
+  private val call    = ToolCall(CallId("call_1"), ToolName("read_file"), Json.Obj("path" -> Json.Str("a")))
+  private val failed  = TurnOutcome.Failed(HarnessFailure.Protocol(ProtocolFault.Incomplete))
   private val refused = TurnOutcome.Failed(HarnessFailure.Protocol(ProtocolFault.Refused))
 
   def spec = suite("DshLine")(
@@ -45,7 +45,7 @@ object DshLineSpec extends ZIOSpecDefault:
           Right(DshNotice.Skip),
           Right(DshNotice.Skip),
           Right(DshNotice.Skip),
-        ),
+        )
       )
     },
     test("turn_end kind decides the outcome and the error payload is not control") {
@@ -53,12 +53,12 @@ object DshLineSpec extends ZIOSpecDefault:
         DshLine.parse("""{"type":"status","phase":"turn_end","turn":1,"reason":{"kind":"completed"}}""") ==
           Right(DshNotice.Turn(TurnOutcome.Completed)),
         DshLine.parse(
-          """{"type":"status","phase":"turn_end","turn":1,"reason":{"kind":"aborted","reason":{"kind":"user"}}}""",
+          """{"type":"status","phase":"turn_end","turn":1,"reason":{"kind":"aborted","reason":{"kind":"user"}}}"""
         ) == Right(DshNotice.Turn(TurnOutcome.Cancelled)),
         DshLine.parse("""{"type":"status","phase":"turn_end","turn":1,"reason":{"kind":"blocked"}}""") ==
           Right(DshNotice.Turn(refused)),
         DshLine.parse(
-          """{"type":"status","phase":"turn_end","turn":1,"reason":{"kind":"error","error":{"code":"UNKNOWN","message":"boom"}}}""",
+          """{"type":"status","phase":"turn_end","turn":1,"reason":{"kind":"error","error":{"code":"UNKNOWN","message":"boom"}}}"""
         ) == Right(DshNotice.Turn(failed)),
         DshLine.parse("""{"type":"status","phase":"turn_end","turn":1,"reason":{"kind":"max-tokens"}}""") ==
           Right(DshNotice.Turn(failed)),

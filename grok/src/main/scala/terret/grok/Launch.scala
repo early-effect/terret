@@ -40,10 +40,12 @@ object Launch:
       mcp: McpPolicy = McpPolicy.empty,
       network: NetworkPolicy = NetworkPolicy.empty,
       model: Option[ModelKey] = None,
+      resume: Option[SessionId] = None,
   ): Argv =
+    val prior = resume.fold(Chunk.empty[String])(id => Chunk("--resume", id.value))
     Argv(
       config.command,
-      modelArg(model) ++ flags(config, policy, ceiling, mcp, network) ++ Chunk("agent", "stdio"),
+      prior ++ modelArg(model) ++ flags(config, policy, ceiling, mcp, network) ++ Chunk("agent", "stdio"),
     )
 
   private def modelArg(model: Option[ModelKey]): Chunk[String] =
@@ -78,7 +80,10 @@ object Launch:
       mcp: McpPolicy = McpPolicy.empty,
       network: NetworkPolicy = NetworkPolicy.empty,
   ): Chunk[String] =
-    val names = gates.filterNot(gate => open(ceiling, network, gate)).flatMap(_.deny) ++ ungoverned(mcp)
+    val names =
+      gates.filterNot(gate => open(ceiling, network, gate)).flatMap(_.deny) ++ ungoverned(
+        mcp
+      ) ++ CommandWait.deniedTools
     Chunk.fromIterable(names.distinct.sorted)
 
   private def open(ceiling: Ceiling, network: NetworkPolicy, gate: Gate): Boolean =
@@ -90,22 +95,18 @@ object Launch:
   // Ids and the names the model sees both have to be listed. Grok removes a tool by either spelling.
   private val commandTools = Chunk(
     "Agent",
-    "get_command_or_subagent_output",
-    "get_task_output",
     "kill_command_or_subagent",
     "kill_task",
-    "monitor",
     "run_terminal_cmd",
     "run_terminal_command",
     "scheduler_create",
     "scheduler_delete",
     "scheduler_list",
-    "spawn_subagent",
     "task",
-    "wait_commands_or_subagents",
-    "wait_tasks",
     "workflow",
   )
+
+  private val spawnTools = Chunk("spawn_subagent")
 
   private val networkTools = Chunk(
     "WebFetch",
@@ -126,6 +127,7 @@ object Launch:
     Gate(Permission.ReadWorkspace, Chunk("grep", "list_dir", "read_file")),
     Gate(Permission.WriteWorkspace, Chunk("search_replace", "write")),
     Gate(Permission.RunCommands, commandTools),
+    Gate(Permission.SpawnSubagents, spawnTools),
     Gate(Permission.Network, networkTools),
   )
 

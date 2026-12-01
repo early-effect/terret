@@ -45,19 +45,21 @@ object WatchKeys:
       alt: Boolean = false,
   ): Option[KeyAction] =
     if meta || alt then None
-    else if focus == KeyFocus.Field then
-      if key == "Escape" && !ctrl then Some(KeyAction.Blur) else None
-    else
-      bindings.find(binding => binding.keys == keys && binding.key == key && binding.ctrl == ctrl).map(_.action)
+    else if focus == KeyFocus.Field then if key == "Escape" && !ctrl then Some(KeyAction.Blur) else None
+    else bindings.find(binding => binding.keys == keys && binding.key == key && binding.ctrl == ctrl).map(_.action)
 
   /** The key handler the page installs. Field focus yields every key except Escape. */
   def dispatch: String =
-    val arms = bindings.map { binding =>
-      val ctrl =
-        if binding.ctrl then "ev.ctrlKey && !ev.metaKey && !ev.altKey"
-        else "!ev.ctrlKey && !ev.metaKey && !ev.altKey"
-      s"""if (mode === "${binding.keys.wire}" && ev.key === "${binding.key}" && $ctrl) { ${effect(binding.action)} return; }"""
-    }.mkString("\n        ")
+    val arms = bindings
+      .map { binding =>
+        val ctrl =
+          if binding.ctrl then "ev.ctrlKey && !ev.metaKey && !ev.altKey"
+          else "!ev.ctrlKey && !ev.metaKey && !ev.altKey"
+        s"""if (mode === "${binding.keys.wire}" && ev.key === "${binding.key}" && $ctrl) { ${effect(
+            binding.action
+          )} return; }"""
+      }
+      .mkString("\n        ")
     s"""function watchKey(ev) {
         var mode = document.documentElement.getAttribute("data-keys") || "vim";
         var tag = ev.target && ev.target.tagName;

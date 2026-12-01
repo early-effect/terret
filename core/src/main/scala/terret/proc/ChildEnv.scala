@@ -8,8 +8,8 @@ import java.util.Map as JMap
   * denied, so the system and global files are `/dev/null`. `JDK_JAVA_OPTIONS` keeps earlier flags and appends
   * `-Djava.io.tmpdir`. The launcher uses the last flag in that variable. An unclosed quote in the inherited text is
   * closed first, or that flag stays inside the quote and does not apply. `JAVA_TOOL_OPTIONS` is never copied, so it
-  * cannot name a later temp directory. A `-Djava.io.tmpdir` on the java command line is applied after this variable
-  * and is not rewritten here.
+  * cannot name a later temp directory. A `-Djava.io.tmpdir` on the java command line is applied after this variable and
+  * is not rewritten here.
   */
 object ChildEnv:
   val Path: String            = "PATH"
@@ -24,14 +24,23 @@ object ChildEnv:
   val GitSystem: String       = "GIT_CONFIG_SYSTEM"
   val DefaultPath: String     = "/usr/bin:/bin"
 
-  def allowlist(path: Option[String], jdkOptions: Option[String], temp: String): Map[String, String] =
+  def gitConfig: Map[String, String] =
     Map(
-      Path        -> path.filter(_.nonEmpty).getOrElse(DefaultPath),
-      Lang        -> "C",
       GitNoSystem -> "1",
       GitGlobal   -> "/dev/null",
       GitSystem   -> "/dev/null",
-    ) ++ pinned(temp, jdkOptions)
+    )
+
+  def isolateGit(env: JMap[String, String]): Unit =
+    gitConfig.foreach { (key, value) =>
+      env.put(key, value)
+    }
+
+  def allowlist(path: Option[String], jdkOptions: Option[String], temp: String): Map[String, String] =
+    Map(
+      Path -> path.filter(_.nonEmpty).getOrElse(DefaultPath),
+      Lang -> "C",
+    ) ++ gitConfig ++ pinned(temp, jdkOptions)
 
   def pinned(temp: String, jdkOptions: Option[String]): Map[String, String] =
     Map(
@@ -41,8 +50,7 @@ object ChildEnv:
       JdkOptions -> appendJdk(jdkOptions, temp),
     )
 
-  /** `pinned` wins for every key it sets. `JAVA_TOOL_OPTIONS` is removed afterwards, including a value inside
-    * `pinned`.
+  /** `pinned` wins for every key it sets. `JAVA_TOOL_OPTIONS` is removed afterwards, including a value inside `pinned`.
     */
   def install(env: JMap[String, String], pinned: Map[String, String]): Unit =
     pinned.foreach { (key, value) =>

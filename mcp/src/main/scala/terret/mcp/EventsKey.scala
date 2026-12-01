@@ -7,8 +7,7 @@ import zio.{UIO, ZIO}
 import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
 
-/** The one configured key. `toString` and `hashCode` do not reveal it. Stdio has no headers, so HTTP is what checks
-  * it.
+/** The one configured key. `toString` and `hashCode` do not reveal it. Stdio has no headers, so HTTP is what checks it.
   */
 final class EventsKey private (private val raw: String):
   def accepts(presented: String): Boolean =

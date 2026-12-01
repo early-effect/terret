@@ -21,11 +21,11 @@ import java.nio.charset.StandardCharsets
 import java.nio.file.{Files, Path}
 
 /** A real browser against the tunnel ingress. Histos does not copy arbitrary environment variables into the suite, so
-  * the drive stays off unless `target/watch-e2e/enable` exists. Shots stay off unless
-  * `target/watch-shots/enable` exists. A one-line path in `target/watch-e2e/node` selects the binary. When that file
-  * is absent, the drive uses `node` on `PATH`, which is what CI does. The default run is a no-op and is not a CI
-  * browser job. The listener uses `AccessGate.open` so the drive does not need a Cloudflare JWT. Production still
-  * mounts `/watch` only on the tunnel, and that tunnel still requires a JWT.
+  * the drive stays off unless `target/watch-e2e/enable` exists. Shots stay off unless `target/watch-shots/enable`
+  * exists. A one-line path in `target/watch-e2e/node` selects the binary. When that file is absent, the drive uses
+  * `node` on `PATH`, which is what CI does. The default run is a no-op and is not a CI browser job. The listener uses
+  * `AccessGate.open` so the drive does not need a Cloudflare JWT. Production still mounts `/watch` only on the tunnel,
+  * and that tunnel still requires a JWT.
   */
 object WatchBrowserSpec extends ZIOSpecDefault:
   private val repo   = Path.of(sys.env.getOrElse("HISTOS_REPO", ".")).toAbsolutePath.normalize
@@ -51,25 +51,25 @@ object WatchBrowserSpec extends ZIOSpecDefault:
   private def drive: ZIO[Scope, Any, TestResult] =
     for
       scratch = repo.resolve("target/watch-e2e")
-      _     <- ZIO.attempt(Files.createDirectories(scratch))
-      dir   <- ZIO.attempt(Files.createTempDirectory(scratch, "root"))
-      root  <- ZIO.fromEither(Workspace.from(dir.toString))
-      hold  <- Promise.make[Nothing, Unit]
-      memory <- InMemory.make(gated(hold))
-      terret <- Terret.make(memory, TerretConfig(PermissionPolicy.Closed, Some(root)), Hooks.identity)
+      _       <- ZIO.attempt(Files.createDirectories(scratch))
+      dir     <- ZIO.attempt(Files.createTempDirectory(scratch, "root"))
+      root    <- ZIO.fromEither(Workspace.from(dir.toString))
+      hold    <- Promise.make[Nothing, Unit]
+      memory  <- InMemory.make(gated(hold))
+      terret  <- Terret.make(memory, TerretConfig(PermissionPolicy.Closed, Some(root)), Hooks.identity)
       streams <- WatchStreams.make
       csrf    <- CsrfTokens.make
       steer   <- Steer.make(terret, Chunk(root))
       watch = WatchRoutes.routes(terret, streams, steer, csrf)
-      key <- watchKey
-      bound <- ZIO.fromEither(Port.make(0))
+      key    <- watchKey
+      bound  <- ZIO.fromEither(Port.make(0))
       server <- Server
         .install(
           Ingress.tunnel(Routes.empty, watch, key),
           Server.Config.default.copy(host = "127.0.0.1", port = bound, http2 = false),
         )
         .provideSome[Scope](AccessGate.open ++ AuthLog.live)
-      port   <- server.port
+      port <- server.port
       scriptPath = scratch.resolve("drive.cjs")
       _      <- ZIO.attempt(Files.writeString(scriptPath, Drive))
       result <- runNode(repo, scriptPath, port, dir)
@@ -89,18 +89,18 @@ object WatchBrowserSpec extends ZIOSpecDefault:
       csrf    <- CsrfTokens.make
       steer   <- Steer.make(terret, Chunk(root))
       watch = WatchRoutes.routes(terret, streams, steer, csrf)
-      key   <- watchKey
-      bound <- ZIO.fromEither(Port.make(0))
+      key    <- watchKey
+      bound  <- ZIO.fromEither(Port.make(0))
       server <- Server
         .install(
           Ingress.tunnel(Routes.empty, watch, key),
           Server.Config.default.copy(host = "127.0.0.1", port = bound, http2 = false),
         )
         .provideSome[Scope](AccessGate.open ++ AuthLog.live)
-      port       <- server.port
+      port <- server.port
       scriptPath = scratch.resolve("shots.cjs")
-      _          <- ZIO.attempt(Files.writeString(scriptPath, Shots))
-      result     <- runNode(repo, scriptPath, port, dir)
+      _      <- ZIO.attempt(Files.writeString(scriptPath, Shots))
+      result <- runNode(repo, scriptPath, port, dir)
       (code, output) = result
     yield assertTrue(
       code == 0,
@@ -174,15 +174,17 @@ object WatchBrowserSpec extends ZIOSpecDefault:
     env.put("NODE_PATH", "/Users/russ/projects/early-effect/chekhov/node_modules")
     command.directory(repo.toFile)
     command.redirectErrorStream(true)
-    ZIO.acquireRelease(ZIO.attempt(command.start())) { process =>
-      ZIO.attempt(process.destroyForcibly()).ignore
-    }.flatMap { process =>
-      ZIO.attemptBlockingInterrupt {
-        val output = new String(process.getInputStream.readAllBytes(), StandardCharsets.UTF_8)
-        val code   = process.waitFor()
-        (code, output)
+    ZIO
+      .acquireRelease(ZIO.attempt(command.start())) { process =>
+        ZIO.attempt(process.destroyForcibly()).ignore
       }
-    }
+      .flatMap { process =>
+        ZIO.attemptBlockingInterrupt {
+          val output = new String(process.getInputStream.readAllBytes(), StandardCharsets.UTF_8)
+          val code   = process.waitFor()
+          (code, output)
+        }
+      }
 
   /** Histos keeps a short `PATH`. A one-line absolute path in `target/watch-e2e/node` selects the binary. */
   private def nodeCommand: String =

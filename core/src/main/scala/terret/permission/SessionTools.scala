@@ -2,7 +2,8 @@ package terret.permission
 
 import zio.Chunk
 
-/** One server a session may call. `tools` empty of a value means every tool. `None` is that. `Some` is only those tools.
+/** One server a session may call. `tools` empty of a value means every tool. `None` is that. `Some` is only those
+  * tools.
   */
 final case class ToolGrant(server: String, tools: Option[Set[String]])
 
@@ -13,4 +14,3 @@ enum SessionTools:
 
 object SessionTools:
   val refused: SessionTools = SessionTools.Chosen(Chunk.empty)
-end SessionTools

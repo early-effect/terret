@@ -14,6 +14,17 @@ object SandboxLogSpec extends ZIOSpecDefault:
   private val path  = "/Users/russ/.ssh/known_hosts"
 
   def spec = suite("sandbox log")(
+    test("the probe tag is a routable terret denial, and null:probe: is dropped") {
+      val raw    = "terret:probe:" + ("0" * 32)
+      val parsed = SandboxLog.parse(message(raw, path))
+      val broken = SandboxLog.parse(message("null:probe:", path))
+      assertTrue(
+        DenialTag.probe.text == raw,
+        DenialTag.from(raw) == Right(DenialTag.probe),
+        parsed.toOption.exists(row => row._1.text == raw && row._2.path == path),
+        broken == Left(LogError.Garbled),
+      )
+    },
     test("a tagged ndjson denial parses, and a tag in another field does not") {
       val parsed  = SandboxLog.parse(ndjson(message(tag, path)))
       val planted = SandboxLog.parse(

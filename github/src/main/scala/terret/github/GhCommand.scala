@@ -40,12 +40,12 @@ trait GhCommand:
 end GhCommand
 
 object GhCommand:
-  def make(project: Option[Path]): GhCommand = Jdk(project)
+  def make(project: Option[Path], worktreeRoot: Option[Path] = None): GhCommand = Jdk(project, worktreeRoot)
 
   val jdk: GhCommand = make(None)
 
-  def layer(project: Option[Path] = None): ZLayer[Any, Nothing, GhCommand] =
-    ZLayer.succeed(make(project))
+  def layer(project: Option[Path] = None, worktreeRoot: Option[Path] = None): ZLayer[Any, Nothing, GhCommand] =
+    ZLayer.succeed(make(project, worktreeRoot))
 
   private val Cap: Int = 1000000
 
@@ -56,7 +56,7 @@ object GhCommand:
     case Host(repo: String, extra: Map[String, String])
     case Isolated(extra: Map[String, String])
 
-  private final class Jdk(project: Option[Path]) extends GhCommand:
+  private final class Jdk(project: Option[Path], worktreeRoot: Option[Path]) extends GhCommand:
     def execute(argv: Chunk[String], cwd: Workspace, stdin: Option[String]): IO[GhError, GhOutput] =
       spawn(argv, cwd, stdin, Mode.Plain)
 
@@ -86,9 +86,13 @@ object GhCommand:
         stdin: Option[String],
         mode: Mode,
     ): IO[GhError, GhOutput] =
-      GitLayout.locate(cwd.path, project).mapError(_ => GhError.BadRequest(GhProblem.GitDir)).flatMap { place =>
-        ZIO.scoped:
-          ZIO.acquireRelease(start(argv, cwd, place, mode))(stop).flatMap(run(_, stdin))
+      val checkout = mode match
+        case Mode.Host(_, _)                             => None
+        case Mode.Plain | Mode.Pinned | Mode.Isolated(_) => worktreeRoot
+      GitLayout.locate(cwd.path, project, checkout).mapError(_ => GhError.BadRequest(GhProblem.GitDir)).flatMap {
+        place =>
+          ZIO.scoped:
+            ZIO.acquireRelease(start(argv, cwd, place, mode))(stop).flatMap(run(_, stdin))
       }
 
     private def start(

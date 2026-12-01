@@ -32,5 +32,4 @@ private object ToolNameMacro:
       case Some(text) =>
         ToolName.from(text) match
           case Left(error) => report.errorAndAbort(error.message, raw)
-          case Right(_)   => '{ ToolName.trusted(${ Expr(text) }) }
-end ToolNameMacro
+          case Right(_)    => '{ ToolName.trusted(${ Expr(text) }) }

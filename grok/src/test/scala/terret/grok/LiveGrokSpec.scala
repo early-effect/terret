@@ -189,7 +189,7 @@ object LiveGrokSpec extends ZIOSpecDefault:
         AcpOpen.live(GrokConfig.stdio, spawner),
         sandbox = ShellSandbox.missing,
       )
-      id      <- harness.open(root, ceiling, policy)
+      id <- harness.open(root, ceiling, policy)
     yield (root, harness, id, wire)
 
   private val histosVersion =
@@ -246,8 +246,14 @@ object LiveGrokSpec extends ZIOSpecDefault:
             val process = new ProcessBuilder("git", "init", "-q", dir.toString)
               .redirectOutput(ProcessBuilder.Redirect.DISCARD)
               .redirectError(ProcessBuilder.Redirect.DISCARD)
-              .start()
-            process.waitFor()
+            // The suite child does not inherit GIT_CONFIG_*, and the sandbox denies ~/.gitconfig.
+            val env = process.environment()
+            env.remove("GIT_CONFIG_PARAMETERS")
+            env.remove("GIT_CONFIG_COUNT")
+            env.put("GIT_CONFIG_GLOBAL", "/dev/null")
+            env.put("GIT_CONFIG_SYSTEM", "/dev/null")
+            env.put("GIT_CONFIG_NOSYSTEM", "1")
+            process.start().waitFor()
           }
           .orDie
           .flatMap { code =>

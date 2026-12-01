@@ -32,5 +32,4 @@ private object SessionIdMacro:
       case Some(text) =>
         SessionId.from(text) match
           case Left(error) => report.errorAndAbort(error.message, raw)
-          case Right(_)   => '{ SessionId.trusted(${ Expr(text) }) }
-end SessionIdMacro
+          case Right(_)    => '{ SessionId.trusted(${ Expr(text) }) }

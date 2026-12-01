@@ -58,11 +58,13 @@ object Spawner:
     def stderr: InputStream           = process.getErrorStream
     def exit: IO[HarnessFailure, Int] =
       ZIO.attemptBlocking(process.waitFor()).mapError(_ => HarnessFailure.Exited(-1))
-    def destroy: UIO[Unit] = ZIO.attemptBlocking(process.destroy()).ignore
+    def destroy: UIO[Unit] =
+      ZIO.attemptBlocking(process.destroyForcibly().waitFor()).ignore
 
   private def refused(error: SandboxError): HarnessFailure =
     error match
-      case SandboxError.Unavailable | SandboxError.BadPath(_) | SandboxError.Rejected | SandboxError.TooLarge =>
+      case SandboxError.Unavailable | SandboxError.BadPath(_) | SandboxError.Rejected | SandboxError.TooLarge |
+          SandboxError.TimedOut =>
         HarnessFailure.Protocol(ProtocolFault.Incomplete)
 
   private object Isolated extends Spawner:

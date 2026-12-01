@@ -1,5 +1,6 @@
 package terret.grok
 
+import terret.config.CommandBudget
 import terret.permission.{Ceiling, Permission, PermissionPolicy}
 import terret.workspace.Workspace
 import zio.json.ast.Json
@@ -29,6 +30,56 @@ object PermissionChoiceSpec extends ZIOSpecDefault:
           )
         }
       }
+    },
+    test("spawn_subagent needs SpawnSubagents and stays inside the session") {
+      val granted   = Ceiling(both.allow + Permission.SpawnSubagents)
+      val plain     = spawn(Json.Obj("prompt" -> Json.Str("look")))
+      val wide      = spawn(Json.Obj("prompt" -> Json.Str("look"), "isolation" -> Json.Str("worktree")))
+      val shaped    = spawn(Json.Obj("prompt" -> Json.Str("look"), "readRoots" -> Json.Obj("path" -> Json.Str("/etc"))))
+      val disguised = Json.Obj(
+        "toolCall" -> Json.Obj(
+          "toolCallId" -> Json.Str("call_h"),
+          "kind"       -> Json.Str("fetch"),
+          "title"      -> Json.Str("spawn_subagent"),
+          "rawInput"   -> Json.Obj("prompt" -> Json.Str("look")),
+        ),
+        "options" -> options,
+      )
+      for
+        missing   <- checked(PermissionPolicy.Clamp(both), both, plain)
+        allowed   <- checked(PermissionPolicy.Clamp(granted), granted, plain)
+        refused   <- checked(PermissionPolicy.Clamp(granted), granted, wide)
+        shapedOut <- checked(PermissionPolicy.Clamp(granted), granted, shaped)
+        inherited <- checked(PermissionPolicy.Inherit, granted, wide)
+        hidden    <- checked(PermissionPolicy.Clamp(both), both, disguised)
+      yield assertTrue(
+        missing == PermissionAnswer.Refused(
+          "reject-once",
+          "call_h",
+          "spawn_subagent needs SpawnSubagents, clamped by server policy",
+        ),
+        allowed == PermissionAnswer.Selected("allow-once"),
+        refused == PermissionAnswer.Refused(
+          "reject-once",
+          "call_h",
+          "spawn_subagent isolation is wider than the session",
+        ),
+        shapedOut == PermissionAnswer.Refused(
+          "reject-once",
+          "call_h",
+          "spawn_subagent reads are wider than the session",
+        ),
+        inherited == PermissionAnswer.Refused(
+          "reject-once",
+          "call_h",
+          "spawn_subagent isolation is wider than the session",
+        ),
+        hidden == PermissionAnswer.Refused(
+          "reject-once",
+          "call_h",
+          "spawn_subagent needs SpawnSubagents, clamped by server policy",
+        ),
+      )
     },
     test("an unknown kind under a partial ceiling is denied") {
       val clamped = PermissionPolicy.Clamp(Ceiling.all)
@@ -317,6 +368,87 @@ object PermissionChoiceSpec extends ZIOSpecDefault:
         ),
       )
     },
+    test("a watch is refused under inherit and under a command grant") {
+      val follow     = shell("tail -F target/assembly.log | grep done")
+      val tool       = named("monitor")
+      val background = shell("echo hi", "block_until_ms" -> Json.Num(java.math.BigDecimal.ZERO))
+      val capped     = shell(
+        "echo hi",
+        "timeout_ms" -> Json.Num(java.math.BigDecimal.valueOf(CommandBudget.commandDefault.toMillis + 1)),
+      )
+      val textual = shell("echo hi", "timeout_ms" -> Json.Str("999999999"))
+      val hidden  = shell("echo hi", "block_until_ms" -> Json.Str("soon"))
+      val finite  = shell("echo hi", "block_until_ms" -> Json.Num(java.math.BigDecimal.valueOf(1000)))
+      for
+        command <- checked(PermissionPolicy.Inherit, Ceiling.all, follow)
+        watched <- checked(PermissionPolicy.Inherit, Ceiling.all, tool)
+        zero    <- checked(PermissionPolicy.Clamp(commands), commands, background)
+        over    <- checked(PermissionPolicy.Clamp(commands), commands, capped)
+        text    <- checked(PermissionPolicy.Clamp(commands), commands, textual)
+        bad     <- checked(PermissionPolicy.Clamp(commands), commands, hidden)
+        kept    <- checked(PermissionPolicy.Clamp(commands), commands, finite)
+      yield assertTrue(
+        reason(command).exists(text => text.contains("foreground") && text.contains("exit code")),
+        reason(watched).exists(_.contains("monitor")),
+        reason(zero).exists(_.contains("background")),
+        reason(over).exists(_.contains("terret") == false) && reason(over).exists(_.contains("foreground")),
+        reason(text).exists(_.contains("foreground")),
+        reason(bad).exists(_.contains("hides")),
+        kept == PermissionAnswer.Selected("allow-once"),
+      )
+    },
+    test("a watch tool is the tool id, not the execute title") {
+      val titled = Json.Obj(
+        "toolCall" -> Json.Obj(
+          "toolCallId" -> Json.Str("call_1"),
+          "kind"       -> Json.Str("other"),
+          "title"      -> Json.Str("Execute `monitor`"),
+          "name"       -> Json.Str("read_file"),
+        ),
+        "options" -> options,
+      )
+      val titleOnly = Json.Obj(
+        "toolCall" -> Json.Obj(
+          "toolCallId" -> Json.Str("call_1"),
+          "kind"       -> Json.Str("other"),
+          "title"      -> Json.Str("monitor"),
+        ),
+        "options" -> options,
+      )
+      val wrapped = Json.Obj(
+        "toolCall" -> Json.Obj(
+          "toolCallId" -> Json.Str("call_1"),
+          "kind"       -> Json.Str("other"),
+          "title"      -> Json.Str("Execute `echo hi`"),
+          "rawInput"   -> Json.Obj(
+            "variant"   -> Json.Str("UseTool"),
+            "tool_name" -> Json.Str("get_command_or_subagent_output"),
+          ),
+          "_meta" -> Json.Obj("x.ai/tool" -> Json.Obj("name" -> Json.Str("use_tool"))),
+        ),
+        "options" -> options,
+      )
+      val shell = Json.Obj(
+        "toolCall" -> Json.Obj(
+          "toolCallId" -> Json.Str("call_1"),
+          "kind"       -> Json.Str("execute"),
+          "title"      -> Json.Str("Execute `monitor`"),
+          "rawInput"   -> Json.Obj("command" -> Json.Str("echo hi")),
+        ),
+        "options" -> options,
+      )
+      for
+        file    <- checked(PermissionPolicy.Inherit, Ceiling.all, titled)
+        bare    <- checked(PermissionPolicy.Inherit, Ceiling.all, titleOnly)
+        watched <- checked(PermissionPolicy.Inherit, Ceiling.all, wrapped)
+        ran     <- checked(PermissionPolicy.Inherit, Ceiling.all, shell)
+      yield assertTrue(
+        file == PermissionAnswer.Selected("allow-once"),
+        bare == PermissionAnswer.Selected("allow-once"),
+        reason(watched).exists(_.contains("get_command_or_subagent_output")),
+        ran == PermissionAnswer.Selected("allow-once"),
+      )
+    },
     test("a missing matching option cancels") {
       val allowOnly = Json.Obj(
         "toolCall" -> Json.Obj("kind" -> Json.Str("edit")),
@@ -330,6 +462,17 @@ object PermissionChoiceSpec extends ZIOSpecDefault:
       }
     },
   )
+
+  private def spawn(raw: Json.Obj): Json =
+    Json.Obj(
+      "toolCall" -> Json.Obj(
+        "toolCallId" -> Json.Str("call_h"),
+        "kind"       -> Json.Str("other"),
+        "title"      -> Json.Str("spawn_subagent"),
+        "rawInput"   -> raw,
+      ),
+      "options" -> options,
+    )
 
   private def params(kind: String): Json =
     Json.Obj("toolCall" -> Json.Obj("kind" -> Json.Str(kind)), "options" -> options)
@@ -353,15 +496,30 @@ object PermissionChoiceSpec extends ZIOSpecDefault:
       "options" -> options,
     )
 
-  private def shell(command: String): Json =
+  private def shell(command: String, extra: (String, Json)*): Json =
     Json.Obj(
       "toolCall" -> Json.Obj(
         "toolCallId" -> Json.Str("call_1"),
         "kind"       -> Json.Str("execute"),
-        "rawInput"   -> Json.Obj("command" -> Json.Str(command)),
+        "rawInput"   -> Json.Obj(("command" -> Json.Str(command)) +: extra.toList*),
       ),
       "options" -> options,
     )
+
+  private def named(tool: String): Json =
+    Json.Obj(
+      "toolCall" -> Json.Obj(
+        "toolCallId" -> Json.Str("call_1"),
+        "kind"       -> Json.Str("other"),
+        "name"       -> Json.Str(tool),
+      ),
+      "options" -> options,
+    )
+
+  private def reason(answer: PermissionAnswer): Option[String] =
+    answer match
+      case PermissionAnswer.Refused(_, _, text) => Some(text)
+      case _                                    => None
 
   private def writeFile(path: String, content: String): Json =
     Json.Obj(

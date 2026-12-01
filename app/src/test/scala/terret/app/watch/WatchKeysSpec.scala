@@ -58,4 +58,3 @@ object WatchKeysSpec extends ZIOSpecDefault:
       )
     },
   )
-end WatchKeysSpec

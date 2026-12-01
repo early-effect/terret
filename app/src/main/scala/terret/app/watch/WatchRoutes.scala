@@ -21,14 +21,12 @@ object WatchRoutes:
     import PathDsl.*
     import heddle.route.string
     Routes(
-      Method.GET / "watch.js"  -> Handler.succeed(script),
-      Method.GET / "watch.css" -> Handler.succeed(style),
-      Method.GET / "watch"     -> Handler.fromFunctionZIO(request => page(terret, steer, csrf, None, request)),
+      Method.GET / "watch.js"        -> Handler.succeed(script),
+      Method.GET / "watch.css"       -> Handler.succeed(style),
+      Method.GET / "watch"           -> Handler.fromFunctionZIO(request => page(terret, steer, csrf, None, request)),
       Method.POST / "watch" / "open" -> Handler.fromFunctionZIO(request => open(steer, csrf, request)),
       (Method.GET / "watch" / string("id")).handle((id, request) => page(terret, steer, csrf, Some(id), request)),
-      (Method.GET / "watch" / string("id") / "events").handle((id, request) =>
-        events(terret, streams, id, request)
-      ),
+      (Method.GET / "watch" / string("id") / "events").handle((id, request) => events(terret, streams, id, request)),
       (Method.POST / "watch" / string("id") / "run").handle((id, request) => run(steer, csrf, id, request)),
       (Method.POST / "watch" / string("id") / "cancel").handle((id, request) => cancel(steer, csrf, id, request)),
       (Method.POST / "watch" / string("id") / "resume").handle((id, request) => resume(steer, csrf, id, request)),
@@ -61,15 +59,17 @@ object WatchRoutes:
                   .foldZIO(
                     _ => deny(request),
                     _ =>
-                      terret.page(session, None).foldZIO(
-                        _ => deny(request),
-                        found =>
-                          val rows   = WatchFeed.shape(found.events, query)
-                          val stream = Some(WatchQuery.events(raw, query, found.cursor))
-                          steer.queue(session).flatMap { queue =>
-                            render(terret, csrf, Some(raw), rows, stream, query, request, queue)
-                          },
-                      ),
+                      terret
+                        .page(session, None)
+                        .foldZIO(
+                          _ => deny(request),
+                          found =>
+                            val rows   = WatchFeed.shape(found.events, query)
+                            val stream = Some(WatchQuery.events(raw, query, found.cursor))
+                            steer.queue(session).flatMap { queue =>
+                              render(terret, csrf, Some(raw), rows, stream, query, request, queue)
+                            },
+                        ),
                   )
 
   private def render(
@@ -94,10 +94,12 @@ object WatchRoutes:
       WatchForm.open(form) match
         case Left(error) => ZIO.succeed(seal(failed(error)))
         case Right(spec) =>
-          steer.open(spec, viewer(request)).foldZIO(
-            error => refused(request, error),
-            session => ZIO.succeed(back(Some(session.id.value), WatchForm.keys(form))),
-          )
+          steer
+            .open(spec, viewer(request))
+            .foldZIO(
+              error => refused(request, error),
+              session => ZIO.succeed(back(Some(session.id.value), WatchForm.keys(form))),
+            )
     }
 
   private def run(steer: Steer, csrf: CsrfTokens, raw: String, request: Request): ZIO[AuthLog, Nothing, Response] =
@@ -120,20 +122,24 @@ object WatchRoutes:
   private def cancel(steer: Steer, csrf: CsrfTokens, raw: String, request: Request): ZIO[AuthLog, Nothing, Response] =
     mutate(csrf, request) { form =>
       known(raw, request) { id =>
-        steer.cancel(id, viewer(request)).foldZIO(
-          error => refused(request, error),
-          _ => ZIO.succeed(back(Some(raw), WatchForm.keys(form))),
-        )
+        steer
+          .cancel(id, viewer(request))
+          .foldZIO(
+            error => refused(request, error),
+            _ => ZIO.succeed(back(Some(raw), WatchForm.keys(form))),
+          )
       }
     }
 
   private def resume(steer: Steer, csrf: CsrfTokens, raw: String, request: Request): ZIO[AuthLog, Nothing, Response] =
     mutate(csrf, request) { form =>
       known(raw, request) { id =>
-        steer.resume(id, viewer(request)).foldZIO(
-          error => refused(request, error),
-          _ => ZIO.succeed(back(Some(raw), WatchForm.keys(form))),
-        )
+        steer
+          .resume(id, viewer(request))
+          .foldZIO(
+            error => refused(request, error),
+            _ => ZIO.succeed(back(Some(raw), WatchForm.keys(form))),
+          )
       }
     }
 
@@ -149,10 +155,12 @@ object WatchRoutes:
         WatchForm.prompt(form) match
           case Left(error) => ZIO.succeed(seal(failed(error)))
           case Right(text) =>
-            steer.edit(id, item, text, viewer(request)).foldZIO(
-              error => refused(request, error),
-              _ => ZIO.succeed(back(Some(raw), WatchForm.keys(form))),
-            )
+            steer
+              .edit(id, item, text, viewer(request))
+              .foldZIO(
+                error => refused(request, error),
+                _ => ZIO.succeed(back(Some(raw), WatchForm.keys(form))),
+              )
       }
     }
 
@@ -165,14 +173,17 @@ object WatchRoutes:
   ): ZIO[AuthLog, Nothing, Response] =
     mutate(csrf, request) { form =>
       known(raw, request) { id =>
-        steer.drop(id, item, viewer(request)).foldZIO(
-          error => refused(request, error),
-          _ => ZIO.succeed(back(Some(raw), WatchForm.keys(form))),
-        )
+        steer
+          .drop(id, item, viewer(request))
+          .foldZIO(
+            error => refused(request, error),
+            _ => ZIO.succeed(back(Some(raw), WatchForm.keys(form))),
+          )
       }
     }
 
-  /** Cross-site and content type first, then the synchronizer token. A missing token is the same denial as a bad session.
+  /** Cross-site and content type first, then the synchronizer token. A missing token is the same denial as a bad
+    * session.
     */
   private def mutate(csrf: CsrfTokens, request: Request)(
       use: Form => ZIO[AuthLog, Nothing, Response]
@@ -193,7 +204,7 @@ object WatchRoutes:
       use: SessionId => ZIO[AuthLog, Nothing, Response]
   ): ZIO[AuthLog, Nothing, Response] =
     SessionId.from(raw) match
-      case Left(_)       => deny(request)
+      case Left(_)        => deny(request)
       case Right(session) => use(session)
 
   private def refused(request: Request, error: SteerError): ZIO[AuthLog, Nothing, Response] =
@@ -297,7 +308,9 @@ object WatchRoutes:
 
   private def deny(request: Request): ZIO[AuthLog, Nothing, Response] =
     ZIO
-      .serviceWithZIO[AuthLog](_.record(AuthReason.UnknownSession, request.path.render, AccessActor.of(request.headers)))
+      .serviceWithZIO[AuthLog](
+        _.record(AuthReason.UnknownSession, request.path.render, AccessActor.of(request.headers))
+      )
       .as(seal(WatchSecurity.denied))
 
   private val script: Response =

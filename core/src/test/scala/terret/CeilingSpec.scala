@@ -9,7 +9,12 @@ object CeilingSpec extends ZIOSpecDefault:
       val (effective, dropped) = Ceiling.all.clamp(Ceiling.closed)
       assertTrue(
         effective.allow == Set(Permission.ReadWorkspace),
-        dropped == Set(Permission.WriteWorkspace, Permission.RunCommands, Permission.Network),
+        dropped == Set(
+          Permission.WriteWorkspace,
+          Permission.RunCommands,
+          Permission.Network,
+          Permission.SpawnSubagents,
+        ),
       )
     },
     test("closed preset is read-workspace only") {
@@ -20,4 +25,3 @@ object CeilingSpec extends ZIOSpecDefault:
       assertTrue(effective == Ceiling.all, dropped.isEmpty)
     },
   )
-end CeilingSpec

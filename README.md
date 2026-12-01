@@ -10,6 +10,9 @@ The name is from the rings on a harness that the reins pass through, the way a h
 
 - Hosts speak MCP. Harnesses do not. Terret takes MCP in and talks to the harness through an adapter, so the core stays harness-agnostic.
 - Sessions, a permission ceiling, streamed events, and confined commands are built in.
+- `SpawnSubagents` on `open` lets that session start a helper. The helper keeps the session's confinement. The [ceiling page](https://www.earlyeffect.rocks/terret/ceiling.html) is the contract.
+- `open` can create a linked Git checkout under `terret.worktreeRoot` and confine the session to it. `remove_worktree` removes a managed checkout without deleting its branch.
+- A session command may read the system TLS config (`/etc/ssl`) and nothing else under `/etc`.
 - Grok Build and dsh ship as adapters. The process defaults to Grok.
 
 ## Quick start
@@ -20,7 +23,7 @@ The install coordinate is the latest stable. From this repository:
 ./histos run app
 ```
 
-That listens on `http://127.0.0.1:8080/mcp`. Point a host at that URL with the `x-terret-key` header. Key setup, the job catalog, events, the permission ceiling, and every config key are in the [docs](https://www.earlyeffect.rocks/terret/).
+That listens on `http://127.0.0.1:8080/mcp`. Point a host at that URL with the `x-terret-key` header. Settings are read once from `~/.config/terret/terret.conf`. The [config page](https://www.earlyeffect.rocks/terret/config.html) has the file, the restart command, and every key.
 
 ## How it works
 
@@ -35,7 +38,7 @@ flowchart LR
 
 ## Learn more
 
-- [Docs site](https://www.earlyeffect.rocks/terret/): attach a host, jobs, events, the permission ceiling, config, and operations
+- [Docs site](https://www.earlyeffect.rocks/terret/): attach a host, jobs, [events](https://www.earlyeffect.rocks/terret/events.html), the permission ceiling, config, and operations
 - [DESIGN.md](DESIGN.md): decisions
 - [ROADMAP.md](ROADMAP.md): which phase is open
 - [LICENSE](LICENSE): Apache License 2.0

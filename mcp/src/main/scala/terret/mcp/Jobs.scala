@@ -11,6 +11,7 @@ import terret.prompt.Prompt
 import terret.session.{SessionId, SessionIdError}
 import terret.event.Event
 import terret.transcript.Entry
+import terret.git.{WorktreeRemoval, WorktreeRequest}
 import terret.workspace.Workspace
 import zio.json.*
 import zio.json.ast.Json
@@ -27,17 +28,17 @@ private[mcp] object Jobs:
   ): Api[Milestones] =
     GhJobs.attach(
       Api(TerretMcp.name, version, Some(TerretMcp.summary))
-      .job(open)(openSession(terret, _))
-      // job promotes. resource keeps GET /sessions on HTTP and off tools/list.
-      .resource(list)(_ => listed(terret))
-      .job(run)(runTurn(terret, _))
-      .job(status)(reported(terret, _))
-      .job(resume)(replay(terret, _))
-      .job(exportLog)(exported(terret, _))
-      .job(cancel)(stop(terret, _))
-      .job(find)(searched(tools, _))
-      .job(call)(called(tools, _))
-      .stream(follow)(followed(terret, _)),
+        .job(open)(openSession(terret, _))
+        // job promotes. resource keeps GET /sessions on HTTP and off tools/list.
+        .resource(list)(_ => listed(terret))
+        .job(run)(runTurn(terret, _))
+        .job(status)(reported(terret, _))
+        .job(resume)(replay(terret, _))
+        .job(exportLog)(exported(terret, _))
+        .job(cancel)(stop(terret, _))
+        .job(find)(searched(tools, _))
+        .job(call)(called(tools, _))
+        .stream(follow)(followed(terret, _)),
       terret,
       gh,
       access,
@@ -69,12 +70,23 @@ private[mcp] object Jobs:
       ErrorCase[JobFailure.GhFailed](Status.BadGateway),
       ErrorCase[JobFailure.GhUnavailable.type](Status.BadGateway),
       ErrorCase[JobFailure.GhTooLarge.type](Status.BadGateway),
+      ErrorCase[JobFailure.WorktreeRefused](Status.BadRequest),
+      ErrorCase[JobFailure.WorktreeFailed.type](Status.BadGateway),
+      ErrorCase[JobFailure.WorktreePruneFailed.type](Status.BadGateway),
+      ErrorCase[JobFailure.BadResume.type](Status.BadRequest),
+      ErrorCase[JobFailure.SessionsUnreadable.type](Status.BadGateway),
+      ErrorCase[JobFailure.SessionsUnwritable.type](Status.BadGateway),
+      ErrorCase[JobFailure.SessionsMalformed.type](Status.BadGateway),
     )
 
   private val openSummary =
     "Open a session on a workspace. model is optional. When set, it must be a [model.<name>] key in the grok config, " +
       "and a grok process terret spawns is started with --model. An unknown name fails and lists the known keys. " +
-      "The result reports the chosen model. Omit model to keep grok's default."
+      "The result reports the chosen model. Omit model to keep grok's default. " +
+      "worktree is optional, with a branch and a base ref. Terret creates <repo>/<slug> under terret.worktreeRoot " +
+      "and opens that worktree. main, master, and the default branch are refused. " +
+      "resume is optional. When set, it must be a session id already stored for this server. An unknown id is " +
+      "rejected. A later run on that session points grok at the stored id."
 
   private val open =
     fallible(Endpoint.post("sessions").in[OpenJob].out[Opened])
@@ -206,14 +218,33 @@ private[mcp] object Jobs:
   private def openSession(terret: Terret, job: OpenJob): IO[JobFailure, Opened] =
     for
       workspace <- workspaceOf(job.workspace)
-      session   <- terret.open(workspace, Ceiling(job.allow.toSet), job.model).mapError(JobFailure.from)
+      session   <- terret
+        .open(workspace, Ceiling(job.allow.toSet), job.model, worktree = job.worktree.map(asked), resume = job.resume)
+        .mapError(JobFailure.from)
     yield Opened(
       session.id.value,
       named(session.effective.allow),
       named(session.dropped),
       WireState.from(session.state),
       session.model.map(_.value),
+      Option.when(job.worktree.nonEmpty || job.resume.nonEmpty)(session.workspace.path.toString),
     )
+
+  private def asked(request: OpenWorktree): WorktreeRequest =
+    WorktreeRequest(request.branch, request.base)
+
+  val removeWorktreeSummary: String =
+    "Remove an idle linked checkout under terret.worktreeRoot. Use the original repository and the exact " +
+      "workspace returned by open. Git files and changes in that checkout are deleted, force is required for a " +
+      "dirty checkout, and the branch is retained. Sessions on the removed checkout are retired."
+
+  def removeWorktree(terret: Terret, job: RemoveWorktreeJob): IO[JobFailure, RemovedWorktree] =
+    val policy = if job.force.contains(true) then WorktreeRemoval.Force else WorktreeRemoval.CleanOnly
+    for
+      repository <- workspaceOf(job.repository)
+      workspace  <- workspaceOf(job.workspace)
+      removed    <- terret.removeWorktree(repository, workspace, policy).mapError(JobFailure.from)
+    yield RemovedWorktree(removed.toString)
 
   private def runTurn(terret: Terret, job: RunJob): IO[JobFailure, RunAccepted] =
     for

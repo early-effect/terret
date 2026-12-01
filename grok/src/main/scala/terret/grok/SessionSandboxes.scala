@@ -1,5 +1,6 @@
 package terret.grok
 
+import terret.config.CommandBudget
 import zio.{Scope, ZIO}
 
 import java.nio.file.Path
@@ -13,13 +14,23 @@ private[grok] trait SessionSandboxes:
 private[grok] final case class SessionBound(sandbox: ShellSandbox, terminals: ShellTerminals)
 
 private[grok] object SessionSandboxes:
-  def shared(sandbox: ShellSandbox, denials: SandboxLog = SandboxLog.quiet): SessionSandboxes = new:
+  def shared(
+      sandbox: ShellSandbox,
+      denials: SandboxLog = SandboxLog.quiet,
+      budget: CommandBudget = CommandBudget.default,
+  ): SessionSandboxes = new:
     def open: ZIO[Scope, SandboxError, SessionBound] =
-      ShellTerminals.make(sandbox, denials).map(SessionBound(sandbox, _))
+      ShellTerminals.make(sandbox, denials, budget).map(SessionBound(sandbox, _))
 
-  def fresh(home: Path, project: Option[Path], denials: SandboxLog = SandboxLog.quiet): SessionSandboxes = new:
+  def fresh(
+      home: Path,
+      project: Option[Path],
+      denials: SandboxLog = SandboxLog.quiet,
+      budget: CommandBudget = CommandBudget.default,
+      worktreeRoot: Option[Path] = None,
+  ): SessionSandboxes = new:
     def open: ZIO[Scope, SandboxError, SessionBound] =
-      ShellSandbox.make(home, project).flatMap { sandbox =>
-        ShellTerminals.make(sandbox, denials).map(SessionBound(sandbox, _))
+      ShellSandbox.make(home, project, worktreeRoot = worktreeRoot).flatMap { sandbox =>
+        ShellTerminals.make(sandbox, denials, budget).map(SessionBound(sandbox, _))
       }
 end SessionSandboxes

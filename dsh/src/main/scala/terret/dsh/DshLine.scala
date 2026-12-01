@@ -15,7 +15,6 @@ enum DshNotice:
   case Final(text: String)
   case Failed
   case Skip
-end DshNotice
 
 object DshLine:
   def parse(line: String): Either[ProtocolFault, DshNotice] =
@@ -26,10 +25,10 @@ object DshLine:
     json match
       case obj: Json.Obj =>
         str(obj, "type") match
-          case None             => Left(ProtocolFault.Malformed)
-          case Some("session")  => session(obj)
-          case Some("thinking") => text(obj, DshNotice.Thought.apply)
-          case Some("text")     => text(obj, DshNotice.Assistant.apply)
+          case None                => Left(ProtocolFault.Malformed)
+          case Some("session")     => session(obj)
+          case Some("thinking")    => text(obj, DshNotice.Thought.apply)
+          case Some("text")        => text(obj, DshNotice.Assistant.apply)
           case Some("tool_call")   => toolCall(obj)
           case Some("tool_result") => toolResult(obj)
           case Some("status")      => status(obj)
@@ -112,9 +111,9 @@ object DshLine:
 
   private def optionalStr(obj: Json.Obj, name: String): Either[ProtocolFault, Option[String]] =
     field(obj, name) match
-      case None              => Right(None)
+      case None                  => Right(None)
       case Some(Json.Str(value)) => Right(Some(value))
-      case Some(_)           => Left(ProtocolFault.Malformed)
+      case Some(_)               => Left(ProtocolFault.Malformed)
 
   private def field(obj: Json.Obj, name: String): Option[Json] =
     obj.fields.collectFirst { case (key, value) if key == name => value }

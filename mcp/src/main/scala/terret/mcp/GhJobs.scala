@@ -6,7 +6,7 @@ import terret.event.Event
 import terret.github.*
 import terret.milestone.Milestones
 import terret.redact.Redact
-import zio.IO
+import zio.{IO, ZIO}
 import zio.json.*
 
 final case class GhText(text: String) derives Schema, JsonCodec
@@ -186,19 +186,23 @@ private[mcp] object GhJobs:
       session: String,
       op: GhOp,
   ): IO[JobFailure, GhText] =
-    for
-      id   <- Jobs.sessionOf(session)
-      held <- terret.status(id).mapError(JobFailure.from)
-      text <- gh.perform(op, held.workspace, access).mapError(JobFailure.fromGh)
-    yield GhText(Redact.text(text))
+    ZIO.scoped {
+      for
+        id   <- Jobs.sessionOf(session)
+        held <- terret.lease(id).mapError(JobFailure.from)
+        text <- gh.perform(op, held.workspace, access).mapError(JobFailure.fromGh)
+      yield GhText(Redact.text(text))
+    }
 
   private def pushed(terret: Terret, gh: Gh, access: GhAccess, session: String): IO[JobFailure, GhText] =
-    for
-      id   <- Jobs.sessionOf(session)
-      held <- terret.status(id).mapError(JobFailure.from)
-      done <- gh.push(held.workspace, access).mapError(JobFailure.fromGh)
-      _    <- terret.note(id, Event.Pushed(done.branch, done.sha)).mapError(JobFailure.from)
-    yield GhText(Redact.text(s"${done.branch} ${done.sha}"))
+    ZIO.scoped {
+      for
+        id   <- Jobs.sessionOf(session)
+        held <- terret.lease(id).mapError(JobFailure.from)
+        done <- gh.push(held.workspace, access).mapError(JobFailure.fromGh)
+        _    <- terret.note(id, Event.Pushed(done.branch, done.sha)).mapError(JobFailure.from)
+      yield GhText(Redact.text(s"${done.branch} ${done.sha}"))
+    }
 
   private def pull(state: GhPrState): PrState =
     state match

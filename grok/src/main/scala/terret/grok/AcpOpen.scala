@@ -4,6 +4,7 @@ import heddle.LinePipe
 import terret.harness.{HarnessFailure, ProtocolFault}
 import terret.model.ModelKey
 import terret.permission.{Ceiling, PermissionPolicy}
+import terret.session.SessionId
 import terret.workspace.Workspace
 import zio.json.ast.Json
 import zio.{Chunk, Scope, ZIO, ZLayer}
@@ -16,6 +17,7 @@ trait AcpOpen:
       mcp: McpPolicy,
       network: NetworkPolicy,
       model: Option[ModelKey] = None,
+      resume: Option[SessionId] = None,
   ): ZIO[Scope, HarnessFailure, RpcPipe]
 
 object AcpOpen:
@@ -27,10 +29,11 @@ object AcpOpen:
         mcp: McpPolicy,
         network: NetworkPolicy,
         model: Option[ModelKey] = None,
+        resume: Option[SessionId] = None,
     ): ZIO[Scope, HarnessFailure, RpcPipe] =
       config.transport match
         case GrokTransport.AcpStdio =>
-          val argv = Launch.stdio(config, policy, ceiling, mcp, network, model)
+          val argv = Launch.stdio(config, policy, ceiling, mcp, network, model, resume)
           for
             spawned <- ZIO.acquireRelease(spawner.spawn(argv.command, argv.args, workspace))(_.destroy)
             // stderr's read ignores interruption. Do not join it from this scope.

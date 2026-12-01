@@ -6,6 +6,7 @@ import terret.event.{Event, TurnOutcome}
 import terret.mcp.given
 import terret.redact.Redact
 import terret.error.TerretError
+import terret.git.WorktreeError
 import terret.find.{CallError, EmbeddingProblem, FetchProblem, FindError}
 import terret.github.{GhError, GhProblem}
 import terret.harness.{HarnessFailure, ProtocolFault}
@@ -54,6 +55,10 @@ enum WireFailure derives Schema, JsonCodec:
   case Cancelled
   case Exited(code: Int)
   case Protocol(fault: WireFault)
+  case BadResume
+  case SessionsUnreadable
+  case SessionsUnwritable
+  case SessionsMalformed
 
 object WireFailure:
   def from(failure: HarnessFailure): WireFailure =
@@ -62,6 +67,12 @@ object WireFailure:
       case HarnessFailure.Cancelled          => Cancelled
       case HarnessFailure.Exited(code)       => Exited(code)
       case HarnessFailure.Protocol(fault)    => Protocol(WireFault.from(fault))
+      case HarnessFailure.BadResume          => BadResume
+      case HarnessFailure.Sessions(error)    =>
+        error match
+          case terret.session.SessionIndexError.Unreadable => SessionsUnreadable
+          case terret.session.SessionIndexError.Unwritable => SessionsUnwritable
+          case terret.session.SessionIndexError.Malformed  => SessionsMalformed
 
 enum WireOutcome derives Schema, JsonCodec:
   case Completed
@@ -101,6 +112,8 @@ enum WireEvent derives Schema, JsonCodec:
   case SessionResumed(actor: String, at: String)
   case SessionOpened(actor: String, workspace: String, model: Option[String], at: String)
   case Pushed(branch: String, sha: String)
+  case Stalled(summary: String, at: String)
+  case Progress(summary: String, at: String)
   case Activity(
       id: String,
       parent: String,
@@ -124,7 +137,7 @@ object WireEvent:
       case Event.Plan(steps)                 => Plan(steps.map(step => Redact.text(step.text)))
       case Event.Refused(call, name, reason) =>
         Refused(call, Redact.text(name), Redact.text(reason))
-      // The export keeps the Refused shape. The milestone carries WaitingOnPermission.
+      // The export keeps the Refused shape. The milestone kind is Refused.
       case Event.SandboxDenied(call, operation, path, command) =>
         Refused(call, Redact.text(command), Redact.text(s"Sandbox refused $operation of $path"))
       case Event.TurnFinished(outcome)              => TurnFinished(WireOutcome.from(outcome))
@@ -135,7 +148,9 @@ object WireEvent:
       case Event.SessionResumed(actor, at)                  => SessionResumed(actor, at.toString)
       case Event.SessionOpened(actor, workspace, model, at) =>
         SessionOpened(actor, workspace, model, at.toString)
-      case Event.Pushed(branch, sha) => Pushed(Redact.text(branch), Redact.text(sha))
+      case Event.Pushed(branch, sha)   => Pushed(Redact.text(branch), Redact.text(sha))
+      case Event.Stalled(summary, at)  => Stalled(Redact.text(summary), at.toString)
+      case Event.Progress(summary, at) => Progress(Redact.text(summary), at.toString)
 
   def activity(event: terret.activity.ActivityEvent): WireEvent =
     Activity(
@@ -197,6 +212,13 @@ enum JobFailure derives Schema, JsonCodec:
   case GhFailed(code: Int, detail: String)
   case GhUnavailable
   case GhTooLarge
+  case WorktreeRefused(problem: WireWorktree)
+  case WorktreeFailed
+  case WorktreePruneFailed
+  case BadResume
+  case SessionsUnreadable
+  case SessionsUnwritable
+  case SessionsMalformed
 
 object JobFailure:
   def from(error: TerretError): JobFailure =
@@ -212,6 +234,39 @@ object JobFailure:
         error match
           case CatalogError.Unreadable(path)      => ModelsUnreadable(path)
           case CatalogError.Malformed(path, line) => ModelsMalformed(path, line)
+      case TerretError.Worktree(error) => worktree(error)
+      case TerretError.BadResume       => BadResume
+      case TerretError.Sessions(error) =>
+        error match
+          case terret.session.SessionIndexError.Unreadable => SessionsUnreadable
+          case terret.session.SessionIndexError.Unwritable => SessionsUnwritable
+          case terret.session.SessionIndexError.Malformed  => SessionsMalformed
+
+  private def worktree(error: WorktreeError): JobFailure =
+    error match
+      case WorktreeError.Failed           => WorktreeFailed
+      case WorktreeError.PruneFailed      => WorktreePruneFailed
+      case WorktreeError.NoRoot           => WorktreeRefused(WireWorktree.NoRoot)
+      case WorktreeError.NotRepository    => WorktreeRefused(WireWorktree.NotRepository)
+      case WorktreeError.BadBranch        => WorktreeRefused(WireWorktree.BadBranch)
+      case WorktreeError.BadBase          => WorktreeRefused(WireWorktree.BadBase)
+      case WorktreeError.Protected        => WorktreeRefused(WireWorktree.Protected)
+      case WorktreeError.Occupied         => WorktreeRefused(WireWorktree.Occupied)
+      case WorktreeError.BranchTaken      => WorktreeRefused(WireWorktree.BranchTaken)
+      case WorktreeError.Escaped          => WorktreeRefused(WireWorktree.Escaped)
+      case WorktreeError.MissingBase      => WorktreeRefused(WireWorktree.MissingBase)
+      case WorktreeError.Detached         => WorktreeRefused(WireWorktree.Detached)
+      case WorktreeError.InvalidRoot(_)   => WorktreeRefused(WireWorktree.InvalidRoot)
+      case WorktreeError.NotManaged       => WorktreeRefused(WireWorktree.NotManaged)
+      case WorktreeError.WrongRepository  => WorktreeRefused(WireWorktree.WrongRepository)
+      case WorktreeError.MainWorktree     => WorktreeRefused(WireWorktree.MainWorktree)
+      case WorktreeError.NestedCheckout   => WorktreeRefused(WireWorktree.NestedCheckout)
+      case WorktreeError.AddIncomplete    => WorktreeRefused(WireWorktree.AddIncomplete)
+      case WorktreeError.Dirty            => WorktreeRefused(WireWorktree.Dirty)
+      case WorktreeError.Locked           => WorktreeRefused(WireWorktree.Locked)
+      case WorktreeError.UnsafeGitConfig  => WorktreeRefused(WireWorktree.UnsafeGitConfig)
+      case WorktreeError.InUse            => WorktreeRefused(WireWorktree.InUse)
+      case WorktreeError.RetirementFailed => WorktreeRefused(WireWorktree.RetirementFailed)
 
   def fromFind(error: FindError): JobFailure =
     error match
@@ -287,10 +342,44 @@ object JobFailure:
       case EmbeddingProblem.Runtime(text)   => text
 end JobFailure
 
+final case class OpenWorktree(branch: String, base: String) derives Schema, JsonCodec
+
+final case class RemoveWorktreeJob(repository: String, workspace: String, force: Option[Boolean] = None)
+    derives Schema,
+      JsonCodec
+
+final case class RemovedWorktree(workspace: String) derives Schema, JsonCodec
+
+enum WireWorktree derives Schema, JsonCodec:
+  case NoRoot
+  case NotRepository
+  case BadBranch
+  case BadBase
+  case Protected
+  case Occupied
+  case BranchTaken
+  case Escaped
+  case MissingBase
+  case Detached
+  case Failed
+  case InvalidRoot
+  case NotManaged
+  case WrongRepository
+  case MainWorktree
+  case NestedCheckout
+  case AddIncomplete
+  case Dirty
+  case Locked
+  case UnsafeGitConfig
+  case InUse
+  case RetirementFailed
+
 final case class OpenJob(
     workspace: String,
     allow: Chunk[Permission],
     model: Option[String] = None,
+    worktree: Option[OpenWorktree] = None,
+    resume: Option[String] = None,
 ) derives Schema,
       JsonCodec
 
@@ -314,6 +403,7 @@ final case class Opened(
     dropped: Chunk[Permission],
     state: WireState,
     model: Option[String] = None,
+    workspace: Option[String] = None,
 ) derives Schema,
       JsonCodec
 

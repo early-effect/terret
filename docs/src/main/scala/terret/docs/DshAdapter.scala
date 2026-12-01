@@ -35,13 +35,12 @@ single `-` is the CLI's stdin marker, and the adapter rejects it. The process de
     },
     exampleValue(Launch.argv(DshConfig.headless, Prompt("continue"), Some("session-1")).rendered).assert { argv =>
       assertTrue(
-        argv == Chunk("dsh", "--profile", "headless", "--json", "--session-id", "session-1", "continue"),
+        argv == Chunk("dsh", "--profile", "headless", "--json", "--session-id", "session-1", "continue")
       )
     },
     exampleValue(
-      DshLine.parse("""{"type":"status","phase":"turn_end","turn":1,"reason":{"kind":"completed"}}"""),
+      DshLine.parse("""{"type":"status","phase":"turn_end","turn":1,"reason":{"kind":"completed"}}""")
     ).assert { parsed =>
       assertTrue(parsed == Right(DshNotice.Turn(TurnOutcome.Completed)))
     },
   )
-end DshAdapter

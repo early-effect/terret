@@ -32,5 +32,4 @@ private object CallIdMacro:
       case Some(text) =>
         CallId.from(text) match
           case Left(error) => report.errorAndAbort(error.message, raw)
-          case Right(_)   => '{ CallId.trusted(${ Expr(text) }) }
-end CallIdMacro
+          case Right(_)    => '{ CallId.trusted(${ Expr(text) }) }

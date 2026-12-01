@@ -1,5 +1,6 @@
 package terret.grok
 
+import terret.config.CommandBudget
 import terret.permission.{Ceiling, Permission, PermissionPolicy}
 import terret.workspace.Workspace
 import zio.json.ast.Json
@@ -28,6 +29,7 @@ object PermissionChoice:
       hosts: NetworkPolicy = NetworkPolicy.empty,
       home: Path = FileRoots.home,
       sandbox: ShellSandbox,
+      budget: CommandBudget = CommandBudget.default,
   ): UIO[PermissionAnswer] =
     val tool = toolOf(params)
     val kind = JsonFields.str(tool, "kind").getOrElse("")
@@ -44,6 +46,7 @@ object PermissionChoice:
       files,
       home,
       sandbox,
+      budget,
     ).map { decision =>
       pick(options(params), decision, callId(tool))
     }
@@ -54,7 +57,7 @@ object PermissionChoice:
 
   def body(answer: PermissionAnswer): Json =
     answer match
-      case PermissionAnswer.Selected(optionId) => selected(optionId)
+      case PermissionAnswer.Selected(optionId)           => selected(optionId)
       case PermissionAnswer.Refused(optionId, _, reason) =>
         Json.Obj(
           "outcome" -> Json.Obj("outcome" -> Json.Str("selected"), "optionId" -> Json.Str(optionId)),
@@ -86,8 +89,11 @@ object PermissionChoice:
       files: FileRoots,
       home: Path,
       sandbox: ShellSandbox,
+      budget: CommandBudget,
   ): UIO[Decision] =
-    if networkKind(kind) || webTool(tool) then ZIO.succeed(networkDecision(policy, ceiling, tool, kind, hosts))
+    if HelperSeat.isSpawn(tool, kind) then
+      spawn(policy, ceiling, workspace, readRoots, writeRoots, tool, hosts, sandbox, "spawn_subagent", home)
+    else if networkKind(kind) || webTool(tool) then ZIO.succeed(networkDecision(policy, ceiling, tool, kind, hosts))
     else
       val call = mcpCall(tool)
       policy match
@@ -107,6 +113,7 @@ object PermissionChoice:
                 home,
                 inherited = true,
                 sandbox,
+                budget,
               )
         case _ =>
           call match
@@ -124,6 +131,7 @@ object PermissionChoice:
                 home,
                 inherited = false,
                 sandbox,
+                budget,
               )
 
   private def route(
@@ -138,48 +146,76 @@ object PermissionChoice:
       home: Path,
       inherited: Boolean,
       sandbox: ShellSandbox,
+      budget: CommandBudget,
   ): UIO[Decision] =
-    val name = label(tool, kind)
-    normalize(kind) match
-      case "read" | "search" | "grep" | "glob" | "list" =>
-        confine(
-          policy,
-          ceiling,
-          Permission.ReadWorkspace,
-          name,
-          "reads",
-          readRootsKey,
-          locations(tool),
-          workspace,
-          readRoots,
-          files,
-          home,
-        )
-      case "edit" | "write" | "delete" | "move" | "rename" | "create" =>
-        confine(
-          policy,
-          ceiling,
-          Permission.WriteWorkspace,
-          name,
-          "writes",
-          writeRootsKey,
-          locations(tool),
-          workspace,
-          writeRoots,
-          files,
-          home,
-        )
-      case "execute" | "bash" | "terminal" =>
-        shell(policy, ceiling, tool, workspace, readRoots, writeRoots, files, home, sandbox)
-      case "think" | "thought" => ZIO.succeed(Decision.Allow)
-      case _ if locations(tool).nonEmpty =>
-        val mode = if readOnly(tool) then Permission.ReadWorkspace else Permission.WriteWorkspace
-        val verb = if mode == Permission.ReadWorkspace then "reads" else "writes"
-        val key  = if mode == Permission.ReadWorkspace then readRootsKey else writeRootsKey
-        val extra = if mode == Permission.ReadWorkspace then readRoots else writeRoots
-        confine(policy, ceiling, mode, name, verb, key, locations(tool), workspace, extra, files, home)
-      case _ if inherited => ZIO.succeed(Decision.Allow)
-      case _              => ZIO.succeed(Decision.Deny(s"$name needs a granted permission"))
+    val name    = label(tool, kind)
+    val watched = toolId(tool, kind)
+    if CommandWait.isWatchTool(watched) then ZIO.succeed(Decision.Deny(CommandWait.WaitRefusal.Tool(watched).explain))
+    else
+      normalize(kind) match
+        case "read" | "search" | "grep" | "glob" | "list" =>
+          confine(
+            policy,
+            ceiling,
+            Permission.ReadWorkspace,
+            name,
+            "reads",
+            readRootsKey,
+            locations(tool),
+            workspace,
+            readRoots,
+            files,
+            home,
+          )
+        case "edit" | "write" | "delete" | "move" | "rename" | "create" =>
+          confine(
+            policy,
+            ceiling,
+            Permission.WriteWorkspace,
+            name,
+            "writes",
+            writeRootsKey,
+            locations(tool),
+            workspace,
+            writeRoots,
+            files,
+            home,
+          )
+        case "execute" | "bash" | "terminal" =>
+          shell(policy, ceiling, tool, workspace, readRoots, writeRoots, files, home, sandbox, budget)
+        case "think" | "thought"           => ZIO.succeed(Decision.Allow)
+        case _ if locations(tool).nonEmpty =>
+          val mode  = if readOnly(tool) then Permission.ReadWorkspace else Permission.WriteWorkspace
+          val verb  = if mode == Permission.ReadWorkspace then "reads" else "writes"
+          val key   = if mode == Permission.ReadWorkspace then readRootsKey else writeRootsKey
+          val extra = if mode == Permission.ReadWorkspace then readRoots else writeRoots
+          confine(policy, ceiling, mode, name, verb, key, locations(tool), workspace, extra, files, home)
+        case _ if inherited => ZIO.succeed(Decision.Allow)
+        case _              => ZIO.succeed(Decision.Deny(s"$name needs a granted permission"))
+
+  private def spawn(
+      policy: PermissionPolicy,
+      ceiling: Ceiling,
+      workspace: Workspace,
+      readRoots: Chunk[Workspace],
+      writeRoots: Chunk[Workspace],
+      tool: Json.Obj,
+      hosts: NetworkPolicy,
+      sandbox: ShellSandbox,
+      name: String,
+      home: Path,
+  ): UIO[Decision] =
+    if !ceiling.allow.contains(Permission.SpawnSubagents) then
+      ZIO.succeed(Decision.Deny(missing(policy, Permission.SpawnSubagents, name)))
+    else if JsonFields.str(tool, "toolCallId").forall(_.isEmpty) then
+      ZIO.succeed(Decision.Deny(s"$name needs a call id"))
+    else
+      HelperSeat
+        .seated(workspace, readRoots, writeRoots, ceiling, hosts, sandbox, home, tool)
+        .map {
+          case Left(fault) => Decision.Deny(fault.explain)
+          case Right(_)    => Decision.Allow
+        }
 
   private def networkDecision(
       policy: PermissionPolicy,
@@ -231,41 +267,65 @@ object PermissionChoice:
       files: FileRoots,
       home: Path,
       sandbox: ShellSandbox,
+      budget: CommandBudget,
   ): UIO[Decision] =
     val name = label(tool, "execute")
     if !ceiling.allow.contains(Permission.RunCommands) then
       ZIO.succeed(Decision.Deny(missing(policy, Permission.RunCommands, name)))
     else
-      shellBase(tool, workspace, files, home).flatMap {
-        case ShellBase.Off(raw) => ZIO.succeed(Decision.Deny(s"$name cwd is $raw, outside the workspace"))
-        case ShellBase.Ok(base) =>
-          val effect  = command(tool).fold(ShellEffect.Opaque)(ShellWrite.effect)
-          val located = locations(tool)
-          val writing = effect match
-            case ShellEffect.ReadOnly  => located.nonEmpty
-            case ShellEffect.Writes(_) => true
-            case ShellEffect.Opaque    => true
-          if !writing then gate(name, ceiling, workspace, readRoots, writeRoots, base, sandbox)
-          else if !ceiling.allow.contains(Permission.WriteWorkspace) then
-            ZIO.succeed(Decision.Deny(missing(policy, Permission.WriteWorkspace, name)))
-          else
-            val targets = effect match
-              case ShellEffect.Writes(paths) => paths ++ located
-              case _                         => located
-            each(
-              name,
-              "writes",
-              writeRootsKey,
-              targets,
-              base,
-              rootPaths(workspace, writeRoots),
-              home,
-              files,
-            ).flatMap {
-              case Decision.Allow     => gate(name, ceiling, workspace, readRoots, writeRoots, base, sandbox)
-              case denied: Decision.Deny => ZIO.succeed(denied)
-            }
-      }
+      refusedWait(tool, budget) match
+        case Some(reason) => ZIO.succeed(Decision.Deny(reason))
+        case None         =>
+          shellBase(tool, workspace, files, home).flatMap {
+            case ShellBase.Off(raw) => ZIO.succeed(Decision.Deny(s"$name cwd is $raw, outside the workspace"))
+            case ShellBase.Ok(base) =>
+              val effect  = command(tool).fold(ShellEffect.Opaque)(ShellWrite.effect)
+              val located = locations(tool)
+              val writing = effect match
+                case ShellEffect.ReadOnly  => located.nonEmpty
+                case ShellEffect.Writes(_) => true
+                case ShellEffect.Opaque    => true
+              if !writing then gate(name, ceiling, workspace, readRoots, writeRoots, base, sandbox)
+              else if !ceiling.allow.contains(Permission.WriteWorkspace) then
+                ZIO.succeed(Decision.Deny(missing(policy, Permission.WriteWorkspace, name)))
+              else
+                val targets = effect match
+                  case ShellEffect.Writes(paths) => paths ++ located
+                  case _                         => located
+                each(
+                  name,
+                  "writes",
+                  writeRootsKey,
+                  targets,
+                  base,
+                  rootPaths(workspace, writeRoots),
+                  home,
+                  files,
+                ).flatMap {
+                  case Decision.Allow        => gate(name, ceiling, workspace, readRoots, writeRoots, base, sandbox)
+                  case denied: Decision.Deny => ZIO.succeed(denied)
+                }
+          }
+
+  private def refusedWait(tool: Json.Obj, budget: CommandBudget): Option[String] =
+    val capped  = waitMillis(tool, budget)
+    val watched = command(tool).flatMap(text => CommandWait.admit(text, budget.command)).map(_.explain)
+    capped.orElse(watched)
+
+  private def waitMillis(tool: Json.Obj, budget: CommandBudget): Option[String] =
+    JsonFields.field(tool, "rawInput").flatMap(JsonFields.obj).flatMap { raw =>
+      number(raw, "block_until_ms", budget).orElse(number(raw, "timeout_ms", budget))
+    }
+
+  private def number(raw: Json.Obj, key: String, budget: CommandBudget): Option[String] =
+    JsonFields.field(raw, key).flatMap {
+      case Json.Num(value) => CommandWait.admitMillis(value, budget.command).map(_.explain)
+      case Json.Str(text)  =>
+        CommandWait.readMillis(text) match
+          case Some(value) => CommandWait.admitMillis(value, budget.command).map(_.explain)
+          case None        => Some(CommandWait.WaitRefusal.Hidden.explain)
+      case _ => Some(CommandWait.WaitRefusal.Hidden.explain)
+    }
 
   private def gate(
       name: String,
@@ -276,10 +336,12 @@ object PermissionChoice:
       cwd: Path,
       sandbox: ShellSandbox,
   ): UIO[Decision] =
-    sandbox.profile(ShellBounds.of(ceiling, workspace, readRoots, writeRoots, cwd)).fold(
-      err => Decision.Deny(err.explain(name)),
-      _ => Decision.Allow,
-    )
+    sandbox
+      .profile(ShellBounds.of(ceiling, workspace, readRoots, writeRoots, cwd))
+      .fold(
+        err => Decision.Deny(err.explain(name)),
+        _ => Decision.Allow,
+      )
 
   private def confine(
       policy: PermissionPolicy,
@@ -309,7 +371,7 @@ object PermissionChoice:
   ): UIO[Decision] =
     def go(rest: Chunk[String]): UIO[Decision] =
       rest.headOption match
-        case None => ZIO.succeed(Decision.Allow)
+        case None         => ZIO.succeed(Decision.Allow)
         case Some(target) =>
           placed(target, base, roots, home, files).flatMap {
             case false => ZIO.succeed(Decision.Deny(outside(name, verb, target, key)))
@@ -329,16 +391,21 @@ object PermissionChoice:
       files: FileRoots,
   ): UIO[Boolean] =
     FileRoots.lexical(target, base, home) match
-      case None => ZIO.succeed(false)
+      case None      => ZIO.succeed(false)
       case Some(abs) =>
-        val cover = roots.filter(root => abs.startsWith(root))
-        if cover.isEmpty then ZIO.succeed(false)
-        else
-          files.resolve(abs).flatMap {
-            case None => ZIO.succeed(false)
-            case Some(real) =>
-              ZIO.foreach(cover)(files.resolve).map { resolved =>
-                resolved.flatten.exists(root => real.startsWith(root))
+        ZIO
+          .foreach(roots) { literal =>
+            files.resolve(literal).map(_.map(resolved => (literal, resolved)))
+          }
+          .flatMap { granted =>
+            val cover = granted.flatten.filter { (literal, resolved) =>
+              abs.startsWith(literal) || abs.startsWith(resolved)
+            }
+            if cover.isEmpty then ZIO.succeed(false)
+            else
+              files.resolve(abs).map {
+                case None       => false
+                case Some(real) => cover.exists { (_, resolved) => real.startsWith(resolved) }
               }
           }
 
@@ -348,7 +415,7 @@ object PermissionChoice:
       .flatMap(JsonFields.obj)
       .flatMap(obj => JsonFields.str(obj, "cwd").filter(_.nonEmpty))
     raw match
-      case None => ZIO.succeed(ShellBase.Ok(workspace.path))
+      case None       => ZIO.succeed(ShellBase.Ok(workspace.path))
       case Some(text) =>
         placed(text, workspace.path, Chunk(workspace.path.normalize), home, files).flatMap {
           case false => ZIO.succeed(ShellBase.Off(text))
@@ -468,6 +535,14 @@ object PermissionChoice:
     val at       = stripped.indexOf("__")
     if at <= 0 || at + 2 >= stripped.length then None
     else Some(McpCall.Named(stripped.take(at), stripped.drop(at + 2)))
+
+  /** The tool id. An ACP title such as `Execute \`...\`` is not an id. */
+  private def toolId(tool: Json.Obj, kind: String): String =
+    rawToolName(tool)
+      .orElse(JsonFields.str(tool, "name").filter(_.nonEmpty))
+      .orElse(JsonFields.str(tool, "toolName").filter(_.nonEmpty))
+      .orElse(metaName(tool).filter(found => normalize(found) != "use_tool"))
+      .getOrElse(label(tool, kind))
 
   private def label(tool: Json.Obj, kind: String): String =
     networkLabel(tool)

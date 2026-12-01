@@ -49,62 +49,70 @@ object WatchHttpSpec extends ZIOSpecDefault:
       )
     },
     test("a cross-site watch post does not call steer") {
-      ZIO.scoped {
-        for
-          memory  <- InMemory.make(Script.echo)
-          terret  <- Terret.make(memory, TerretConfig.closed, Hooks.identity)
-          streams <- WatchStreams.make
-          csrf    <- CsrfTokens.make
-          steer   <- ZIO.service[Steer]
-          routes = WatchRoutes.routes(terret, streams, steer, csrf)
-          response <- routes(posted("/watch/open")
-            .withHeader("Origin", "https://evil.example")
-            .withHeader("Host", "127.0.0.1:8081")
-            .withHeader("Sec-Fetch-Site", "cross-site")).provide(AuthLog.live)
-        yield assertTrue(response.status.code == 403, response.header("Access-Control-Allow-Origin").isEmpty)
-      }.provide(stubbed[Steer])
+      ZIO
+        .scoped {
+          for
+            memory  <- InMemory.make(Script.echo)
+            terret  <- Terret.make(memory, TerretConfig.closed, Hooks.identity)
+            streams <- WatchStreams.make
+            csrf    <- CsrfTokens.make
+            steer   <- ZIO.service[Steer]
+            routes = WatchRoutes.routes(terret, streams, steer, csrf)
+            response <- routes(
+              posted("/watch/open")
+                .withHeader("Origin", "https://evil.example")
+                .withHeader("Host", "127.0.0.1:8081")
+                .withHeader("Sec-Fetch-Site", "cross-site")
+            ).provide(AuthLog.live)
+          yield assertTrue(response.status.code == 403, response.header("Access-Control-Allow-Origin").isEmpty)
+        }
+        .provide(stubbed[Steer])
     },
     test("a watch post without the synchronizer token does not call steer") {
-      ZIO.scoped {
-        for
-          memory  <- InMemory.make(Script.echo)
-          terret  <- Terret.make(memory, TerretConfig.closed, Hooks.identity)
-          streams <- WatchStreams.make
-          csrf    <- CsrfTokens.make
-          steer   <- ZIO.service[Steer]
-          routes = WatchRoutes.routes(terret, streams, steer, csrf)
-          response <- routes(sameSite("/watch/open")).provide(AuthLog.live)
-        yield assertTrue(response.status.code == 401)
-      }.provide(stubbed[Steer])
+      ZIO
+        .scoped {
+          for
+            memory  <- InMemory.make(Script.echo)
+            terret  <- Terret.make(memory, TerretConfig.closed, Hooks.identity)
+            streams <- WatchStreams.make
+            csrf    <- CsrfTokens.make
+            steer   <- ZIO.service[Steer]
+            routes = WatchRoutes.routes(terret, streams, steer, csrf)
+            response <- routes(sameSite("/watch/open")).provide(AuthLog.live)
+          yield assertTrue(response.status.code == 401)
+        }
+        .provide(stubbed[Steer])
     },
     test("the token that the page minted accepts the form") {
-      ZIO.scoped {
-        for
-          memory  <- InMemory.make(Script.echo)
-          terret  <- Terret.make(memory, TerretConfig.closed, Hooks.identity)
-          space   <- ZIO.fromEither(Workspace.from("/work")).mapError(_.toString)
-          session <- terret.open(space).mapError(_.toString)
-          streams <- WatchStreams.make
-          csrf    <- CsrfTokens.make
-          token   <- csrf.issue("anonymous")
-          seen    <- Ref.make(Option.empty[String])
-          _       <- stub[Steer](_.queue(any[SessionId]))((_: SessionId) => ZIO.succeed(Chunk.empty))
-          _       <- stub[Steer](_.send(any[SessionId], any[String], any[String]))((_, text: String, _) =>
-            seen.set(Some(text))
-          )
-          steer  <- ZIO.service[Steer]
-          routes = WatchRoutes.routes(terret, streams, steer, csrf)
-          sent   <- routes(sameSite(s"/watch/${session.id.value}/run", "csrf" -> token, "prompt" -> "hello"))
-            .provide(AuthLog.live)
-          got <- seen.get
-        yield assertTrue(sent.status.code == 303, got.contains("hello"))
-      }.provide(stubbed[Steer])
+      ZIO
+        .scoped {
+          for
+            memory  <- InMemory.make(Script.echo)
+            terret  <- Terret.make(memory, TerretConfig.closed, Hooks.identity)
+            space   <- ZIO.fromEither(Workspace.from("/work")).mapError(_.toString)
+            session <- terret.open(space).mapError(_.toString)
+            streams <- WatchStreams.make
+            csrf    <- CsrfTokens.make
+            token   <- csrf.issue("anonymous")
+            seen    <- Ref.make(Option.empty[String])
+            _       <- stub[Steer](_.queue(any[SessionId]))((_: SessionId) => ZIO.succeed(Chunk.empty))
+            _       <- stub[Steer](_.send(any[SessionId], any[String], any[String]))((_, text: String, _) =>
+              seen.set(Some(text))
+            )
+            steer <- ZIO.service[Steer]
+            routes = WatchRoutes.routes(terret, streams, steer, csrf)
+            sent <- routes(sameSite(s"/watch/${session.id.value}/run", "csrf" -> token, "prompt" -> "hello"))
+              .provide(AuthLog.live)
+            got <- seen.get
+          yield assertTrue(sent.status.code == 303, got.contains("hello"))
+        }
+        .provide(stubbed[Steer])
     },
     test("the local listener does not serve a watch post") {
       for
         hits <- Ref.make(0)
-        key <- watchKey
-        routes = IngressRoutes.counting(hits)
+        key  <- watchKey
+        routes  = IngressRoutes.counting(hits)
         guarded = Ingress.local(routes, key)
         response <- guarded(sameSite("/watch/open")).provide(AccessGate.open, AuthLog.live)
         calls    <- hits.get
@@ -113,8 +121,8 @@ object WatchHttpSpec extends ZIOSpecDefault:
     test("a non-json mutation does not reach the handler") {
       for
         hits <- Ref.make(0)
-        key <- watchKey
-        routes = IngressRoutes.counting(hits)
+        key  <- watchKey
+        routes  = IngressRoutes.counting(hits)
         guarded = Ingress.local(routes, key)
         response <- guarded(
           Request
@@ -154,4 +162,3 @@ private object IngressRoutes:
         hits.update(_ + 1).as(Response.text("ran"))
       }
     )
-end IngressRoutes

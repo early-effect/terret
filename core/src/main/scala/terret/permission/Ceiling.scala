@@ -8,4 +8,3 @@ final case class Ceiling(allow: Set[Permission]):
 object Ceiling:
   val all: Ceiling    = Ceiling(Permission.values.toSet)
   val closed: Ceiling = Ceiling(Set(Permission.ReadWorkspace))
-end Ceiling

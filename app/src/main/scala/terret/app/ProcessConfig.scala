@@ -1,9 +1,14 @@
 package terret.app
 
 import heddle.mcp.events.StoreError
+import terret.config.{CommandBudget, CommandBudgetError}
 import terret.dsh.{DshConfig, DshConfigError}
 import terret.grok.{
+  AbsPath,
+  AbsPathError,
   AcpBind,
+  RootPathError,
+  RootPaths,
   GrokApproval,
   GrokConfig,
   GrokConfigError,
@@ -15,12 +20,13 @@ import terret.grok.{
   NetworkGrantError,
   NetworkPolicy,
 }
+import terret.git.{WorktreeRoot, WorktreeRootError}
 import terret.github.{GhAccess, GhCoordinates, GhGrantError}
 import terret.mcp.{EventPolicy, EventPolicyError}
 import terret.permission.{Ceiling, Permission, PermissionPolicy}
 import terret.transcript.{JournalBound, JournalBoundError}
 import terret.workspace.{Workspace, WorkspaceError}
-import zio.{Chunk, Config, Duration}
+import zio.{Chunk, Config, Duration, IO, ZIO}
 
 import java.nio.file.Path
 
@@ -46,6 +52,9 @@ final case class ProcessConfig(
     journal: JournalBound = JournalBound.default,
     access: Option[AccessConfig] = None,
     github: Option[GhCoordinates] = None,
+    budget: CommandBudget = CommandBudget.default,
+    state: Option[Path] = None,
+    worktreeRoot: WorktreeRoot = WorktreeRoot.default,
 )
 
 object ProcessConfig:
@@ -98,14 +107,29 @@ object ProcessConfig:
       keyFile: Option[String],
       keyService: Option[String],
       keyAccount: Option[String],
+      commandTimeout: Duration,
+      commandStall: Duration,
+      commandProgress: Duration,
+      state: Option[String],
   )
 
   /** One value so the process config product stays inside what `Config.++` flattens. */
+  private val commandTimeout: Config[Duration] =
+    Config.duration("timeout").withDefault(CommandBudget.commandDefault).nested("command")
+
+  private val commandStall: Config[Duration] =
+    Config.duration("stall").withDefault(CommandBudget.stallDefault).nested("command")
+
+  private val commandProgress: Config[Duration] =
+    Config.duration("progress").withDefault(CommandBudget.progressDefault).nested("command")
+
   private val boundRaw: Config[BoundRaw] =
-    (journalLimit ++ accessTeam ++ accessAudience ++ accessOwner ++ accessPort ++ keyFile ++ keyService ++ keyAccount)
-      .map { (journal, team, audience, owner, port, file, service, account) =>
-        BoundRaw(journal, team, audience, owner, port, file, service, account)
-      }
+    (
+      journalLimit ++ accessTeam ++ accessAudience ++ accessOwner ++ accessPort ++ keyFile ++ keyService ++
+        keyAccount ++ commandTimeout ++ commandStall ++ commandProgress ++ Config.string("state").optional
+    ).map { (journal, team, audience, owner, port, file, service, account, timeout, stall, progress, state) =>
+      BoundRaw(journal, team, audience, owner, port, file, service, account, timeout, stall, progress, state)
+    }
 
   private final case class OptInRaw(
       mcp: Option[String],
@@ -124,13 +148,14 @@ object ProcessConfig:
       OptInRaw(mcp, network, gh, githubRepo)
     }
 
-  private final case class RootsRaw(read: Option[String], write: Option[String])
+  private final case class RootsRaw(read: Option[String], write: Option[String], worktree: Option[String])
 
   private val rootsRaw: Config[RootsRaw] =
-    (Config
-      .string("readRoots")
-      .optional ++ Config.string("writeRoots").optional).map { (read, write) =>
-      RootsRaw(read, write)
+    (
+      Config.string("readRoots").optional ++ Config.string("writeRoots").optional ++
+        Config.string("worktreeRoot").optional
+    ).map { (read, write, worktree) =>
+      RootsRaw(read, write, worktree)
     }
 
   private val eventRaw: Config[EventRaw] =
@@ -217,24 +242,48 @@ object ProcessConfig:
           bound.keyFile,
           bound.keyService,
           bound.keyAccount,
+          bound.state,
           bound.journal,
           bound.team,
           bound.audience,
           bound.owner,
           bound.port,
           grokConfig,
+          commandTimeout = bound.commandTimeout,
+          commandStall = bound.commandStall,
+          commandProgress = bound.commandProgress,
+          worktreeRoot = roots.worktree,
         )
     }
 
-  def load(raw: Raw): Either[ProcessError, ProcessConfig] =
+  def load(raw: Raw): IO[ProcessError, ProcessConfig] =
+    ZIO.fromEither(decode(raw)).flatMap { config =>
+      validateRoots(config) *> stateOf(raw.state).map(state => config.copy(state = state))
+    }
+
+  private def validateRoots(config: ProcessConfig): IO[ProcessError, Unit] =
+    def validate(setting: RootSetting, root: Workspace): IO[ProcessError, Unit] =
+      RootPaths.resolve(root.path).mapError(ProcessError.Root(setting, _)).unit
+
+    ZIO.foreachDiscard(config.root)(validate(RootSetting.Root, _)) *>
+      config.worktreeRoot.validate(config.root.map(_.path)).mapError(ProcessError.WorktreeRoot(_)) *>
+      ZIO.foreachDiscard(config.writeRoots)(validate(RootSetting.WriteRoots, _)) *>
+      ZIO.foreachDiscard(config.readRoots)(validate(RootSetting.ReadRoots, _))
+  end validateRoots
+
+  private def decode(raw: Raw): Either[ProcessError, ProcessConfig] =
     for
-      listen     <- listenOf(raw)
-      policy     <- policyOf(raw.policy, raw.allow)
-      root       <- rootOf(raw.root)
-      version    <- versionOf(raw.version)
-      harness    <- harnessOf(raw, policy)
-      reads      <- rootsOf(raw.readRoots)
-      writes     <- rootsOf(raw.writeRoots)
+      listen       <- listenOf(raw)
+      policy       <- policyOf(raw.policy, raw.allow)
+      root         <- rootOf(raw.root)
+      worktreeRoot <- raw.worktreeRoot.fold[Either[ProcessError, WorktreeRoot]](Right(WorktreeRoot.default)) { text =>
+        WorktreeRoot.from(text).left.map(ProcessError.WorktreeRoot(_))
+      }
+      version <- versionOf(raw.version)
+      harness <- harnessOf(raw, policy)
+      reads   <- rootsOf(raw.readRoots, RootSetting.ReadRoots)
+      writes  <- rootsOf(raw.writeRoots, RootSetting.WriteRoots)
+      readable = includeWrites(reads, writes)
       grants     <- grantsOf(raw.mcp)
       network    <- hostsOf(raw.network)
       gh         <- ghOf(raw.gh)
@@ -249,7 +298,11 @@ object ProcessConfig:
         raw.accessPort,
         listen,
       )
-      key <- KeySource.parse(raw.keyFile, raw.keyService, raw.keyAccount)
+      key    <- KeySource.parse(raw.keyFile, raw.keyService, raw.keyAccount)
+      budget <- CommandBudget
+        .from(raw.commandTimeout, raw.commandStall, raw.commandProgress)
+        .left
+        .map(ProcessError.Command(_))
     yield ProcessConfig(
       listen,
       policy,
@@ -257,7 +310,7 @@ object ProcessConfig:
       version,
       harness,
       writes,
-      reads,
+      readable,
       grants,
       network,
       gh,
@@ -267,6 +320,9 @@ object ProcessConfig:
       journal = journal,
       access = access,
       github = github,
+      state = None,
+      budget = budget,
+      worktreeRoot = worktreeRoot,
     )
 
   private def listenOf(raw: Raw): Either[ProcessError, Listen] =
@@ -289,7 +345,13 @@ object ProcessConfig:
     root match
       case None      => Right(None)
       case Some(raw) =>
-        Workspace.from(raw).left.map(ProcessError.Workspace(_)).map(Some(_))
+        rootLiteral(raw, RootSetting.Root).map(Some(_))
+
+  private def rootLiteral(raw: String, setting: RootSetting): Either[ProcessError, Workspace] =
+    for
+      _    <- AbsPath.from(raw).left.map(error => ProcessError.Root(setting, RootPathError.InvalidLiteral(raw, error)))
+      root <- Workspace.from(raw).left.map(ProcessError.Workspace(_))
+    yield root
 
   private def policyOf(
       name: String,
@@ -323,6 +385,7 @@ object ProcessConfig:
       case "WriteWorkspace" => Right(Permission.WriteWorkspace)
       case "RunCommands"    => Right(Permission.RunCommands)
       case "Network"        => Right(Permission.Network)
+      case "SpawnSubagents" => Right(Permission.SpawnSubagents)
       case other            => Left(ProcessError.Permission(other))
 
   private def harnessOf(
@@ -352,24 +415,27 @@ object ProcessConfig:
         yield config
 
   private def rootsOf(
-      raw: Option[String]
+      raw: Option[String],
+      setting: RootSetting,
   ): Either[ProcessError, Chunk[Workspace]] =
     raw match
-      case None       => Right(Chunk.empty)
-      case Some(text) =>
+      case None                                                        => Right(Chunk.empty)
+      case Some(text) if text.exists(ch => ch < ' ' || ch == '\u007f') =>
+        Left(ProcessError.Root(setting, RootPathError.InvalidLiteral(text, AbsPathError.Illegal)))
+      case Some(text) if text.trim.isEmpty => Right(Chunk.empty)
+      case Some(text)                      =>
         text
-          .split(',')
-          .map(_.trim)
-          .filter(_.nonEmpty)
-          .foldLeft[Either[ProcessError, Chunk[Workspace]]](
-            Right(Chunk.empty)
-          ) {
-            case (Left(error), _)   => Left(error)
-            case (Right(acc), part) =>
-              Workspace.from(part) match
-                case Left(error)  => Left(ProcessError.Workspace(error))
-                case Right(found) => Right(acc :+ found)
+          .split(",", -1)
+          .foldLeft[Either[ProcessError, Chunk[Workspace]]](Right(Chunk.empty)) { (result, part) =>
+            for
+              acc  <- result
+              root <- rootLiteral(part.trim, setting)
+            yield acc :+ root
           }
+
+  /** A write root is readable. Listed read roots stay first. */
+  private def includeWrites(reads: Chunk[Workspace], writes: Chunk[Workspace]): Chunk[Workspace] =
+    writes.foldLeft(reads)((acc, root) => if acc.contains(root) then acc else acc :+ root)
 
   private def dshOf(raw: Raw): Either[ProcessError, DshConfig] =
     val grokKeys =
@@ -459,12 +525,17 @@ object ProcessConfig:
       keyFile: Option[String] = None,
       keyService: Option[String] = None,
       keyAccount: Option[String] = None,
+      state: Option[String] = None,
       journalLimit: Int = JournalBound.DefaultSize,
       accessTeam: Option[String] = None,
       accessAudience: Option[String] = None,
       accessOwner: Option[String] = None,
       accessPort: Option[Int] = None,
       grokConfig: Option[String] = None,
+      commandTimeout: Duration = CommandBudget.commandDefault,
+      commandStall: Duration = CommandBudget.stallDefault,
+      commandProgress: Duration = CommandBudget.progressDefault,
+      worktreeRoot: Option[String] = None,
   )
 
   private def grantsOf(raw: Option[String]): Either[ProcessError, McpPolicy] =
@@ -530,9 +601,33 @@ object ProcessConfig:
         case Listen.Http(_, local) if local == port => Left(ProcessError.Access(AccessConfigError.SamePort(port)))
         case _                                      => Right(port)
 
+  private def stateOf(raw: Option[String]): IO[ProcessError, Option[Path]] =
+    raw match
+      case None       => ZIO.succeed(None)
+      case Some(text) =>
+        val trimmed = text.trim
+        if trimmed.isEmpty then ZIO.fail(ProcessError.State)
+        else
+          ZIO
+            .attemptBlocking(Path.of(trimmed))
+            .refineOrDie { case _: java.nio.file.InvalidPathException => ProcessError.State }
+            .flatMap { path =>
+              if path.isAbsolute then ZIO.succeed(Some(path.normalize))
+              else ZIO.fail(ProcessError.State)
+            }
+
   private def present(raw: Option[String]): Option[String] =
     raw.map(_.trim).filter(_.nonEmpty)
 end ProcessConfig
+
+enum RootSetting:
+  case Root, ReadRoots, WriteRoots
+
+  def path: String = this match
+    case Root       => "terret.root"
+    case ReadRoots  => "terret.readRoots"
+    case WriteRoots => "terret.writeRoots"
+end RootSetting
 
 enum ProcessError:
   case Listen(value: String)
@@ -550,6 +645,8 @@ enum ProcessError:
   case BindUnexpected
   case CliAsk
   case Workspace(error: WorkspaceError)
+  case Root(setting: RootSetting, error: RootPathError)
+  case WorktreeRoot(error: WorktreeRootError)
   case Grok(error: GrokConfigError)
   case GrokConfigPath
   case Dsh(error: DshConfigError)
@@ -565,11 +662,14 @@ enum ProcessError:
   case Server(error: heddle.error.ServerError)
   case Stdio(cause: Throwable)
   case Config(error: zio.Config.Error)
+  case File(error: ConfigFileError)
   case KeyMissing
   case Key(error: KeyError)
   case KeyBoth
   case KeyPair
   case KeyPath
+  case Command(error: CommandBudgetError)
+  case State
 
   def render: String = this match
     case Listen(value)     => s"listen is http or stdio, got $value"
@@ -589,6 +689,8 @@ enum ProcessError:
     case BindUnexpected       => "bind fields belong on a socket transport"
     case CliAsk               => "the CLI transport cannot answer a permission prompt"
     case Workspace(error)     => s"workspace ${error.toString}"
+    case Root(setting, error) => s"${setting.path}: ${error.render}"
+    case WorktreeRoot(error)  => s"terret.worktreeRoot: ${error.render}"
     case Grok(error)          => s"grok ${error.toString}"
     case GrokConfigPath       => "grok.config is empty"
     case Dsh(error)           => s"dsh ${error.toString}"
@@ -604,12 +706,15 @@ enum ProcessError:
     case Server(error)        => error.message
     case Stdio(cause)         => s"stdio ${cause.toString}"
     case Config(error)        => error.toString
+    case File(error)          => error.render
     case KeyMissing           =>
       "HTTP needs a key: set terret.key.file to a mode 600 env file, or terret.key.service and terret.key.account"
-    case Key(error) => error.render
-    case KeyBoth    => "set terret.key.file or the keychain item, not both"
-    case KeyPair    => "terret.key.service and terret.key.account are set together"
-    case KeyPath    => "terret.key.file must be an absolute path"
+    case Key(error)     => error.render
+    case KeyBoth        => "set terret.key.file or the keychain item, not both"
+    case KeyPair        => "terret.key.service and terret.key.account are set together"
+    case KeyPath        => "terret.key.file must be an absolute path"
+    case Command(error) => error.render
+    case State          => "terret.state must be an absolute directory"
 
   private def journalMessage(error: JournalBoundError): String =
     error match

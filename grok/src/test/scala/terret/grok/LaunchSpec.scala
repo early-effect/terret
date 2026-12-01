@@ -72,6 +72,9 @@ object LaunchSpec extends ZIOSpecDefault:
           "grok-4.7",
         ),
         stdio.rendered == Chunk("grok", "--model", "grok-4.7", "agent", "stdio"),
+        Launch
+          .stdio(GrokConfig.stdio, PermissionPolicy.Inherit, Ceiling.all, resume = Some(id))
+          .rendered == Chunk("grok", "--resume", id.value, "agent", "stdio"),
         !plain.args.contains("--model"),
       )
     },
@@ -113,7 +116,7 @@ object LaunchSpec extends ZIOSpecDefault:
           "--permission-mode",
           "default",
           "--disallowed-tools",
-          "WebFetch,WebSearch,image_edit,image_gen,image_to_video,reference_to_video,search_tool,use_tool,web_fetch,web_search",
+          "WebFetch,WebSearch,get_command_or_subagent_output,get_task_output,image_edit,image_gen,image_to_video,monitor,reference_to_video,search_tool,spawn_subagent,use_tool,wait_commands_or_subagents,wait_tasks,web_fetch,web_search",
           "--disable-web-search",
         ),
         !argv.args.contains("--allow"),
@@ -161,7 +164,7 @@ object LaunchSpec extends ZIOSpecDefault:
           "--permission-mode",
           "default",
           "--disallowed-tools",
-          "search_tool,use_tool",
+          "get_command_or_subagent_output,get_task_output,monitor,search_tool,use_tool,wait_commands_or_subagents,wait_tasks",
           "agent",
           "stdio",
         )
@@ -193,13 +196,21 @@ object LaunchSpec extends ZIOSpecDefault:
         network = hosts,
       )
       assertTrue(
-        withGrant.rendered == Chunk("grok", "--permission-mode", "default", "agent", "stdio"),
+        withGrant.rendered == Chunk(
+          "grok",
+          "--permission-mode",
+          "default",
+          "--disallowed-tools",
+          "get_command_or_subagent_output,get_task_output,monitor,wait_commands_or_subagents,wait_tasks",
+          "agent",
+          "stdio",
+        ),
         empty.rendered == Chunk(
           "grok",
           "--permission-mode",
           "default",
           "--disallowed-tools",
-          "search_tool,use_tool",
+          "get_command_or_subagent_output,get_task_output,monitor,search_tool,use_tool,wait_commands_or_subagents,wait_tasks",
           "agent",
           "stdio",
         ),
@@ -210,6 +221,14 @@ object LaunchSpec extends ZIOSpecDefault:
       assertTrue(
         argv.args.contains("--disable-web-search"),
         deny(argv).exists(names => names.contains("web_fetch") && names.contains("web_search")),
+      )
+    },
+    test("SpawnSubagents is its own gate") {
+      val helpers = Ceiling(commands.allow + Permission.SpawnSubagents)
+      assertTrue(
+        Launch.denied(commands).contains("spawn_subagent"),
+        !Launch.denied(helpers).contains("spawn_subagent"),
+        !Launch.denied(helpers).contains("task"),
       )
     },
     test("denied names stay sorted and name the shell the model sees") {

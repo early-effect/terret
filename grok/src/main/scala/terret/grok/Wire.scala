@@ -8,7 +8,6 @@ enum Wire:
   case Note(method: String, params: Json)
   case Ok(id: Json, result: Json)
   case Err(id: Json, code: Int)
-end Wire
 
 object Wire:
   def request(id: Int, method: String, params: Json): Json =
@@ -55,11 +54,11 @@ object Wire:
         val result = JsonFields.field(obj, "result")
         val error  = JsonFields.field(obj, "error")
         (method, id, result, error) match
-          case (Some(name), Some(found), _, _)            => Right(Wire.Call(found, name, params))
-          case (Some(name), None, _, _)                   => Right(Wire.Note(name, params))
-          case (None, Some(found), _, Some(err))          => Right(Wire.Err(found, codeOf(err)))
-          case (None, Some(found), Some(value), None)     => Right(Wire.Ok(found, value))
-          case _                                          => Left(ProtocolFault.Malformed)
+          case (Some(name), Some(found), _, _)        => Right(Wire.Call(found, name, params))
+          case (Some(name), None, _, _)               => Right(Wire.Note(name, params))
+          case (None, Some(found), _, Some(err))      => Right(Wire.Err(found, codeOf(err)))
+          case (None, Some(found), Some(value), None) => Right(Wire.Ok(found, value))
+          case _                                      => Left(ProtocolFault.Malformed)
       case _ => Left(ProtocolFault.Malformed)
 
   def sameId(left: Json, right: Json): Boolean =

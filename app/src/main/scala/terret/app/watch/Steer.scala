@@ -128,8 +128,7 @@ private final class SteerLive(
   def drop(id: SessionId, item: String, actor: String): IO[SteerError, Unit] =
     val _ = actor
     exclusive(id) { lane =>
-      if lane.queue.exists(_.id == item) then
-        ZIO.succeed((lane.copy(queue = lane.queue.filter(_.id != item)), ()))
+      if lane.queue.exists(_.id == item) then ZIO.succeed((lane.copy(queue = lane.queue.filter(_.id != item)), ()))
       else ZIO.fail(SteerError.UnknownItem(item))
     }
 
@@ -195,7 +194,7 @@ private final class SteerLive(
         if session.state == SessionState.Running then ZIO.succeed((lane, ()))
         else
           lane.queue.headOption match
-            case None => ZIO.succeed((lane, ()))
+            case None       => ZIO.succeed((lane, ()))
             case Some(item) =>
               launch(id, item.text, item.actor).flatMap { _ =>
                 ZIO.succeed((lane.copy(queue = lane.queue.drop(1)), ()))
@@ -213,22 +212,24 @@ private final class SteerLive(
     }
 
   private def arm(id: SessionId): UIO[Unit] =
-    armed.modify { ids =>
-      if ids.contains(id) then (false, ids) else (true, ids + id)
-    }.flatMap {
-      case false => ZIO.unit
-      case true  =>
-        terret
-          .follow(id, None)
-          .foreach { entry =>
-            entry.event match
-              case Event.TurnFinished(_) => pump(id).ignore
-              case _                     => ZIO.unit
-          }
-          .ignore
-          .forkIn(scope)
-          .unit
-    }
+    armed
+      .modify { ids =>
+        if ids.contains(id) then (false, ids) else (true, ids + id)
+      }
+      .flatMap {
+        case false => ZIO.unit
+        case true  =>
+          terret
+            .follow(id, None)
+            .foreach { entry =>
+              entry.event match
+                case Event.TurnFinished(_) => pump(id).ignore
+                case _                     => ZIO.unit
+            }
+            .ignore
+            .forkIn(scope)
+            .unit
+      }
 
   private def lift(error: TerretError): SteerError =
     error match
@@ -239,4 +240,7 @@ private final class SteerLive(
       case TerretError.UnknownModel(name, known) => SteerError.Model(name, known)
       case TerretError.Models(_)                 => SteerError.Models
       case TerretError.Harness(failure)          => SteerError.Harness(failure)
+      case TerretError.Worktree(_)               => SteerError.Workspace(WatchPathError.Invalid)
+      case TerretError.BadResume                 => SteerError.Harness(HarnessFailure.BadResume)
+      case TerretError.Sessions(error)           => SteerError.Harness(HarnessFailure.Sessions(error))
 end SteerLive

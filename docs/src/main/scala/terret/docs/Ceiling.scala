@@ -12,14 +12,17 @@ Nothing set is `Closed`. That cap is `ReadWorkspace` only. A request is intersec
 cap, and the session records what was dropped.
 
 `Clamp` uses the ceiling it was given. `Inherit` uses every permission: `ReadWorkspace`,
-`WriteWorkspace`, `RunCommands`, and `Network`. A workspace outside the configured root is
-rejected. An unset root means the opened workspace is its own root.
+`WriteWorkspace`, `RunCommands`, `Network`, and `SpawnSubagents`. An ordinary workspace outside
+`terret.root` is rejected. With no project root, an ordinary workspace is its own root. A managed
+worktree sits under the separate `terret.worktreeRoot` and still requires `terret.root` for
+admission. The checkout root is not an extra read or write grant.
 
 On Grok, `Ask` under `Closed` or `Clamp` is ACP stdio. The ceiling removes every tool it does not
 grant, and terret answers `session/request_permission`. A file tool is allowed only when its path,
 after `~` and `..` and symlink resolution, sits inside a granted root. With no extra config the only
 root is the session workspace. `readRoots` adds read roots and `writeRoots` adds write roots. Both
-default to empty, and neither grant implies the other: `ReadWorkspace` never grants a write. The
+default to empty. A write root is included in the read roots. A read root does not grant a write,
+and `ReadWorkspace` never grants a write. The
 check runs when the call arrives, against the real path. A path that is already outside every root
 is refused without resolving it. A refusal names the missing grant, or `terret.readRoots` /
 `terret.writeRoots`, and it is recorded as an activity message. When server policy removed the
@@ -27,8 +30,8 @@ grant, the refusal says it was clamped by server policy, and the turn continues.
 A ceiling without `RunCommands` removes the shell, including both names Grok uses for it. When the
 shell is granted, its cwd is the workspace. The scan refuses a write the command line shows unless
 `WriteWorkspace` covers that path. A command terret starts is confined: it may write in the workspace
-and `writeRoots` only when `WriteWorkspace` is granted, it may read the workspace and `readRoots`,
-and network follows `Network`. The SDKMAN JDK is readable when `current` resolves to a directory
+and `writeRoots` only when `WriteWorkspace` is granted, it may read the workspace, `readRoots`, and
+every write root, and network follows `Network`. The SDKMAN JDK is readable when `current` resolves to a directory
 strictly inside `~/.sdkman/candidates/java/`. The link is only a literal, so lookup can lstat and
 readlink it, and a symlink at `.sdkman` is not granted. A symlink inside that directory that
 points outside it is denied. SDKMAN sbt is the same kind of grant: `candidates/sbt/current` and the
@@ -69,6 +72,14 @@ and `GIT_WORK_TREE` is the workspace. A pointer that leaves the project root is 
 ceiling grants it, which a command
 needs when a cache is empty and it has to fetch. A host that cannot apply that profile refuses
 the command. Grok's own process is not sandboxed.
+`SpawnSubagents` is separate from `RunCommands`. Without it, `spawn_subagent` stays on
+`--disallowed-tools` and a permission request for it is refused. With it, the request is
+allowed only when it stays inside the parent session: the same workspace, the same read,
+write, and exec roots, the same network grant, and the same temp directory. A worktree, another
+cwd, an extra root, an unlisted host, or another temp directory is refused. Cancelling or
+closing the session cancels those helpers. A helper start, a helper update, and a helper
+cancel are milestones on that session.
+
 `Network` covers `web_fetch` and `web_search`. A ceiling without `Network` removes both and
 passes `--disable-web-search`. A `use_tool` request whose `tool_name` is one of those, or
 another network tool, is `Network` too. A running command reports only new output.
@@ -82,7 +93,12 @@ another network tool, is `Network` too. A running command reports only new outpu
     exampleValue(Ceiling.all.clamp(Ceiling.closed)).assert { (kept, dropped) =>
       assertTrue(
         kept.allow == Set(Permission.ReadWorkspace),
-        dropped == Set(Permission.WriteWorkspace, Permission.RunCommands, Permission.Network),
+        dropped == Set(
+          Permission.WriteWorkspace,
+          Permission.RunCommands,
+          Permission.Network,
+          Permission.SpawnSubagents,
+        ),
       )
     },
   )
