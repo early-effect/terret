@@ -214,6 +214,7 @@ enum JobFailure derives Schema, JsonCodec:
   case GhTooLarge
   case WorktreeRefused(problem: WireWorktree)
   case WorktreeFailed
+  case WorktreePruneFailed
   case BadResume
   case SessionsUnreadable
   case SessionsUnwritable
@@ -243,22 +244,29 @@ object JobFailure:
 
   private def worktree(error: WorktreeError): JobFailure =
     error match
-      case WorktreeError.Failed => WorktreeFailed
-      case other                => WorktreeRefused(wireWorktree(other))
-
-  private def wireWorktree(error: WorktreeError): WireWorktree =
-    error match
-      case WorktreeError.NoRoot        => WireWorktree.NoRoot
-      case WorktreeError.NotRepository => WireWorktree.NotRepository
-      case WorktreeError.BadBranch     => WireWorktree.BadBranch
-      case WorktreeError.BadBase       => WireWorktree.BadBase
-      case WorktreeError.Protected     => WireWorktree.Protected
-      case WorktreeError.Occupied      => WireWorktree.Occupied
-      case WorktreeError.BranchTaken   => WireWorktree.BranchTaken
-      case WorktreeError.Escaped       => WireWorktree.Escaped
-      case WorktreeError.MissingBase   => WireWorktree.MissingBase
-      case WorktreeError.Detached      => WireWorktree.Detached
-      case WorktreeError.Failed        => WireWorktree.Failed
+      case WorktreeError.Failed           => WorktreeFailed
+      case WorktreeError.PruneFailed      => WorktreePruneFailed
+      case WorktreeError.NoRoot           => WorktreeRefused(WireWorktree.NoRoot)
+      case WorktreeError.NotRepository    => WorktreeRefused(WireWorktree.NotRepository)
+      case WorktreeError.BadBranch        => WorktreeRefused(WireWorktree.BadBranch)
+      case WorktreeError.BadBase          => WorktreeRefused(WireWorktree.BadBase)
+      case WorktreeError.Protected        => WorktreeRefused(WireWorktree.Protected)
+      case WorktreeError.Occupied         => WorktreeRefused(WireWorktree.Occupied)
+      case WorktreeError.BranchTaken      => WorktreeRefused(WireWorktree.BranchTaken)
+      case WorktreeError.Escaped          => WorktreeRefused(WireWorktree.Escaped)
+      case WorktreeError.MissingBase      => WorktreeRefused(WireWorktree.MissingBase)
+      case WorktreeError.Detached         => WorktreeRefused(WireWorktree.Detached)
+      case WorktreeError.InvalidRoot(_)   => WorktreeRefused(WireWorktree.InvalidRoot)
+      case WorktreeError.NotManaged       => WorktreeRefused(WireWorktree.NotManaged)
+      case WorktreeError.WrongRepository  => WorktreeRefused(WireWorktree.WrongRepository)
+      case WorktreeError.MainWorktree     => WorktreeRefused(WireWorktree.MainWorktree)
+      case WorktreeError.NestedCheckout   => WorktreeRefused(WireWorktree.NestedCheckout)
+      case WorktreeError.AddIncomplete    => WorktreeRefused(WireWorktree.AddIncomplete)
+      case WorktreeError.Dirty            => WorktreeRefused(WireWorktree.Dirty)
+      case WorktreeError.Locked           => WorktreeRefused(WireWorktree.Locked)
+      case WorktreeError.UnsafeGitConfig  => WorktreeRefused(WireWorktree.UnsafeGitConfig)
+      case WorktreeError.InUse            => WorktreeRefused(WireWorktree.InUse)
+      case WorktreeError.RetirementFailed => WorktreeRefused(WireWorktree.RetirementFailed)
 
   def fromFind(error: FindError): JobFailure =
     error match
@@ -336,6 +344,12 @@ end JobFailure
 
 final case class OpenWorktree(branch: String, base: String) derives Schema, JsonCodec
 
+final case class RemoveWorktreeJob(repository: String, workspace: String, force: Option[Boolean] = None)
+    derives Schema,
+      JsonCodec
+
+final case class RemovedWorktree(workspace: String) derives Schema, JsonCodec
+
 enum WireWorktree derives Schema, JsonCodec:
   case NoRoot
   case NotRepository
@@ -348,6 +362,17 @@ enum WireWorktree derives Schema, JsonCodec:
   case MissingBase
   case Detached
   case Failed
+  case InvalidRoot
+  case NotManaged
+  case WrongRepository
+  case MainWorktree
+  case NestedCheckout
+  case AddIncomplete
+  case Dirty
+  case Locked
+  case UnsafeGitConfig
+  case InUse
+  case RetirementFailed
 
 final case class OpenJob(
     workspace: String,

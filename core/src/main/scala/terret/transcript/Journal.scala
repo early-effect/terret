@@ -35,6 +35,9 @@ final class Journal private (
       _ <- if won then ZIO.unit else hub.shutdown.unit
     yield ()
 
+  def retire(id: SessionId): UIO[Unit] =
+    slots.modify(rows => (rows.get(id), rows.removed(id))).flatMap(slot => ZIO.foreachDiscard(slot)(_.hub.shutdown))
+
   def append(id: SessionId, event: Event): UIO[Unit] =
     slots.get.flatMap { rows =>
       rows.get(id) match

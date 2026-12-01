@@ -1,9 +1,15 @@
 package terret.app
 
-import heddle.mcp.protocol.{ClientRequest, Message, Methods, ProtocolVersion, RequestId}
+import heddle.{Body, Request, Status}
+import heddle.mcp.events.WebhookTransport
+import heddle.mcp.protocol.{ClientRequest, Message, Methods, ProtocolVersion, RequestId, ToolName}
 import heddle.mcp.transport.Http
-import terret.mcp.{EventsKey, OpenJob, Opened, RunJob, SessionJob, StatusView, WireState}
+import terret.Terret
+import terret.config.TerretConfig
+import terret.hooks.Hooks
+import terret.mcp.{EventsKey, OpenJob, Opened, RunJob, SessionJob, StatusView, TerretMcp, WireState}
 import terret.memory.{InMemory, Script}
+import terret.milestone.Milestones
 import terret.model.ModelCatalog
 import terret.permission.{Permission, PermissionPolicy}
 import terret.proc.WritableTmp
@@ -596,6 +602,7 @@ object ProcessSpec extends ZIOSpecDefault:
           status == Right(
             Set(
               "open",
+              "remove_worktree",
               "run",
               "status",
               "resume",
@@ -699,6 +706,7 @@ object ProcessSpec extends ZIOSpecDefault:
           mcp == Right(
             Set(
               "open",
+              "remove_worktree",
               "run",
               "status",
               "resume",
@@ -842,6 +850,59 @@ object ProcessSpec extends ZIOSpecDefault:
             .Key(KeyError.Exposed)
             .render == "key file must be mode 600",
           !ProcessError.Key(KeyError.Exposed).render.contains(HttpSecret),
+        )
+      }
+    },
+    test("HTTP gates remove_worktree on the configured MCP key and has no direct removal route") {
+      ZIO.scoped {
+        for
+          memory <- InMemory.make(Script.echo)
+          terret <- Terret.make(memory, TerretConfig.closed, Hooks.identity)
+          key    <- ZIO.fromOption(EventsKey.from(HttpSecret))
+          served <- ZIO.fromEither(TerretMcp.served(terret, "test", key = Some(key)))
+          tool   <- ZIO.fromEither(ToolName.from("remove_worktree"))
+          args = Json.Obj(
+            "repository" -> Json.Str("/work/repo"),
+            "workspace"  -> Json.Str("/checkouts/repo/feature"),
+            "force"      -> Json.Bool(true),
+          )
+          id   = RequestId.Num(1)
+          call = Request
+            .post("/mcp", Body.json(Message.stateless(id, ClientRequest.CallTool(tool, args)).json.toJson))
+            .withHeader("Content-Type", "application/json")
+            .withHeader(Http.ProtocolHeader, ProtocolVersion.Current.value)
+            .withHeader(Http.MethodHeader, Methods.CallTool)
+            .withHeader(Http.NameHeader, tool.value)
+            .withHeader("Accept", "application/json")
+          direct = Request
+            .post("/worktrees/remove", Body.json(args.toJson))
+            .withHeader("Content-Type", "application/json")
+          routes = Ingress.local(served.routes, key)
+          responses <- (for
+            missing <- routes(call)
+            wrong   <- routes(call.withHeader(EventsKey.Header, WrongSecret))
+            granted <- routes(call.withHeader(EventsKey.Header, HttpSecret))
+            absent  <- routes(direct)
+          yield (missing, wrong, granted, absent)).provide(
+            served.mcp.eventsLayer,
+            WebhookTransport.unavailable,
+            Milestones.live,
+            AccessGate.open,
+            AuthLog.live,
+          )
+          (missing, wrong, granted, absent) = responses
+          text <- granted.body.utf8
+          reached = text.fromJson[Json].toOption.flatMap(json => Message.decode(json).toOption).exists {
+            case Message.Result(`id`, body) =>
+              body.get("isError").contains(Json.Bool(true)) && body.get("structuredContent").isDefined
+            case _ => false
+          }
+        yield assertTrue(
+          missing.status == Status.Unauthorized,
+          wrong.status == Status.Unauthorized,
+          granted.status == Status.Ok,
+          reached,
+          absent.status == Status.NotFound,
         )
       }
     },

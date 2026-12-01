@@ -23,9 +23,31 @@ final class ShellTerminals private (
     parent: Scope,
     ids: Ref[Int],
     live: Ref[Map[String, ShellTerminals.Running]],
+    admission: Ref[ShellTerminals.Admission],
     budget: CommandBudget,
 ):
+  import ShellTerminals.Admission
+
   def create(argv: Chunk[String], bounds: ShellBounds, limit: Int, command: String): IO[SandboxError, String] =
+    ZIO.scoped(enter *> start(argv, bounds, limit, command))
+
+  private def enter: ZIO[Scope, SandboxError, Unit] =
+    val reserve = admission.modify {
+      case Admission.Accepting(pending) => (true, Admission.Accepting(pending + 1))
+      case Admission.Retiring           => (false, Admission.Retiring)
+      case Admission.Retired            => (false, Admission.Retired)
+    }
+    ZIO
+      .acquireRelease(reserve.filterOrFail(identity)(SandboxError.Rejected)) { _ =>
+        admission.update {
+          case Admission.Accepting(pending) => Admission.Accepting(pending - 1)
+          case Admission.Retiring           => Admission.Retiring
+          case Admission.Retired            => Admission.Retired
+        }
+      }
+      .unit
+
+  private def start(argv: Chunk[String], bounds: ShellBounds, limit: Int, command: String): IO[SandboxError, String] =
     ZIO.uninterruptibleMask { restore =>
       for
         id  <- ids.modify(n => (s"t$n", n + 1))
@@ -36,7 +58,8 @@ final class ShellTerminals private (
         child   <- Scope.make
         _       <- parent.addFinalizer(child.close(Exit.unit))
         feed    <- child.extend(log.listen(tag))
-        handle  <- restore(sandbox.start(argv, bounds, limit, tag)).tapError(_ => child.close(Exit.unit))
+        handle  <- sandbox.start(argv, bounds, limit, tag).tapError(_ => child.close(Exit.unit))
+        _       <- child.addFinalizer(handle.kill.unlessZIO(handle.retirementReady).unit)
         sent    <- Ref.make(0)
         stopped <- Ref.make(false)
         shown = if command.length <= ShellTerminals.CommandCap then command else command.take(ShellTerminals.CommandCap)
@@ -69,10 +92,35 @@ final class ShellTerminals private (
     running(id).flatMap(stop)
 
   def release(id: String): IO[SandboxError, Unit] =
-    take(id).flatMap {
-      case None        => ZIO.fail(SandboxError.Rejected)
-      case Some(found) => found.handle.kill.uninterruptible *> found.scope.close(Exit.unit)
+    (kill(id) *> live
+      .modify { rows =>
+        (rows.contains(id), rows.removed(id))
+      }
+      .flatMap { removed =>
+        if removed then ZIO.unit else ZIO.fail(SandboxError.Rejected)
+      }).uninterruptible
+
+  private[grok] def hasUnconfirmedExit: UIO[Boolean] =
+    live.get.flatMap(rows => ZIO.exists(rows.values)(_.handle.retirementReady.negate))
+
+  private[grok] def reserveRetirement: ZIO[Scope, SandboxError, Unit] =
+    val freeze = admission.modify {
+      case Admission.Accepting(0) => (true, Admission.Retiring)
+      case current                => (false, current)
     }
+    ZIO.acquireRelease(freeze.filterOrFail(identity)(SandboxError.Rejected)) { _ =>
+      admission.update {
+        case Admission.Retiring => Admission.Accepting(0)
+        case current            => current
+      }
+    } *> ZIO.fail(SandboxError.Rejected).whenZIO(hasUnconfirmedExit).unit
+
+  /** The caller holds the workspace lease and has confirmed every terminal exited. */
+  private[grok] def retireExited: UIO[Unit] =
+    (admission.set(Admission.Retired) *>
+      live
+        .getAndSet(Map.empty)
+        .flatMap(rows => ZIO.foreachDiscard(rows.values)(_.scope.close(Exit.unit)))).uninterruptible
 
   def shutdown: UIO[Unit] =
     live.getAndSet(Map.empty).flatMap { rows =>
@@ -108,8 +156,9 @@ final class ShellTerminals private (
       (rows, next)
     }
 
-  private def stop(found: ShellTerminals.Running): UIO[Unit] =
-    (found.handle.kill.uninterruptible *> found.scope.close(Exit.unit)).uninterruptible
+  private def stop(found: ShellTerminals.Running): IO[SandboxError, Unit] =
+    (found.handle.kill *> found.handle.retirementReady.filterOrFail(identity)(SandboxError.Rejected) *>
+      found.scope.close(Exit.unit)).uninterruptible
 
   private def running(id: String): IO[SandboxError, ShellTerminals.Running] =
     live.get.flatMap { rows =>
@@ -118,16 +167,14 @@ final class ShellTerminals private (
         case None        => ZIO.fail(SandboxError.Rejected)
     }
 
-  private def take(id: String): IO[SandboxError, Option[ShellTerminals.Running]] =
-    live.modify { rows =>
-      rows.get(id) match
-        case None        => (None, rows)
-        case Some(found) => (Some(found), rows - id)
-    }
 end ShellTerminals
 
 object ShellTerminals:
   private[grok] val CommandCap: Int = 1024
+
+  private enum Admission:
+    case Accepting(pending: Int)
+    case Retiring, Retired
 
   private final case class Running(
       handle: SandboxHandle,
@@ -145,10 +192,11 @@ object ShellTerminals:
       budget: CommandBudget = CommandBudget.default,
   ): ZIO[Scope, Nothing, ShellTerminals] =
     for
-      parent <- ZIO.scope
-      ids    <- Ref.make(1)
-      live   <- Ref.make(Map.empty[String, Running])
-    yield ShellTerminals(sandbox, log, parent, ids, live, budget)
+      parent    <- ZIO.scope
+      ids       <- Ref.make(1)
+      live      <- Ref.make(Map.empty[String, Running])
+      admission <- Ref.make[Admission](Admission.Accepting(0))
+    yield ShellTerminals(sandbox, log, parent, ids, live, admission, budget)
 
   /** A terminal with no denial log. Tests that never start a command use this. */
   def make(sandbox: ShellSandbox): ZIO[Scope, Nothing, ShellTerminals] =

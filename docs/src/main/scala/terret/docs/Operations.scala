@@ -33,6 +33,20 @@ hold, or that cannot be restored, is skipped and logged, and startup continues. 
 whose deliveries are failing is left to expire. Restart waits use `terret.restart.pace`,
 `terret.restart.exit`, `terret.restart.port`, and `terret.restart.listen`.
 
+## Managed worktrees
+
+Set `terret.root` to the directory containing source repositories. Terret puts managed linked
+checkouts under `terret.worktreeRoot`, which defaults to `terret-worktrees` under the server's
+`java.io.tmpdir`. Set an absolute checkout root outside the project tree if the operating system
+cleans that temp directory and the checkouts need to survive. The two roots must remain disjoint
+when symlinks resolve.
+
+Use the MCP tool `remove_worktree` to retire a managed checkout. It leaves the branch and prunes
+stale worktree metadata in the source repository. Terret does not migrate or remove old sibling
+worktrees; manage them separately with Git. See [Jobs](jobs.html#worktree) for the tool inputs.
+
+## Documentation
+
 `./histos test` proves the docs. Each page is a Scala program that asserts under the test run
 and then renders to the site, so a snippet that does not compile or does not hold fails CI. The
 catalog names specular-histos, and the build turns that site service on. A push to `main`

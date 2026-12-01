@@ -20,6 +20,7 @@ import terret.grok.{
   NetworkGrantError,
   NetworkPolicy,
 }
+import terret.git.{WorktreeRoot, WorktreeRootError}
 import terret.github.{GhAccess, GhCoordinates, GhGrantError}
 import terret.mcp.{EventPolicy, EventPolicyError}
 import terret.permission.{Ceiling, Permission, PermissionPolicy}
@@ -53,6 +54,7 @@ final case class ProcessConfig(
     github: Option[GhCoordinates] = None,
     budget: CommandBudget = CommandBudget.default,
     state: Option[Path] = None,
+    worktreeRoot: WorktreeRoot = WorktreeRoot.default,
 )
 
 object ProcessConfig:
@@ -146,13 +148,14 @@ object ProcessConfig:
       OptInRaw(mcp, network, gh, githubRepo)
     }
 
-  private final case class RootsRaw(read: Option[String], write: Option[String])
+  private final case class RootsRaw(read: Option[String], write: Option[String], worktree: Option[String])
 
   private val rootsRaw: Config[RootsRaw] =
-    (Config
-      .string("readRoots")
-      .optional ++ Config.string("writeRoots").optional).map { (read, write) =>
-      RootsRaw(read, write)
+    (
+      Config.string("readRoots").optional ++ Config.string("writeRoots").optional ++
+        Config.string("worktreeRoot").optional
+    ).map { (read, write, worktree) =>
+      RootsRaw(read, write, worktree)
     }
 
   private val eventRaw: Config[EventRaw] =
@@ -249,6 +252,7 @@ object ProcessConfig:
           commandTimeout = bound.commandTimeout,
           commandStall = bound.commandStall,
           commandProgress = bound.commandProgress,
+          worktreeRoot = roots.worktree,
         )
     }
 
@@ -262,15 +266,19 @@ object ProcessConfig:
       RootPaths.resolve(root.path).mapError(ProcessError.Root(setting, _)).unit
 
     ZIO.foreachDiscard(config.root)(validate(RootSetting.Root, _)) *>
+      config.worktreeRoot.validate(config.root.map(_.path)).mapError(ProcessError.WorktreeRoot(_)) *>
       ZIO.foreachDiscard(config.writeRoots)(validate(RootSetting.WriteRoots, _)) *>
       ZIO.foreachDiscard(config.readRoots)(validate(RootSetting.ReadRoots, _))
   end validateRoots
 
   private def decode(raw: Raw): Either[ProcessError, ProcessConfig] =
     for
-      listen  <- listenOf(raw)
-      policy  <- policyOf(raw.policy, raw.allow)
-      root    <- rootOf(raw.root)
+      listen       <- listenOf(raw)
+      policy       <- policyOf(raw.policy, raw.allow)
+      root         <- rootOf(raw.root)
+      worktreeRoot <- raw.worktreeRoot.fold[Either[ProcessError, WorktreeRoot]](Right(WorktreeRoot.default)) { text =>
+        WorktreeRoot.from(text).left.map(ProcessError.WorktreeRoot(_))
+      }
       version <- versionOf(raw.version)
       harness <- harnessOf(raw, policy)
       reads   <- rootsOf(raw.readRoots, RootSetting.ReadRoots)
@@ -314,6 +322,7 @@ object ProcessConfig:
       github = github,
       state = None,
       budget = budget,
+      worktreeRoot = worktreeRoot,
     )
 
   private def listenOf(raw: Raw): Either[ProcessError, Listen] =
@@ -526,6 +535,7 @@ object ProcessConfig:
       commandTimeout: Duration = CommandBudget.commandDefault,
       commandStall: Duration = CommandBudget.stallDefault,
       commandProgress: Duration = CommandBudget.progressDefault,
+      worktreeRoot: Option[String] = None,
   )
 
   private def grantsOf(raw: Option[String]): Either[ProcessError, McpPolicy] =
@@ -636,6 +646,7 @@ enum ProcessError:
   case CliAsk
   case Workspace(error: WorkspaceError)
   case Root(setting: RootSetting, error: RootPathError)
+  case WorktreeRoot(error: WorktreeRootError)
   case Grok(error: GrokConfigError)
   case GrokConfigPath
   case Dsh(error: DshConfigError)
@@ -679,6 +690,7 @@ enum ProcessError:
     case CliAsk               => "the CLI transport cannot answer a permission prompt"
     case Workspace(error)     => s"workspace ${error.toString}"
     case Root(setting, error) => s"${setting.path}: ${error.render}"
+    case WorktreeRoot(error)  => s"terret.worktreeRoot: ${error.render}"
     case Grok(error)          => s"grok ${error.toString}"
     case GrokConfigPath       => "grok.config is empty"
     case Dsh(error)           => s"dsh ${error.toString}"

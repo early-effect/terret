@@ -27,9 +27,10 @@ private[grok] object SessionSandboxes:
       project: Option[Path],
       denials: SandboxLog = SandboxLog.quiet,
       budget: CommandBudget = CommandBudget.default,
+      worktreeRoot: Option[Path] = None,
   ): SessionSandboxes = new:
     def open: ZIO[Scope, SandboxError, SessionBound] =
-      ShellSandbox.make(home, project).flatMap { sandbox =>
+      ShellSandbox.make(home, project, worktreeRoot = worktreeRoot).flatMap { sandbox =>
         ShellTerminals.make(sandbox, denials, budget).map(SessionBound(sandbox, _))
       }
 end SessionSandboxes

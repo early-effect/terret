@@ -144,7 +144,7 @@ object Process:
       index   <- sessionsOf(config)
       terret  <- Terret.make(
         harness,
-        TerretConfig(config.policy, config.root),
+        TerretConfig(config.policy, config.root, worktreeRoot = config.worktreeRoot),
         Hooks.identity,
         gate,
         catalog,
@@ -153,8 +153,11 @@ object Process:
         index,
       )
       surface <- ToolRuntime.make(config)
-      gh      <- ZIO.service[Gh].provide(Gh.live(config.root.map(_.path)))
-      served  <- ZIO
+      gh      <- ZIO.service[Gh].provide(Gh.live(config.root.map(_.path), Some(config.worktreeRoot.path)))
+      removalAccess = config.listen match
+        case Listen.Stdio   => TerretMcp.RemovalAccess.TrustedStdio
+        case _: Listen.Http => TerretMcp.RemovalAccess.RequireKey
+      served <- ZIO
         .fromEither(
           TerretMcp.served(
             terret,
@@ -164,6 +167,7 @@ object Process:
             surface,
             gh,
             config.gh,
+            removalAccess = removalAccess,
           )
         )
         .mapError(ProcessError.Mcp(_))

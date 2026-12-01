@@ -58,7 +58,8 @@ object Spawner:
     def stderr: InputStream           = process.getErrorStream
     def exit: IO[HarnessFailure, Int] =
       ZIO.attemptBlocking(process.waitFor()).mapError(_ => HarnessFailure.Exited(-1))
-    def destroy: UIO[Unit] = ZIO.attemptBlocking(process.destroy()).ignore
+    def destroy: UIO[Unit] =
+      ZIO.attemptBlocking(process.destroyForcibly().waitFor()).ignore
 
   private def refused(error: SandboxError): HarnessFailure =
     error match

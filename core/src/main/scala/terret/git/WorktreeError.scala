@@ -1,8 +1,8 @@
 package terret.git
 
-/** Why terret refused to add or reuse a session worktree. */
+/** Why a managed checkout operation failed. */
 enum WorktreeError:
-  /** `terret.root` is unset, so a sibling cannot be placed under an allowed root. */
+  /** `terret.root` is unset, so the source repository cannot be authorized. */
   case NoRoot
 
   /** The workspace is not the top of a repository. */
@@ -34,4 +34,22 @@ enum WorktreeError:
 
   /** Git failed, or its output was not a worktree list. */
   case Failed
+
+  case InvalidRoot(error: WorktreeRootError)
+  case NotManaged
+  case WrongRepository
+  case MainWorktree
+  case NestedCheckout
+  case AddIncomplete
+  case Locked
+  case UnsafeGitConfig
+  case Dirty
+  case InUse
+  case RetirementFailed
+
+  /** The checkout was deleted, but repository-wide pruning failed. */
+  case PruneFailed
 end WorktreeError
+
+enum WorktreeRemoval:
+  case CleanOnly, Force

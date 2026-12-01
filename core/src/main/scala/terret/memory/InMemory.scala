@@ -118,6 +118,9 @@ final class InMemory private (
       }
     }
 
+  def retire(id: SessionId): UIO[Unit] =
+    sessions.update(_.removed(id)) *> journal.retire(id)
+
   def close: UIO[Unit] =
     sessions.get.flatMap { rows =>
       ZIO.foreachDiscard(rows.keys)(id => cancel(id).ignore)

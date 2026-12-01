@@ -1,5 +1,6 @@
 package terret.app
 
+import terret.git.{WorktreeRoot, WorktreeRootError}
 import terret.grok.{McpGrant, McpPolicy}
 import terret.proc.WritableTmp
 import terret.permission.{Ceiling, Permission, PermissionPolicy}
@@ -75,6 +76,38 @@ object ConfigFileSpec extends ZIOSpecDefault:
           yield assertTrue(loaded.process.policy == PermissionPolicy.Inherit)
         }
       },
+      test("TERRET_WORKTREEROOT overrides terret.worktreeRoot") {
+        withHome { home =>
+          val fileRoot = home.resolve("file-worktrees")
+          val envRoot  = home.resolve("env-worktrees")
+          for
+            path <- write(home, "file.conf", s"terret { worktreeRoot = ${fileRoot.toString.toJson} }\n")
+            file <- ConfigFile.loadFrom(Some(path.toString), None, home)
+            _    <- TestSystem.putEnv("TERRET_WORKTREEROOT", envRoot.toString)
+            env  <- ConfigFile.loadFrom(Some(path.toString), None, home)
+          yield assertTrue(file.process.worktreeRoot.path == fileRoot, env.process.worktreeRoot.path == envRoot)
+        }
+      },
+      test("a worktree root that resolves into the project fails startup") {
+        withHome { home =>
+          for
+            project <- ZIO.attempt(Files.createDirectory(home.resolve("project"))).orDie
+            alias   <- ZIO.attempt(Files.createSymbolicLink(home.resolve("alias"), project)).orDie
+            path    <- write(
+              home,
+              "overlap.conf",
+              s"terret { root = ${project.toString.toJson}, worktreeRoot = ${alias.resolve("worktrees").toString.toJson} }\n",
+            )
+            result <- ConfigFile.loadFrom(Some(path.toString), None, home).either
+          yield assertTrue(
+            result.left.exists {
+              case AppFailure.Process(error @ ProcessError.WorktreeRoot(WorktreeRootError.OverlapsProject)) =>
+                error.render.startsWith("terret.worktreeRoot:")
+              case _ => false
+            }
+          )
+        }
+      },
       test("--config wins over TERRET_CONFIG") {
         withHome { home =>
           for
@@ -98,6 +131,7 @@ object ConfigFileSpec extends ZIOSpecDefault:
             bare.process.mcp == McpPolicy.empty,
             bare.process.readRoots.isEmpty,
             bare.process.key.isEmpty,
+            bare.process.worktreeRoot == WorktreeRoot.default,
             ConfigFile.source(None, None, home) == Right(ConfigFile.Source.Default(ConfigFile.defaultPath(home))),
           )
         }

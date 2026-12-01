@@ -28,6 +28,38 @@ object GitLayoutSpec extends ZIOSpecDefault:
           )
       }
     },
+    test("a relocated checkout requires the managed boundary and rejects an alias below it") {
+      withRoot { root =>
+        for
+          tree    <- linked(root)
+          managed <- ZIO.attemptBlocking(Files.createDirectory(root.resolve("managed"))).orDie
+          moved = managed.resolve("relocated")
+          _       <- git(tree.main, Chunk("worktree", "move", tree.work.toString, moved.toString))
+          absent  <- GitLayout.locate(moved, Some(tree.project)).either
+          granted <- GitLayout.locate(moved, Some(tree.project), Some(managed))
+          alias   <- ZIO.attemptBlocking(Files.createSymbolicLink(managed.resolve("alias"), moved)).orDie
+          refused <- GitLayout.locate(alias, Some(tree.project), Some(managed)).either
+        yield assertTrue(
+          absent == Left(GitFault.Escaped),
+          granted.map(_.admin) == Some(tree.admin),
+          granted.map(_.common) == Some(tree.common),
+          refused == Left(GitFault.Escaped),
+        )
+      }
+    },
+    test("a hard-linked gitdir pointer does not borrow another checkout's registration") {
+      withRoot { root =>
+        for
+          tree <- linked(root)
+          copy <- ZIO.attemptBlocking {
+            val dir = Files.createDirectory(tree.project.resolve("copy"))
+            Files.createLink(dir.resolve(".git"), tree.work.resolve(".git"))
+            dir
+          }.orDie
+          got <- GitLayout.locate(copy, Some(tree.project)).either
+        yield assertTrue(got == Left(GitFault.Mismatch))
+      }
+    },
     test("an unset root uses the ancestor that contains the worktree and the common dir") {
       withRoot { root =>
         for
@@ -112,8 +144,6 @@ object GitLayoutSpec extends ZIOSpecDefault:
       _        <- io(Files.createDirectories(main))
       _        <- io(Files.createDirectories(outside))
       _        <- git(main, Chunk("init", "-q"))
-      _        <- git(main, Chunk("config", "user.email", "t@example.com"))
-      _        <- git(main, Chunk("config", "user.name", "t"))
       _        <- io(Files.writeString(main.resolve("a.txt"), "a\n"))
       _        <- git(main, Chunk("add", "a.txt"))
       _        <- git(main, Chunk("commit", "-q", "-m", "init"))
@@ -154,11 +184,9 @@ object GitLayoutSpec extends ZIOSpecDefault:
   private def git(cwd: Path, args: Chunk[String]): IO[IOException | String, String] =
     ZIO
       .attemptBlockingInterrupt {
-        val builder = new ProcessBuilder((Chunk("git", "-C", cwd.toString) ++ args).toList*)
-        val env     = builder.environment()
-        env.put("GIT_CONFIG_NOSYSTEM", "1")
-        env.put("GIT_CONFIG_SYSTEM", "/dev/null")
-        env.put("GIT_CONFIG_GLOBAL", "/dev/null")
+        val identity = Chunk("-c", "user.name=Russ White", "-c", "user.email=356303+russwyte@users.noreply.github.com")
+        val builder  = new ProcessBuilder((Chunk("git", "-C", cwd.toString) ++ identity ++ args).toList*)
+        GitCommand.scrub(builder.environment())
         builder.redirectError(ProcessBuilder.Redirect.DISCARD)
         val process = builder.start()
         try

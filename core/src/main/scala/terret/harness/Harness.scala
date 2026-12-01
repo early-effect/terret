@@ -10,7 +10,7 @@ import terret.workspace.Workspace
 import scala.annotation.unused
 
 import zio.stream.ZStream
-import zio.{IO, UIO, ZIO}
+import zio.{IO, Scope, UIO, ZIO}
 
 trait Harness:
   def open(
@@ -47,6 +47,12 @@ trait Harness:
 
   /** Append one event the harness did not produce. A session that is not open is left alone. */
   def note(id: SessionId, event: Event): UIO[Unit]
+
+  /** An adapter can refuse retirement while a session resource still uses its checkout. */
+  def checkRetirement(@unused id: SessionId): ZIO[Scope, HarnessFailure, Unit] = ZIO.unit
+
+  /** Release one idle session's processes and forget it. Idempotent. */
+  def retire(id: SessionId): UIO[Unit]
 
   /** Release every child this harness still owns. Idempotent. */
   def close: UIO[Unit]

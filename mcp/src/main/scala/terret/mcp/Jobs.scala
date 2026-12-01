@@ -11,7 +11,7 @@ import terret.prompt.Prompt
 import terret.session.{SessionId, SessionIdError}
 import terret.event.Event
 import terret.transcript.Entry
-import terret.git.WorktreeRequest
+import terret.git.{WorktreeRemoval, WorktreeRequest}
 import terret.workspace.Workspace
 import zio.json.*
 import zio.json.ast.Json
@@ -72,6 +72,7 @@ private[mcp] object Jobs:
       ErrorCase[JobFailure.GhTooLarge.type](Status.BadGateway),
       ErrorCase[JobFailure.WorktreeRefused](Status.BadRequest),
       ErrorCase[JobFailure.WorktreeFailed.type](Status.BadGateway),
+      ErrorCase[JobFailure.WorktreePruneFailed.type](Status.BadGateway),
       ErrorCase[JobFailure.BadResume.type](Status.BadRequest),
       ErrorCase[JobFailure.SessionsUnreadable.type](Status.BadGateway),
       ErrorCase[JobFailure.SessionsUnwritable.type](Status.BadGateway),
@@ -82,8 +83,8 @@ private[mcp] object Jobs:
     "Open a session on a workspace. model is optional. When set, it must be a [model.<name>] key in the grok config, " +
       "and a grok process terret spawns is started with --model. An unknown name fails and lists the known keys. " +
       "The result reports the chosen model. Omit model to keep grok's default. " +
-      "worktree is optional, with a branch and a base ref. Terret creates <repo>-<slug> beside the repository, " +
-      "under the configured root, and opens that worktree. main, master, and the default branch are refused. " +
+      "worktree is optional, with a branch and a base ref. Terret creates <repo>/<slug> under terret.worktreeRoot " +
+      "and opens that worktree. main, master, and the default branch are refused. " +
       "resume is optional. When set, it must be a session id already stored for this server. An unknown id is " +
       "rejected. A later run on that session points grok at the stored id."
 
@@ -226,11 +227,24 @@ private[mcp] object Jobs:
       named(session.dropped),
       WireState.from(session.state),
       session.model.map(_.value),
-      job.worktree.map(_ => session.workspace.path.toString),
+      Option.when(job.worktree.nonEmpty || job.resume.nonEmpty)(session.workspace.path.toString),
     )
 
   private def asked(request: OpenWorktree): WorktreeRequest =
     WorktreeRequest(request.branch, request.base)
+
+  val removeWorktreeSummary: String =
+    "Remove an idle linked checkout under terret.worktreeRoot. Use the original repository and the exact " +
+      "workspace returned by open. Git files and changes in that checkout are deleted, force is required for a " +
+      "dirty checkout, and the branch is retained. Sessions on the removed checkout are retired."
+
+  def removeWorktree(terret: Terret, job: RemoveWorktreeJob): IO[JobFailure, RemovedWorktree] =
+    val policy = if job.force.contains(true) then WorktreeRemoval.Force else WorktreeRemoval.CleanOnly
+    for
+      repository <- workspaceOf(job.repository)
+      workspace  <- workspaceOf(job.workspace)
+      removed    <- terret.removeWorktree(repository, workspace, policy).mapError(JobFailure.from)
+    yield RemovedWorktree(removed.toString)
 
   private def runTurn(terret: Terret, job: RunJob): IO[JobFailure, RunAccepted] =
     for

@@ -30,6 +30,7 @@ enum SessionIndexError:
 trait SessionIndex:
   def save(row: SessionRow): IO[SessionIndexError, Unit]
   def get(id: SessionId): IO[SessionIndexError, Option[SessionRow]]
+  def forget(workspace: Workspace): IO[SessionIndexError, Unit]
 
 object SessionIndex:
   val FileName = "sessions.json"
@@ -37,6 +38,7 @@ object SessionIndex:
   val empty: SessionIndex = new:
     def save(row: SessionRow): IO[SessionIndexError, Unit]            = ZIO.unit
     def get(id: SessionId): IO[SessionIndexError, Option[SessionRow]] = ZIO.succeed(None)
+    def forget(workspace: Workspace): IO[SessionIndexError, Unit]     = ZIO.unit
 
   def file(path: Path): UIO[SessionIndex] =
     for
@@ -86,6 +88,14 @@ object SessionIndex:
 
     def get(id: SessionId): IO[SessionIndexError, Option[SessionRow]] =
       lock.withPermit(load.map(_.find(_.session == id)))
+
+    def forget(workspace: Workspace): IO[SessionIndexError, Unit] =
+      lock.withPermit {
+        load.flatMap { current =>
+          val kept = current.filterNot(_.workspace.path.startsWith(workspace.path))
+          if kept == current then ZIO.unit else write(kept) *> cache.set(Some(kept))
+        }
+      }
 
     private def load: IO[SessionIndexError, Chunk[SessionRow]] =
       cache.get.flatMap {

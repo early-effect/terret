@@ -3,7 +3,7 @@ package terret.grok
 import terret.git.{GitFault, GitLayout}
 import terret.proc.ChildEnv
 import zio.test.*
-import zio.{Chunk, IO, ZIO}
+import zio.{Chunk, IO, Scope, ZIO}
 
 import java.io.IOException
 import java.nio.charset.StandardCharsets
@@ -53,6 +53,56 @@ object GitGrantSpec extends ZIOSpecDefault:
           )
       }
     },
+    test("a relocated worktree profile grants its checkout and Git data but not neighboring checkouts") {
+      io(TestHome.prepare()) *> withRoot { root =>
+        val worktreeRoot = root.resolve("checkouts")
+        val other        = worktreeRoot.resolve("other")
+        val home         = root.resolve("home")
+        for
+          tree     <- linked(root, Some(worktreeRoot))
+          _        <- io(Files.createDirectory(home))
+          _        <- git(tree.main, Chunk("worktree", "add", "-q", other.toString, "-b", "other"))
+          otherGit <- readAdmin(other)
+          bound    <- SessionSandboxes.fresh(home, Some(tree.project), worktreeRoot = Some(worktreeRoot)).open
+          fallback <- SessionSandboxes.fresh(home, Some(tree.project)).open
+          bounds = ShellBounds(tree.work, Chunk(tree.work), Chunk(tree.work), network = false, writable = true)
+          profile     <- bound.sandbox.profile(bounds)
+          readOnly    <- bound.sandbox.profile(bounds.copy(writes = Chunk.empty, writable = false))
+          unrelocated <- fallback.sandbox.profile(bounds)
+        yield
+          val lines      = profile.split('\n')
+          val quietLines = readOnly.split('\n')
+          val objects    = tree.common.resolve("objects")
+          val commonHead = tree.common.resolve("HEAD")
+          val excluded   =
+            Chunk(
+              root,
+              worktreeRoot,
+              other,
+              tree.project,
+              tree.main,
+              tree.common,
+              tree.common.resolve("worktrees"),
+              otherGit,
+            )
+          assertTrue(
+            lines.contains(read(tree.work)),
+            lines.contains(write(tree.work)),
+            lines.contains(read(tree.admin)),
+            lines.contains(write(tree.admin)),
+            lines.contains(read(objects)),
+            lines.contains(write(objects)),
+            lines.contains(read(commonHead)),
+            !lines.contains(write(commonHead)),
+            excluded.forall(path => !lines.exists(_.endsWith(s"(subpath \"$path\"))"))),
+            quietLines.contains(read(tree.admin)),
+            quietLines.contains(read(objects)),
+            !quietLines.contains(write(tree.admin)),
+            !quietLines.contains(write(objects)),
+            !unrelocated.split('\n').contains(read(tree.admin)),
+          )
+      }
+    }.when(ShellSandbox.available),
     test("without WriteWorkspace the shared git data is readable and not writable") {
       withRoot { root =>
         for
@@ -158,7 +208,7 @@ object GitGrantSpec extends ZIOSpecDefault:
   private def write(path: Path): String =
     s"(allow file-write* (subpath \"$path\"))"
 
-  private def withRoot[A](use: Path => ZIO[Any, Any, A]): ZIO[Any, Any, A] =
+  private def withRoot[A](use: Path => ZIO[Scope, Any, A]): ZIO[Any, Any, A] =
     ZIO.scoped(ZIO.acquireRelease(scratch)(remove).flatMap(use))
 
   private def scratch: IO[IOException, Path] =
@@ -170,20 +220,32 @@ object GitGrantSpec extends ZIOSpecDefault:
       }
       .refineToOrDie[IOException]
 
-  private def linked(root: Path): IO[IOException | String, Tree] =
-    val project = root.resolve("project")
-    val main    = project.resolve("main")
-    val work    = project.resolve("wt")
-    val outside = root.resolve("outside")
+  private def linked(root: Path, worktreeRoot: Option[Path] = None): IO[IOException | String, Tree] =
+    val project   = root.resolve("project")
+    val main      = project.resolve("main")
+    val checkouts = worktreeRoot.getOrElse(project)
+    val work      = checkouts.resolve("wt")
+    val outside   = root.resolve("outside")
     for
-      _        <- io(Files.createDirectories(main))
-      _        <- io(Files.createDirectories(outside))
-      _        <- git(main, Chunk("init", "-q"))
-      _        <- git(main, Chunk("config", "user.email", "t@example.com"))
-      _        <- git(main, Chunk("config", "user.name", "t"))
-      _        <- io(Files.writeString(main.resolve("a.txt"), "a\n"))
-      _        <- git(main, Chunk("add", "a.txt"))
-      _        <- git(main, Chunk("commit", "-q", "-m", "init"))
+      _ <- io(Files.createDirectories(main))
+      _ <- io(Files.createDirectories(checkouts))
+      _ <- io(Files.createDirectories(outside))
+      _ <- git(main, Chunk("init", "-q"))
+      _ <- io(Files.writeString(main.resolve("a.txt"), "a\n"))
+      _ <- git(main, Chunk("add", "a.txt"))
+      _ <- git(
+        main,
+        Chunk(
+          "-c",
+          "user.name=Russ White",
+          "-c",
+          "user.email=356303+russwyte@users.noreply.github.com",
+          "commit",
+          "-q",
+          "-m",
+          "init",
+        ),
+      )
       _        <- git(main, Chunk("worktree", "add", "-q", work.toString, "-b", "feature"))
       projectR <- real(project)
       workR    <- real(work)

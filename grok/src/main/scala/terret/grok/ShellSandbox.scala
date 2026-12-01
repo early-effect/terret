@@ -9,6 +9,7 @@ import zio.{Chunk, Fiber, IO, Promise, Ref, Scope, UIO, ZIO, ZLayer}
 import java.io.{ByteArrayOutputStream, IOException, InputStream, OutputStream}
 import java.nio.charset.StandardCharsets
 import java.nio.file.{Files, InvalidPathException, Path}
+import java.util.concurrent.{CompletableFuture, TimeUnit}
 import scala.jdk.CollectionConverters.*
 
 /** Why a confined command did not produce an exit code. */
@@ -65,6 +66,7 @@ trait SandboxHandle:
   def snapshot: UIO[(String, Boolean, Option[Int])]
   def awaitExit: IO[SandboxError, Int]
   def kill: UIO[Unit]
+  private[grok] def retirementReady: UIO[Boolean] = snapshot.map(_._3.isDefined)
 
 /** Runs a command inside the session roots.
   *
@@ -91,12 +93,16 @@ object ShellSandbox:
 
   /** One sandbox and its temp directory. The directory is removed when the scope closes.
     *
-    * `project` is the session root. Linked-worktree git paths are granted only when they resolve strictly inside it. An
-    * empty root uses the nearest ancestor of the workspace that contains those paths, and never `/`.
+    * `project` fences linked-worktree Git metadata. `worktreeRoot` is an optional second boundary for checkout
+    * discovery only. Neither is a general filesystem grant.
     */
-  def make(home: Path, project: Option[Path] = None): ZIO[Scope, SandboxError, ShellSandbox] =
+  def make(
+      home: Path,
+      project: Option[Path] = None,
+      worktreeRoot: Option[Path] = None,
+  ): ZIO[Scope, SandboxError, ShellSandbox] =
     ZIO.acquireRelease(openTemp)(path => SessionTemp.remove(Path.of(path.text))).flatMap { temp =>
-      Ref.make(Noted.empty).map(noted => Live(home, temp, noted, project))
+      Ref.make(Noted.empty).map(noted => Live(home, temp, noted, project, worktreeRoot))
     }
 
   def layer(project: Option[Path] = None): ZLayer[Any, SandboxError, ShellSandbox] =
@@ -275,7 +281,13 @@ object ShellSandbox:
   private object Noted:
     val empty: Noted = Noted(None, None, Chunk.empty, None, None)
 
-  private final class Live(home: Path, temp: AbsPath, noted: Ref[Noted], project: Option[Path]) extends ShellSandbox:
+  private final class Live(
+      home: Path,
+      temp: AbsPath,
+      noted: Ref[Noted],
+      project: Option[Path],
+      worktreeRoot: Option[Path],
+  ) extends ShellSandbox:
     override def launchEnv: UIO[Map[String, String]] =
       zio.System
         .env(SessionLaunch.JdkOptions)
@@ -303,10 +315,11 @@ object ShellSandbox:
         ZIO.uninterruptibleMask { restore =>
           restore(open(argv, bounds, tag, combined = true)).flatMap { process =>
             for
-              buffer <- Ref.make(Captured.empty)
-              exit   <- Promise.make[Nothing, Int]
-              fiber  <- pump(process, buffer, limit, exit).forkDaemon
-            yield LiveHandle(process, buffer, exit, fiber)
+              buffer   <- Ref.make(Captured.empty)
+              exit     <- Promise.make[Nothing, Int]
+              observed <- Ref.make(Set.empty[ProcessHandle])
+              fiber    <- pump(process, buffer, limit, exit).forkDaemon
+            yield LiveHandle(process, buffer, exit, fiber, observed)
           }
         }
 
@@ -382,7 +395,7 @@ object ShellSandbox:
 
     private def gitSeat(workspace: Path, writable: Boolean): UIO[GitSeat] =
       GitLayout
-        .locate(workspace, project)
+        .locate(workspace, project, worktreeRoot = worktreeRoot)
         .foldZIO(
           fault => noteGit(fault.explain).as(GitSeat.empty),
           {
@@ -537,21 +550,55 @@ object ShellSandbox:
         buffer: Ref[Captured],
         exit: Promise[Nothing, Int],
         fiber: Fiber[Nothing, Unit],
+        observed: Ref[Set[ProcessHandle]],
     ) extends SandboxHandle:
       def snapshot: UIO[(String, Boolean, Option[Int])] =
-        buffer.get.zip(done).map { (got, code) => (got.text, got.truncated, code) }
+        tree.ignore *> buffer.get.zip(done).map { (got, code) => (got.text, got.truncated, code) }
 
       def awaitExit: IO[SandboxError, Int] =
-        exit.await
+        tree *> exit.await
+
+      override private[grok] def retirementReady: UIO[Boolean] =
+        (tree
+          .zip(done)
+          .flatMap { (children, code) =>
+            ZIO.attemptBlocking(code.isDefined && children.forall(!_.isAlive)).orElseFail(SandboxError.Unavailable)
+          })
+          .orElseSucceed(false)
 
       def kill: UIO[Unit] =
-        (
-          stop(process) *> fiber.interrupt.ignore *> done.flatMap {
-            case Some(_) => ZIO.unit
-            case None    =>
-              ZIO.attemptBlockingInterrupt(process.waitFor()).orDie.flatMap(code => exit.succeed(code).unit)
+        retirementReady.flatMap { ready =>
+          if ready then ZIO.unit
+          else stopTerminal.flatMap { code => fiber.interruptFork *> exit.succeed(code).unit }.ignore
+        }.uninterruptible
+
+      private def tree: IO[SandboxError, Set[ProcessHandle]] =
+        ZIO
+          .attemptBlocking {
+            val stream = process.descendants()
+            try stream.iterator().asScala.toSet
+            finally stream.close()
           }
-        ).uninterruptible
+          .orElseFail(SandboxError.Unavailable)
+          .flatMap(children => observed.updateAndGet(_ ++ children))
+
+      private def stopTerminal: IO[SandboxError, Int] =
+        tree.flatMap { children =>
+          ZIO
+            .attemptBlocking {
+              // Process.destroy also closes streams and can block behind the output pump.
+              val root = process.toHandle
+              children.foreach(_.destroy())
+              root.destroy()
+              val stopped = process.waitFor(250, TimeUnit.MILLISECONDS)
+              children.filter(_.isAlive).foreach(_.destroyForcibly())
+              if !stopped then root.destroyForcibly()
+              val active = (children + root).filter(_.isAlive)
+              CompletableFuture.allOf(active.toList.map(_.onExit())*).get(2, TimeUnit.SECONDS)
+              process.exitValue()
+            }
+            .orElseFail(SandboxError.Unavailable)
+        }
 
       private def done: UIO[Option[Int]] =
         exit.poll.flatMap {

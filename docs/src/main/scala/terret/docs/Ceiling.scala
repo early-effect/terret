@@ -12,8 +12,10 @@ Nothing set is `Closed`. That cap is `ReadWorkspace` only. A request is intersec
 cap, and the session records what was dropped.
 
 `Clamp` uses the ceiling it was given. `Inherit` uses every permission: `ReadWorkspace`,
-`WriteWorkspace`, `RunCommands`, `Network`, and `SpawnSubagents`. A workspace outside the configured root is
-rejected. An unset root means the opened workspace is its own root.
+`WriteWorkspace`, `RunCommands`, `Network`, and `SpawnSubagents`. An ordinary workspace outside
+`terret.root` is rejected. With no project root, an ordinary workspace is its own root. A managed
+worktree sits under the separate `terret.worktreeRoot` and still requires `terret.root` for
+admission. The checkout root is not an extra read or write grant.
 
 On Grok, `Ask` under `Closed` or `Clamp` is ACP stdio. The ceiling removes every tool it does not
 grant, and terret answers `session/request_permission`. A file tool is allowed only when its path,

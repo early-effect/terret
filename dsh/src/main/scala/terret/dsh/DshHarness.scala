@@ -79,6 +79,9 @@ final class DshHarness private (
   def cancel(id: SessionId): IO[HarnessFailure, Unit] =
     require(id) *> gates.get.flatMap(open => ZIO.foreachDiscard(open.get(id))(_.succeed(())))
 
+  def retire(id: SessionId): UIO[Unit] =
+    sessions.update(_.removed(id)) *> journal.retire(id)
+
   def close: UIO[Unit] =
     gates.get.flatMap(open => ZIO.foreachDiscard(open.values)(_.succeed(())))
 

@@ -85,7 +85,8 @@ terret {
   harness = grok
   policy = Closed
   allow = ""
-  # root = "/absolute/workspace"
+  # root = "/absolute/projects"
+  # worktreeRoot = "/absolute/terret-worktrees"
   readRoots = ""
   writeRoots = ""
   mcp = ""
@@ -133,9 +134,16 @@ An empty version is rejected. A relative root is rejected.
 | --- | --- | --- | --- |
 | `policy` | `TERRET_POLICY` | `Closed` | `Closed`, `Inherit`, or `Clamp`. |
 | `allow` | `TERRET_ALLOW` | empty | Permission names for `Clamp`: `ReadWorkspace`, `WriteWorkspace`, `RunCommands`, `Network`, `SpawnSubagents`. `Closed` and `Inherit` ignore `allow`. |
-| `root` | `TERRET_ROOT` | unset | Optional absolute workspace root. A relative root is rejected. `~` is not expanded. |
+| `root` | `TERRET_ROOT` | unset | Absolute project root. Required to create, remove, or open a session in a managed worktree. |
+| `worktreeRoot` | `TERRET_WORKTREEROOT` | `java.io.tmpdir` joined with `terret-worktrees` | Absolute checkout root for managed worktrees. It is not a read or write grant. |
 | `readRoots` | `TERRET_READROOTS` | empty | Comma-separated absolute paths granted for reads besides the session workspace. Every write root is included. |
 | `writeRoots` | `TERRET_WRITEROOTS` | empty | Comma-separated absolute paths granted for writes besides the session workspace. Each one is readable. |
+
+The project and checkout roots must be disjoint, both as configured and after resolving symlinks.
+Neither can equal or contain the other. Choose a real checkout root under a trusted parent. On
+POSIX systems its directories must belong to the service user and allow writes only by that user.
+Startup rejects an invalid checkout root with an error that names `terret.worktreeRoot`. See
+[Jobs](jobs.html) for checkout paths and removal.
 
 A read root does not grant writes. A write root is always readable. When `RunCommands`
 is granted, the shell cwd is the workspace. A command terret starts is confined to the workspace

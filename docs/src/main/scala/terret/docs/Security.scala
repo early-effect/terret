@@ -171,11 +171,22 @@ Point cloudflared at the tunnel port, not 8080.
 `open` can ask terret to add a linked worktree and confine the session to it. Terret runs
 `git worktree add` itself, outside the session sandbox, with an argument vector. The branch and the
 base are ref names. `main`, `master`, `HEAD`, and the repository default are refused, and the main
-checkout is not moved. The new directory has to resolve inside `terret.root`. A repository hook
-does not run: `core.hooksPath` is `/dev/null`, and the git aliases for the commands terret runs are
-cleared. System and global git config are `/dev/null`. The session's later git writes are the
-linked-worktree grant, so the common `HEAD`, `hooks`, and the main checkout stay out of its write
-set. The [Jobs](jobs.html) page has the request shape.
+checkout is not moved. The source checkout must resolve strictly inside `terret.root`, and the new
+checkout must resolve strictly inside `terret.worktreeRoot`. The two roots cannot overlap, either
+as configured or after symlinks resolve. The checkout root grants no access to sibling checkouts.
+Terret disables Git hooks and fsmonitor, isolates system and global Git configuration, and refuses
+repository filters, includes, and worktree redirects for hosted mutations. The session's later
+Git writes use the linked-worktree grant, so the common `HEAD`, `hooks`, and main checkout stay out
+of its write set. Use hosted worktree operations on trusted source repositories and keep their
+Git configuration, refs, and registration files stable during the operation. This applies to
+other writable sessions on the source repository as well as local tools.
+
+`remove_worktree` checks `x-terret-key` at HTTP ingress and MCP dispatch. The app explicitly trusts
+the owner of its stdio pipe. Removal verifies the source registration and target filesystem
+identity. Only managed linked checkouts are eligible. `force` allows removal of a dirty checkout;
+Git locks, current workspace use, path checks, and ownership checks still apply. Terminal cleanup
+checks the foreground process and its observed descendants. Keep independently detached processes
+out of managed checkouts. The [Jobs](jobs.html) page has both request shapes.
 
 ## Grants
 

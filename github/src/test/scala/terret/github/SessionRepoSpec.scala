@@ -256,7 +256,8 @@ object SessionRepoSpec extends ZIOSpecDefault:
     },
     test("a linked worktree uses the common origin") {
       sandbox { root =>
-        worktree(root).flatMap { work =>
+        val project = root.resolve("project")
+        worktree(project, project).flatMap { work =>
           act(work, "", GhOp.PrList(5, PrState.Open), read, plant = false).map { (result, calls) =>
             assertTrue(
               result == Right("ok\n"),
@@ -265,6 +266,30 @@ object SessionRepoSpec extends ZIOSpecDefault:
             )
           }
         }
+      }
+    },
+    test("a relocated worktree uses its registered repository only for session commands") {
+      sandbox { root =>
+        val project      = root.resolve("project")
+        val checkoutRoot = root.resolve("checkouts")
+        val command      = GhCommand.make(Some(project), Some(checkoutRoot))
+        val push         = PushGit.jdk(command, Some(project), Some(checkoutRoot))
+        val gitDir       = GhError.BadRequest(GhProblem.GitDir)
+        for
+          work      <- worktree(project, checkoutRoot)
+          workspace <- workspaceOf(work)
+          repo      <- push.origin(workspace)
+          head      <- push.inspect(workspace)
+          commit    <- command.execute(Chunk("git", "rev-parse", "HEAD"), workspace, None)
+          unlisted  <- PushGit.jdk(command, Some(project)).origin(workspace).either
+          hosted    <- command.executeHost(Chunk("/usr/bin/true"), workspace, None, histos.slug, Map.empty).either
+        yield assertTrue(
+          repo == histos,
+          commit.code == 0,
+          head == PushHead.Branch("feature", commit.stdout.trim),
+          unlisted == Left(gitDir),
+          hosted == Left(gitDir),
+        )
       }
     },
     test("a gh child does not keep a global git config") {
@@ -378,19 +403,29 @@ object SessionRepoSpec extends ZIOSpecDefault:
   private def workspaceOf(root: Path): IO[GhError, Workspace] =
     ZIO.fromEither(Workspace.from(root.toString)).mapError(_ => GhError.BadRequest(GhProblem.GitDir))
 
-  private def worktree(root: Path): IO[GhError, Path] =
-    val project = root.resolve("project")
-    val main    = project.resolve("main")
-    val work    = project.resolve("wt")
-    val setup   =
+  private def worktree(project: Path, checkoutRoot: Path): IO[GhError, Path] =
+    val main  = project.resolve("main")
+    val work  = checkoutRoot.resolve("wt")
+    val setup =
       for
         _ <- io(Files.createDirectories(main))
+        _ <- io(Files.createDirectories(checkoutRoot))
         _ <- git(main, Chunk("init", "-q"))
-        _ <- git(main, Chunk("config", "user.email", "t@example.com"))
-        _ <- git(main, Chunk("config", "user.name", "t"))
         _ <- io(Files.writeString(main.resolve("a.txt"), "a\n", StandardCharsets.UTF_8))
         _ <- git(main, Chunk("add", "a.txt"))
-        _ <- git(main, Chunk("commit", "-q", "-m", "init"))
+        _ <- git(
+          main,
+          Chunk(
+            "-c",
+            "user.name=Russ White",
+            "-c",
+            "user.email=356303+russwyte@users.noreply.github.com",
+            "commit",
+            "-q",
+            "-m",
+            "init",
+          ),
+        )
         _ <- git(main, Chunk("worktree", "add", "-q", work.toString, "-b", "feature"))
         _ <- git(main, Chunk("config", "remote.origin.url", "https://github.com/early-effect/histos.git"))
         _ <- git(main, Chunk("config", "remote.upstream.url", "https://github.com/early-effect/terret.git"))
