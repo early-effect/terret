@@ -134,7 +134,10 @@ object build extends HistosBuild:
       .description(pom"Terret lets coding hosts talk to coding harnesses.")
       .url(MetadataUri("https://github.com/early-effect/terret"))
       .scalafmt
-      .locked(
+      .resolvers(
+        Resolver.Maven(RepositoryUrl("https://central.sonatype.com/repository/maven-snapshots/")),
+        Resolver.Central,
+      )(
         ships(library(core, grok, dsh, mcp, app)),
         core,
         grok,

@@ -76,7 +76,7 @@ jobs:
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: "~/.cache/coursier/v1"
-          key: "coursier-${{ hashFiles('dependencies.lock') }}-${{ runner.os }}-${{ runner.arch }}"
+          key: "coursier-${{ hashFiles('histos.scala') }}-${{ runner.os }}-${{ runner.arch }}"
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         id: store
         with:
@@ -112,7 +112,7 @@ jobs:
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: "~/.cache/coursier/v1"
-          key: "coursier-${{ hashFiles('dependencies.lock') }}-${{ runner.os }}-${{ runner.arch }}"
+          key: "coursier-${{ hashFiles('histos.scala') }}-${{ runner.os }}-${{ runner.arch }}"
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         id: store
         with:
@@ -145,7 +145,7 @@ jobs:
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: "~/.cache/coursier/v1"
-          key: "coursier-${{ hashFiles('dependencies.lock') }}-${{ runner.os }}-${{ runner.arch }}"
+          key: "coursier-${{ hashFiles('histos.scala') }}-${{ runner.os }}-${{ runner.arch }}"
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         id: store
         with:
@@ -218,7 +218,7 @@ jobs:
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: "~/.cache/coursier/v1"
-          key: "coursier-${{ hashFiles('dependencies.lock') }}-${{ runner.os }}-${{ runner.arch }}"
+          key: "coursier-${{ hashFiles('histos.scala') }}-${{ runner.os }}-${{ runner.arch }}"
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         id: store
         with:
@@ -282,7 +282,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
       - run: ./histos workflow --check
-      - run: ./histos resolve --check
       - run: ./histos deps audit
       - if: failure() && github.event_name != 'pull_request'
         run: ./histos deps alert

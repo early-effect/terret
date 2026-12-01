@@ -25,6 +25,8 @@ The install coordinate is the latest stable. From this repository:
 
 That listens on `http://127.0.0.1:8080/mcp`. Point a host at that URL with the `x-terret-key` header. Settings are read once from `~/.config/terret/terret.conf`. The [config page](https://www.earlyeffect.rocks/terret/config.html) has the file, the restart command, and every key.
 
+Histos uses solve mode for this checkout. It resolves floating `-SNAPSHOT` dependencies from Sonatype's Maven snapshots repository, so a fresh build can pick up newer artifacts without a source change.
+
 ## How it works
 
 ```mermaid

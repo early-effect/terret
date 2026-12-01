@@ -2,8 +2,6 @@ import histos.*
 import histos.plugin.*
 
 object plugins extends HistosPlugins:
-  override def resolution = Resolution.Lock
-
   override def resolvers =
     PluginResolvers.Listed(
       List(
@@ -15,7 +13,7 @@ object plugins extends HistosPlugins:
   def sources =
     PluginCatalog(
       PluginSources
-        .ship(dep"rocks.earlyeffect::specular-histos:0.1.0-53e538ec641d-SNAPSHOT")
-        .link(LinkStrategy.ExactBinary)
+        .ship(dep"rocks.earlyeffect::specular-histos:0.1.0-SNAPSHOT")
+        .link(LinkStrategy.BinaryOrSource)
     )
 end plugins
