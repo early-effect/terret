@@ -1,13 +1,18 @@
 package terret.grok
 
 import slayer.*
+import terret.event.{Event, TurnOutcome}
 import terret.harness.{HarnessFailure, ProtocolFault}
 import terret.model.ModelKey
-import terret.permission.{Ceiling, PermissionPolicy}
+import terret.permission.{Ceiling, PermissionPolicy, SessionTools}
+import terret.prompt.Prompt
+import terret.session.{SessionId, SessionRow}
 import terret.workspace.Workspace
 import zio.json.ast.Json
 import zio.test.*
-import zio.{Chunk, Duration, Exit, Ref, Scope, ZIO, durationInt}
+import zio.{Chunk, Duration, Exit, Promise, Ref, Scope, ZIO, durationInt}
+
+import java.nio.file.Path
 
 object McpSessionSpec extends ZIOSpecDefault:
   private val histos = McpServer.Stdio("histos", "histos", Chunk("mcp"), Chunk.empty)
@@ -16,12 +21,86 @@ object McpSessionSpec extends ZIOSpecDefault:
   private val sent   = McpServer.encodeAll(Chunk(histos))
 
   private val idle: Spawner = new:
-    def spawn(command: String, args: Chunk[String], cwd: Workspace) =
+    def spawn(command: String, args: Chunk[String], cwd: Workspace, home: Path) =
       ZIO.fail(HarnessFailure.Protocol(ProtocolFault.Incomplete))
 
   def spec = suite("MCP session")(
     test("session/new and session/load send only the granted server") {
       driven(Duration.Zero)(opened(ZIO.succeed(Chunk(histos, metals))))
+    },
+    test("a retry waits for the cancelled ACP load to release its child") {
+      driven(Duration.Zero) {
+        for
+          pipe       <- ZIO.service[RpcPipe]
+          acp        <- ZIO.service[AcpOpen]
+          loading    <- Promise.make[Nothing, Unit]
+          closing    <- Promise.make[Nothing, Unit]
+          allowClose <- Promise.make[Nothing, Unit]
+          opened     <- Ref.make(0)
+          closed     <- Ref.make(0)
+          pending    <- Ref.make(frames.take(1))
+          _          <- stub[AcpOpen](
+            _.open(
+              any[Workspace],
+              any[PermissionPolicy],
+              any[Ceiling],
+              any[McpPolicy],
+              any[NetworkPolicy],
+              any[Option[ModelKey]],
+              any[Option[GrokHome.Prepared]],
+            )
+          ) { (_, _, _, _, _, _, _) =>
+            ZIO
+              .acquireRelease(opened.updateAndGet(_ + 1)) { number =>
+                (closing.succeed(()) *> allowClose.await *> closed.update(_ + 1)).when(number == 1).unit
+              }
+              .flatMap { number =>
+                if number == 1 then ZIO.succeed(pipe)
+                else
+                  val done = Wire.ok(Json.Num(3), Json.Obj("stopReason" -> Json.Str("end_turn")))
+                  pending.set(frames.take(2) :+ done).as(pipe)
+              }
+          }
+          _ <- stub[RpcPipe](_.close)(ZIO.unit)
+          _ <- stub[RpcPipe](_.read)(pull(pending).someOrElseZIO(ZIO.never).asSome)
+          _ <- stub[RpcPipe](_.write(any[Json])) { json =>
+            Wire.parse(json) match
+              case Right(Wire.Call(_, "session/load", _)) => loading.succeed(()).unit
+              case _                                      => ZIO.unit
+          }
+          harness <- GrokHarness.make(
+            GrokConfig.stdio,
+            idle,
+            acp,
+            sandbox = ShellSandbox.missing,
+            homes = GrokHomeSpec.stub,
+          )
+          root <- workspace
+          id = SessionId("restored")
+          _ <- harness.attach(
+            SessionRow(id, root, Ceiling.closed, None, SessionTools.Unset, Some(GrokHomeSpec.historyId)),
+            PermissionPolicy.Closed,
+          )
+          _          <- ZIO.addFinalizer(allowClose.succeed(()))
+          first      <- harness.prompt(id, Prompt("continue")).runDrain.fork
+          _          <- loading.await
+          _          <- harness.cancel(id)
+          _          <- closing.await
+          retry      <- harness.prompt(id, Prompt("retry")).runCollect.fork
+          _          <- TestClock.adjust(Duration.Zero)
+          whileClose <- opened.get
+          _          <- allowClose.succeed(())
+          _          <- first.join
+          events     <- retry.join
+          attempts   <- opened.get
+          releases   <- closed.get
+        yield assertTrue(
+          whileClose == 1,
+          attempts == 2,
+          releases == 1,
+          events.contains(Event.TurnFinished(TurnOutcome.Completed)),
+        )
+      }
     },
     test("a slow catalog is advanced by the test clock") {
       driven(5.seconds)(opened(ZIO.sleep(5.seconds).as(Chunk(histos, metals))))
@@ -42,7 +121,7 @@ object McpSessionSpec extends ZIOSpecDefault:
               any[McpPolicy],
               any[NetworkPolicy],
               any[Option[ModelKey]],
-              any[Option[terret.session.SessionId]],
+              any[Option[GrokHome.Prepared]],
             )
           ) { (_, _, _, _, _, _, _) =>
             opened.set(true) *> ZIO.succeed(pipe)
@@ -57,6 +136,7 @@ object McpSessionSpec extends ZIOSpecDefault:
             mcp = policy,
             catalog = catalog,
             sandbox = ShellSandbox.missing,
+            homes = GrokHomeSpec.stub,
           )
           root   <- workspace
           failed <- harness.open(root, Ceiling.closed, PermissionPolicy.Closed).exit
@@ -92,7 +172,7 @@ object McpSessionSpec extends ZIOSpecDefault:
           any[McpPolicy],
           any[NetworkPolicy],
           any[Option[ModelKey]],
-          any[Option[terret.session.SessionId]],
+          any[Option[GrokHome.Prepared]],
         )
       ) { (_, _, _, _, _, _, _) =>
         ZIO.succeed(pipe)
@@ -107,6 +187,7 @@ object McpSessionSpec extends ZIOSpecDefault:
         mcp = policy,
         catalog = catalog,
         sandbox = ShellSandbox.missing,
+        homes = GrokHomeSpec.stub,
       )
       root  <- workspace
       id    <- harness.open(root, Ceiling.closed, PermissionPolicy.Closed)

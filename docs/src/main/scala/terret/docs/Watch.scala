@@ -58,10 +58,8 @@ its verified Access JWT. Closing the stream releases the slot. Interrupting the 
 `cancel` is still the only stop.
 
 `/watch.js` is the linked Scala.js client for this page, built with ascent's DOM on the same
-Scala.js toolchain as the session card, and linked as its own bundle. The link is build output
-and is not stored in the repository. The route reads classpath resource `terret/watch.js`. Until
-that file is copied, the response is 404 and the body is `watch script is missing`, which is not
-a script. The client scrolls the feed, moves focus, and calls `location.assign` only for a picker
+Scala.js toolchain as the session card. The app build links the client and packages it as the
+classpath resource `terret/watch-client.js`. The client scrolls the feed, moves focus, and calls `location.assign` only for a picker
 value that starts with `/watch`, for the current URL with the `q` parameter set or removed, or
 for the `href` of the selected row, or for a validated watch destination after approval. It opens
 an `EventSource` on the feed's `data-stream`
@@ -70,6 +68,28 @@ same-origin fetch and WebAuthn approval, as described below. It calls no MCP too
 is the style. Both are `script-src 'self'` and
 `style-src 'self'`. The document adds a per-response nonce for its own style. The page does not
 inline the client.
+
+## MCP approvals
+
+With `terret.passkey.mcpStepUp = true`, authenticated HTTP MCP calls that need approval can wait
+while you review them in `/watch`. A headless MCP client can make its normal tool call; the browser
+handles WebAuthn. Open `/watch` on the configured passkey origin, for example
+[terret.earlyeffect.rocks/watch](https://terret.earlyeffect.rocks/watch), and sign in as the owner.
+
+**Pending MCP approvals** shows each tool, its workspace or session when present, a short argument
+preview, and when the request expires. Large values are shortened and arbitrary downstream tool
+arguments are hidden. The page renders the current queue on load and uses a server-sent event stream
+for changes; it works even with no session selected.
+
+- **Approve (Touch ID)** asks the browser to verify an enrolled passkey for that one call. The
+  waiting MCP client receives the normal tool result after execution. The watch page stays open.
+- **Deny** ends the call with `approval_denied` and requires no passkey ceremony.
+- Expiry ends the call with `approval_timeout` and a `watchUrl`. Open the watch page and retry the
+  call to create a fresh request. The server defaults to 120 seconds; see [Config](config.html#passkey).
+
+The queue holds up to 32 pending calls. When full it returns `approval_queue_full`. Calls and
+approvals are held in memory for the lifetime of the running process. Each call must be approved
+separately. See [Security](security.html#mcp-passkey-step-up) for inline clients and challenge binding.
 
 ## Steering
 

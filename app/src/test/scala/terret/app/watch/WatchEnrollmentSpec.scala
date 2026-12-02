@@ -36,7 +36,7 @@ object WatchEnrollmentSpec extends ZIOSpecDefault:
   private val Begin    = "/watch/passkeys/begin"
   private val Complete = "/watch/passkeys/complete"
 
-  private enum Fault:
+  private[watch] enum Fault:
     case Fixture, MissingChallenge, Signing
 
   def spec = suite("watch enrollment")(
@@ -511,7 +511,13 @@ object WatchEnrollmentSpec extends ZIOSpecDefault:
   private def signed(request: Request, challenge: String, id: Int = 1): IO[Fault, Request] =
     signedEnvelope(challenge, id).map(request.withHeader(HttpStepUp.Header, _))
 
-  private def signedEnvelope(challenge: String, id: Int = 1): IO[Fault, String] =
+  private[watch] def signedEnvelope(
+      challenge: String,
+      id: Int = 1,
+      rpId: String = RpId,
+      origin: String = Origin,
+      flags: Int = 5,
+  ): IO[Fault, String] =
     ZIO
       .attempt {
         val parameters = AlgorithmParameters.getInstance("EC")
@@ -520,8 +526,8 @@ object WatchEnrollmentSpec extends ZIOSpecDefault:
           .getInstance("EC")
           .generatePrivate(new ECPrivateKeySpec(BigInteger.ONE, parameters.getParameterSpec(classOf[ECParameterSpec])))
         val signer = Signature.getInstance("SHA256withECDSAinP1363Format")
-        val client = clientData(challenge, "webauthn.get", Origin, false)
-        val auth   = sha(utf8(RpId)) ++ bytes(5, 0, 0, 0, 0)
+        val client = clientData(challenge, "webauthn.get", origin, false)
+        val auth   = sha(utf8(rpId)) ++ bytes(flags, 0, 0, 0, 0)
         signer.initSign(key)
         signer.update((auth ++ sha(client)).toArray)
         val proof = Json.Obj(
@@ -557,10 +563,15 @@ object WatchEnrollmentSpec extends ZIOSpecDefault:
       alg: Int = 0x26,
       y: Chunk[Byte] = Gy,
   ): Chunk[Byte] =
-    val cose = bytes(0xa5, 1, 2, 3, alg, 0x20, curve, 0x21, 0x58, 32) ++ Gx ++ bytes(0x22, 0x58, 32) ++ y
-    val auth = sha(utf8(rp)) ++ bytes(flags) ++ Chunk.fill(20)(0.toByte) ++ bytes(0, 1, id) ++ cose
+    val auth = sha(utf8(rp)) ++ bytes(flags) ++ Chunk.fill(20)(0.toByte) ++ bytes(0, 1, id) ++ cose(alg, curve, y)
     bytes(0xa3, 0x63) ++ utf8("fmt") ++ bytes(0x64) ++ utf8("none") ++ bytes(0x67) ++ utf8("attStmt") ++
       bytes(0xa0, 0x68) ++ utf8("authData") ++ bytes(0x58, auth.length) ++ auth
+
+  private[watch] def registerFixture =
+    ZIO.serviceWithZIO[PasskeyStore](_.register(bytes(1), cose(0x26, 1, Gy), None))
+
+  private def cose(alg: Int, curve: Int, y: Chunk[Byte]): Chunk[Byte] =
+    bytes(0xa5, 1, 2, 3, alg, 0x20, curve, 0x21, 0x58, 32) ++ Gx ++ bytes(0x22, 0x58, 32) ++ y
 
   private def challengeOf(response: Response): IO[Fault, String] =
     ZIO

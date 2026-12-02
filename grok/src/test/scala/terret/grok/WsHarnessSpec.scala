@@ -12,6 +12,8 @@ import zio.test.*
 import zio.durationInt
 import zio.{Duration, Ref, Task, ZIO}
 
+import java.nio.file.Path
+
 object WsHarnessSpec extends ZIOSpecDefault:
   def spec = suite("WebSocket harness")(
     test("an unbound socket fails before connecting") {
@@ -22,6 +24,7 @@ object WsHarnessSpec extends ZIOSpecDefault:
             idle,
             AcpOpen.live(GrokConfig.unbound, idle),
             sandbox = ShellSandbox.missing,
+            homes = noLocalHome,
           )
           root   <- ZIO.fromEither(Workspace.from("/work")).orDieWith(_ => new IllegalArgumentException("workspace"))
           failed <- harness.open(root, Ceiling.closed, PermissionPolicy.Closed).flip
@@ -39,17 +42,26 @@ object WsHarnessSpec extends ZIOSpecDefault:
             .fromEither(AcpBind.make("127.0.0.1", port, secret))
             .orDieWith(_ => new IllegalArgumentException("bind"))
           config = GrokConfig.socket(bind)
-          harness <- GrokHarness.make(config, idle, AcpOpen.live(config, idle), sandbox = ShellSandbox.missing)
-          root    <- ZIO.fromEither(Workspace.from("/work")).orDieWith(_ => new IllegalArgumentException("workspace"))
-          id      <- harness.open(root, Ceiling.closed, PermissionPolicy.Closed)
-          seen    <- auth.get
+          harness <- GrokHarness.make(
+            config,
+            idle,
+            AcpOpen.live(config, idle),
+            sandbox = ShellSandbox.missing,
+            homes = noLocalHome,
+          )
+          root <- ZIO.fromEither(Workspace.from("/work")).orDieWith(_ => new IllegalArgumentException("workspace"))
+          id   <- harness.open(root, Ceiling.closed, PermissionPolicy.Closed)
+          seen <- auth.get
         yield assertTrue(id.value == "sess-1", seen.contains(s"Bearer $secret"))
       }
     },
   ) @@ TestAspect.timeout(20.seconds) @@ TestAspect.withLiveClock
 
+  private val noLocalHome: GrokHome = new:
+    def open(history: GrokHome.History) = ZIO.dieMessage("remote ACP must not open a local Grok home")
+
   private val idle: Spawner = new:
-    def spawn(command: String, args: zio.Chunk[String], cwd: Workspace) =
+    def spawn(command: String, args: zio.Chunk[String], cwd: Workspace, home: Path) =
       ZIO.fail(HarnessFailure.Protocol(ProtocolFault.Incomplete))
 
   private val listen: Server.Config =

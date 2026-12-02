@@ -3,7 +3,8 @@ package terret.grok
 import terret.event.{CallId, Event, ToolCall, ToolName, TurnOutcome}
 import terret.harness.{HarnessFailure, ProtocolFault}
 import terret.model.ModelKey
-import terret.permission.{Ceiling, PermissionPolicy}
+import terret.permission.{Ceiling, PermissionPolicy, SessionTools}
+import terret.session.{SessionId, SessionRow}
 import terret.prompt.Prompt
 import terret.workspace.Workspace
 import zio.json.ast.Json
@@ -12,6 +13,7 @@ import zio.{Chunk, IO, Ref, Scope, UIO, ZIO}
 
 import java.io.{ByteArrayInputStream, ByteArrayOutputStream, InputStream, OutputStream}
 import java.nio.charset.StandardCharsets
+import java.nio.file.Path
 
 object CliHarnessSpec extends ZIOSpecDefault:
   private val ndjson =
@@ -33,6 +35,7 @@ object CliHarnessSpec extends ZIOSpecDefault:
             recording(ndjson, 0, calls),
             dead,
             sandbox = ShellSandbox.missing,
+            homes = GrokHomeSpec.stub,
           )
           root     <- workspace
           id       <- harness.open(root, Ceiling.closed, PermissionPolicy.Closed)
@@ -82,6 +85,7 @@ object CliHarnessSpec extends ZIOSpecDefault:
             recording("{\"type\":\"text\",\"data\":\"par\"}\n{\"type\":\"text\",\"data\":\"tial\"}", 3, calls),
             dead,
             sandbox = ShellSandbox.missing,
+            homes = GrokHomeSpec.stub,
           )
           root   <- workspace
           id     <- harness.open(root, Ceiling.closed, PermissionPolicy.Closed)
@@ -102,10 +106,16 @@ object CliHarnessSpec extends ZIOSpecDefault:
       ZIO.scoped {
         for
           calls   <- Ref.make(Chunk.empty[SpawnCall])
-          harness <- GrokHarness.make(GrokConfig.cli, recording("", 0, calls), dead, sandbox = ShellSandbox.missing)
-          root    <- workspace
-          id      <- harness.open(root, Ceiling.closed, PermissionPolicy.Closed)
-          failed  <- harness.prompt(id, Prompt("hello")).runCollect.flip
+          harness <- GrokHarness.make(
+            GrokConfig.cli,
+            recording("", 0, calls),
+            dead,
+            sandbox = ShellSandbox.missing,
+            homes = GrokHomeSpec.stub,
+          )
+          root   <- workspace
+          id     <- harness.open(root, Ceiling.closed, PermissionPolicy.Closed)
+          failed <- harness.prompt(id, Prompt("hello")).runCollect.flip
         yield assertTrue(failed == HarnessFailure.Protocol(ProtocolFault.Incomplete))
       }
     },
@@ -120,8 +130,14 @@ object CliHarnessSpec extends ZIOSpecDefault:
       val printed = ToolCall(CallId("call_1"), ToolName("grep"), Json.Obj("stdout" -> Json.Str("<work")))
       ZIO.scoped {
         for
-          calls    <- Ref.make(Chunk.empty[SpawnCall])
-          harness  <- GrokHarness.make(GrokConfig.cli, recording(body, 0, calls), dead, sandbox = ShellSandbox.missing)
+          calls   <- Ref.make(Chunk.empty[SpawnCall])
+          harness <- GrokHarness.make(
+            GrokConfig.cli,
+            recording(body, 0, calls),
+            dead,
+            sandbox = ShellSandbox.missing,
+            homes = GrokHomeSpec.stub,
+          )
           root     <- workspace
           id       <- harness.open(root, Ceiling.closed, PermissionPolicy.Closed)
           streamed <- harness.prompt(id, Prompt("hello")).runCollect
@@ -137,7 +153,7 @@ object CliHarnessSpec extends ZIOSpecDefault:
         )
       }
     },
-    test("a cancelled end line is a permission denial unless terret cancelled") {
+    test("cancelling an idle session cannot change the next turn's permission denial") {
       ZIO.scoped {
         for
           calls   <- Ref.make(Chunk.empty[SpawnCall])
@@ -146,13 +162,14 @@ object CliHarnessSpec extends ZIOSpecDefault:
             recording(deniedTurn, 0, calls),
             dead,
             sandbox = ShellSandbox.missing,
+            homes = GrokHomeSpec.stub,
           )
-          root      <- workspace
-          denied    <- harness.open(root, Ceiling.closed, PermissionPolicy.Closed)
-          stopped   <- harness.prompt(denied, Prompt("go")).runCollect
-          hosted    <- harness.open(root, Ceiling.closed, PermissionPolicy.Closed)
-          _         <- harness.cancel(hosted)
-          cancelled <- harness.prompt(hosted, Prompt("go")).runCollect
+          root            <- workspace
+          denied          <- harness.open(root, Ceiling.closed, PermissionPolicy.Closed)
+          stopped         <- harness.prompt(denied, Prompt("go")).runCollect
+          hosted          <- harness.open(root, Ceiling.closed, PermissionPolicy.Closed)
+          _               <- harness.cancel(hosted)
+          afterIdleCancel <- harness.prompt(hosted, Prompt("go")).runCollect
         yield assertTrue(
           stopped == Chunk(
             Event.ToolStarted(
@@ -164,14 +181,7 @@ object CliHarnessSpec extends ZIOSpecDefault:
             ),
             Event.TurnFinished(TurnOutcome.Failed(HarnessFailure.Protocol(ProtocolFault.PermissionDenied))),
           ),
-          cancelled.exists {
-            case Event.TurnFinished(TurnOutcome.Cancelled) => true
-            case _                                         => false
-          },
-          !cancelled.exists {
-            case Event.TurnFinished(TurnOutcome.Failed(_)) => true
-            case _                                         => false
-          },
+          afterIdleCancel == stopped,
         )
       }
     },
@@ -179,7 +189,13 @@ object CliHarnessSpec extends ZIOSpecDefault:
       ZIO.scoped {
         for
           calls   <- Ref.make(Chunk.empty[SpawnCall])
-          harness <- GrokHarness.make(GrokConfig.cli, recording(ndjson, 0, calls), dead, sandbox = ShellSandbox.missing)
+          harness <- GrokHarness.make(
+            GrokConfig.cli,
+            recording(ndjson, 0, calls),
+            dead,
+            sandbox = ShellSandbox.missing,
+            homes = GrokHomeSpec.stub,
+          )
           root    <- workspace
           id      <- harness.open(root, Ceiling.closed, PermissionPolicy.Closed, Some(ModelKey("grok-4.7")))
           _       <- harness.prompt(id, Prompt("hello")).runCollect
@@ -197,19 +213,27 @@ object CliHarnessSpec extends ZIOSpecDefault:
       }
     },
     test("an attached session resumes the grok id") {
-      val grokId = terret.session.SessionId("22222222-2222-2222-2222-222222222222")
-      val id     = terret.session.SessionId("33333333-3333-3333-3333-333333333333")
+      val id = SessionId("33333333-3333-3333-3333-333333333333")
       ZIO.scoped {
         for
           calls   <- Ref.make(Chunk.empty[SpawnCall])
-          harness <- GrokHarness.make(GrokConfig.cli, recording(ndjson, 0, calls), dead, sandbox = ShellSandbox.missing)
-          root    <- workspace
-          _       <- harness.attach(id, grokId, root, Ceiling.closed, PermissionPolicy.Closed, None)
+          harness <- GrokHarness.make(
+            GrokConfig.cli,
+            recording(ndjson, 0, calls),
+            dead,
+            sandbox = ShellSandbox.missing,
+            homes = GrokHomeSpec.stub,
+          )
+          root <- workspace
+          _    <- harness.attach(
+            SessionRow(id, root, Ceiling.closed, None, SessionTools.Unset, Some(GrokHomeSpec.historyId)),
+            PermissionPolicy.Closed,
+          )
           _       <- harness.prompt(id, Prompt("next")).runDrain
           spawned <- calls.get
           expected = Launch.cli(
             GrokConfig.cli,
-            grokId,
+            id,
             Prompt("next"),
             resume = true,
             PermissionPolicy.Closed,
@@ -227,6 +251,7 @@ object CliHarnessSpec extends ZIOSpecDefault:
             recording("not-json", 0, calls),
             dead,
             sandbox = ShellSandbox.missing,
+            homes = GrokHomeSpec.stub,
           )
           root   <- workspace
           id     <- harness.open(root, Ceiling.closed, PermissionPolicy.Closed)
@@ -247,7 +272,7 @@ object CliHarnessSpec extends ZIOSpecDefault:
         mcp: McpPolicy,
         network: NetworkPolicy,
         model: Option[ModelKey] = None,
-        resume: Option[terret.session.SessionId] = None,
+        home: Option[GrokHome.Prepared] = None,
     ): ZIO[Scope, HarnessFailure, RpcPipe] =
       ZIO.fail(HarnessFailure.Protocol(ProtocolFault.Incomplete))
 
@@ -257,7 +282,7 @@ object CliHarnessSpec extends ZIOSpecDefault:
       |""".stripMargin
 
   private def recording(body: String, code: Int, calls: Ref[Chunk[SpawnCall]]): Spawner = new:
-    def spawn(command: String, args: Chunk[String], cwd: Workspace): IO[HarnessFailure, Spawned] =
+    def spawn(command: String, args: Chunk[String], cwd: Workspace, home: Path): IO[HarnessFailure, Spawned] =
       calls.update(_ :+ SpawnCall(command +: args, cwd)) *> ZIO.succeed(scripted(body, code))
 
   private def scripted(body: String, code: Int): Spawned =

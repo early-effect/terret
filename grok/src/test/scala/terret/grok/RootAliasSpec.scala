@@ -117,7 +117,7 @@ object RootAliasSpec extends ZIOSpecDefault:
     s"(allow file-write* (subpath \"$path\"))"
 
   private def data(path: Path): String =
-    s"(allow file-read-data (literal \"$path\"))"
+    s"(allow file-read-data (require-all (literal \"$path\") (vnode-type SYMLINK)))"
 
   private final case class Dirs(home: Path, workspace: Path, target: Path, sibling: Path, alias: Path):
     def bounds: ShellBounds =

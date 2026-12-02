@@ -2,11 +2,11 @@ package terret.grok
 
 import terret.harness.{HarnessFailure, ProtocolFault}
 import terret.workspace.Workspace
-import zio.{Chunk, Exit, IO, Schedule, UIO, ZIO, ZLayer}
+import zio.{Chunk, Exit, IO, Schedule, Scope, UIO, ZIO, ZLayer}
 
 import java.io.{InputStream, OutputStream}
 import java.nio.file.Path
-import java.util.Map as JMap
+import scala.jdk.CollectionConverters.*
 
 trait Spawned:
   def stdin: OutputStream
@@ -16,81 +16,59 @@ trait Spawned:
   def destroy: UIO[Unit]
 
 trait Spawner:
-  def spawn(command: String, args: Chunk[String], cwd: Workspace): IO[HarnessFailure, Spawned]
+  def spawn(command: String, args: Chunk[String], cwd: Workspace, home: Path): IO[HarnessFailure, Spawned]
 
 object Spawner:
+  // The child owns the blocking I/O. Signal the reader first; destroying the process releases the read.
+  private[grok] def interruptOnClose(read: UIO[Unit]): ZIO[Scope, Nothing, Unit] =
+    ZIO.acquireRelease(read.interruptible.forkDaemon)(_.interruptFork).unit
+
   def drain(in: InputStream): UIO[Unit] =
     ZIO.attemptBlocking(in.read()).repeat(Schedule.recurWhile(_ >= 0)).unit.catchAll(_ => ZIO.unit)
 
-  /** Each spawn gets a private temp directory. The directory is removed when the process is destroyed. */
-  def jdk: Spawner = Isolated
+  val layer: ZLayer[ProcessGroupLauncher, Nothing, Spawner] =
+    ZLayer.fromFunction(live(_))
 
-  /** `assigned` is applied on every spawn. Terret's temp keys in that map replace inherited ones, and
-    * `JAVA_TOOL_OPTIONS` is removed.
-    */
-  private[grok] def withEnv(assigned: UIO[Map[String, String]]): Spawner = new:
-    def spawn(command: String, args: Chunk[String], cwd: Workspace): IO[HarnessFailure, Spawned] =
-      assigned.flatMap { extra =>
-        launch(command, args, cwd) { env => SessionLaunch.install(env, extra) }
+  private val incomplete = HarnessFailure.Protocol(ProtocolFault.Incomplete)
+
+  private def live(launcher: ProcessGroupLauncher): Spawner =
+    // Child inheritance comes from the JVM, including when tests replace ZIO's System service.
+    withEnv(launcher, ZIO.attempt(java.lang.System.getenv().asScala.toMap).mapError(_ => incomplete))
+
+  private[grok] def withEnv(
+      launcher: ProcessGroupLauncher,
+      inherited: IO[HarnessFailure, Map[String, String]],
+  ): Spawner = new:
+    def spawn(command: String, args: Chunk[String], cwd: Workspace, home: Path): IO[HarnessFailure, Spawned] =
+      owned {
+        for
+          made   <- ZIO.acquireRelease(SessionTemp.openDefault.mapError(_ => incomplete))(SessionTemp.remove)
+          temp   <- ZIO.fromEither(AbsPath.from(made.toString)).mapError(_ => incomplete)
+          parent <- inherited
+          pinned = SessionLaunch.env(temp, parent.get(SessionLaunch.JdkOptions))
+          child  = SessionLaunch.child(parent, pinned, home)
+          group <- launcher.launch(ProcessGroupLauncher.Request(Argv(command, args), cwd, child)).mapError {
+            case LaunchError.SetupFailed | LaunchError.StartFailed | LaunchError.NotReady => incomplete
+          }
+        yield group
       }
 
-  val layer: ZLayer[Any, Nothing, Spawner] =
-    ZLayer.succeed(jdk)
-
-  private def launch(
-      command: String,
-      args: Chunk[String],
-      cwd: Workspace,
-  )(prepare: JMap[String, String] => Unit): IO[HarnessFailure, Spawned] =
-    ZIO
-      .attemptBlocking {
-        val builder = new ProcessBuilder((command +: args).toList*).directory(cwd.path.toFile)
-        val env     = builder.environment()
-        prepare(env)
-        val process = builder.start()
-        spawned(process)
-      }
-      .mapError(_ => HarnessFailure.Protocol(ProtocolFault.Incomplete))
-
-  private def spawned(process: Process): Spawned = new:
-    def stdin: OutputStream           = process.getOutputStream
-    def stdout: InputStream           = process.getInputStream
-    def stderr: InputStream           = process.getErrorStream
-    def exit: IO[HarnessFailure, Int] =
-      ZIO.attemptBlocking(process.waitFor()).mapError(_ => HarnessFailure.Exited(-1))
-    def destroy: UIO[Unit] =
-      ZIO.attemptBlocking(process.destroyForcibly().waitFor()).ignore
-
-  private def refused(error: SandboxError): HarnessFailure =
-    error match
-      case SandboxError.Unavailable | SandboxError.BadPath(_) | SandboxError.Rejected | SandboxError.TooLarge |
-          SandboxError.TimedOut =>
-        HarnessFailure.Protocol(ProtocolFault.Incomplete)
-
-  private object Isolated extends Spawner:
-    def spawn(command: String, args: Chunk[String], cwd: Workspace): IO[HarnessFailure, Spawned] =
-      SessionTemp.openDefault.mapError(refused).flatMap { made =>
-        val started =
-          for
-            temp <- ZIO.fromEither(AbsPath.from(made.toString)).mapError {
-              case AbsPathError.NotAbsolute => refused(SandboxError.BadPath(made.toString))
-              case AbsPathError.Illegal     => refused(SandboxError.BadPath(made.toString))
-            }
-            child <- launch(command, args, cwd) { env =>
-              SessionLaunch.install(env, SessionLaunch.env(temp, SessionLaunch.inherited(env)))
-            }
-          yield held(child, made)
-        started.onExit {
+  private def owned(start: ZIO[Scope, HarnessFailure, ProcessGroup]): IO[HarnessFailure, Spawned] =
+    ZIO.uninterruptibleMask { restore =>
+      for
+        lifetime <- Scope.make
+        running  <- restore(lifetime.extend(start)).onExit {
           case Exit.Success(_) => ZIO.unit
-          case _               => SessionTemp.remove(made)
+          case failed          => lifetime.close(failed)
         }
-      }
-
-    private def held(inner: Spawned, dir: Path): Spawned = new:
-      def stdin: OutputStream           = inner.stdin
-      def stdout: InputStream           = inner.stdout
-      def stderr: InputStream           = inner.stderr
-      def exit: IO[HarnessFailure, Int] = inner.exit
-      def destroy: UIO[Unit]            = inner.destroy *> SessionTemp.remove(dir)
-  end Isolated
+        stop <- lifetime.close(Exit.unit).memoize
+      yield new Spawned:
+        def stdin: OutputStream           = running.stdin
+        def stdout: InputStream           = running.stdout
+        def stderr: InputStream           = running.stderr
+        def exit: IO[HarnessFailure, Int] = running.exit.mapError { case ProcessGroupExitError.StatusUnavailable =>
+          HarnessFailure.Exited(-1)
+        }
+        def destroy: UIO[Unit] = stop.uninterruptible
+    }
 end Spawner

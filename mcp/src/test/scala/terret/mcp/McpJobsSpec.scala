@@ -25,7 +25,7 @@ import terret.event.{Event, TurnOutcome}
 import terret.hooks.Hooks
 import terret.memory.{InMemory, Script}
 import terret.milestone.Milestones
-import terret.model.{CatalogError, ModelCatalog, ModelKey}
+import terret.model.{CatalogDiagnostic, CatalogError, ModelCatalog, ModelKey}
 import terret.find.{
   Access,
   Enable,
@@ -316,22 +316,27 @@ object McpJobsSpec extends ZIOSpecDefault:
             id     <- sessionId(served.mcp)
             _      <- invoke(served.mcp, "run", RunJob(id, "go"), 2, sse = false)
             _      <- caught.await
-            bad    <- supply(served.mcp)(served.routes(Request.get(s"/sessions/$id/events?after=-1")))
-              .mapError(Fail.Http(_))
+            bad    <- supply(served.mcp)(
+              served.routes(Request.get(s"/sessions/$id/events?after=-1")).mapError(Fail.Http(_))
+            )
             badId <- supply(served.mcp)(
-              served.routes(Request.get(s"/sessions/$id/events").withHeader("Last-Event-ID", "-1"))
-            ).mapError(Fail.Http(_))
+              served
+                .routes(Request.get(s"/sessions/$id/events").withHeader("Last-Event-ID", "-1"))
+                .mapError(Fail.Http(_))
+            )
             denied <- bad.body.utf8
               .mapError(Fail.Failed(_))
               .timeoutFail(Fail.Decode("the bad-cursor body did not end"))(5.seconds)
             streamed <- ZIO.scoped {
               for
-                res   <- supply(served.mcp)(served.routes(Request.get(s"/sessions/$id/events"))).mapError(Fail.Http(_))
+                res   <- supply(served.mcp)(served.routes(Request.get(s"/sessions/$id/events")).mapError(Fail.Http(_)))
                 queue <- wireEvents(res)
                 _     <- awaitWire(queue, "0", "ToolStarted")
                 resumed <- supply(served.mcp)(
-                  served.routes(Request.get(s"/sessions/$id/events").withHeader("Last-Event-ID", "0"))
-                ).mapError(Fail.Http(_))
+                  served
+                    .routes(Request.get(s"/sessions/$id/events").withHeader("Last-Event-ID", "0"))
+                    .mapError(Fail.Http(_))
+                )
                 later <- wireEvents(resumed)
                 _     <- release.succeed(())
                 _     <- awaitWire(queue, "1", "ToolUpdated")
@@ -415,7 +420,19 @@ object McpJobsSpec extends ZIOSpecDefault:
         )
       }
     },
-    test("open without a model field decodes, and a malformed catalog is a gateway error") {
+    test("a malformed catalog returns the typed failure and safe diagnostic on MCP open") {
+      catalogued(Script.echo, stubbed[ModelCatalog]) { host =>
+        val path = "/var/terret/grok.toml"
+        for
+          _ <- stub[ModelCatalog](_.known)(ZIO.fail(CatalogError.Malformed(path, CatalogDiagnostic.InvalidSettings)))
+          reply <- host.call("open", OpenJob("/work", Chunk(Permission.ReadWorkspace), Some("grok-4.7")))
+        yield assertTrue(
+          reply.result.get("isError").contains(Json.Bool(true)),
+          failure(reply) == Right(JobFailure.ModelsMalformed(path, "Invalid Grok settings")),
+        )
+      }
+    },
+    test("open without model and worktree fields decodes and the opened model round-trips") {
       val job     = OpenJob("/work", Chunk.empty)
       val decoded = job.toJsonAST match
         case Right(obj: Json.Obj) =>
@@ -426,8 +443,6 @@ object McpJobsSpec extends ZIOSpecDefault:
       assertTrue(
         decoded == Right(job),
         opened.toJson.fromJson[Opened] == Right(opened),
-        JobFailure.from(TerretError.Models(CatalogError.Malformed("/var/terret/grok.toml", 3))) ==
-          JobFailure.ModelsMalformed("/var/terret/grok.toml", 3),
         JobFailure.from(TerretError.Worktree(terret.git.WorktreeError.Protected)) ==
           JobFailure.WorktreeRefused(WireWorktree.Protected),
         JobFailure.from(TerretError.Worktree(terret.git.WorktreeError.Failed)) == JobFailure.WorktreeFailed,
@@ -997,11 +1012,10 @@ object McpJobsSpec extends ZIOSpecDefault:
       res     <- supply(mcp)(mcp.routes(callRequest(tool, encoded, id, sse)))
     yield res
 
-  private def supply[E, A](mcp: Mcp[Env])(effect: ZIO[Env, E, A]): ZIO[Scope, E, A] =
-    (mcp.eventsLayer ++ WebhookTransport.unavailable ++ Milestones.live ++ StepUpSupport.registered).build.flatMap {
-      environment =>
-        effect.provideEnvironment(environment)
-    }
+  private def supply[E, A](mcp: Mcp[Env])(effect: ZIO[Env, E, A]): ZIO[Scope, E | Fail, A] =
+    (mcp.eventsLayer ++ WebhookTransport.unavailable ++ Milestones.live ++ StepUpSupport.registered).build
+      .mapError(Fail.Fixture(_))
+      .flatMap(environment => effect.provideEnvironment(environment))
 
   private def callRequest(
       tool: ToolName,
@@ -1140,6 +1154,7 @@ object McpJobsSpec extends ZIOSpecDefault:
 
   enum Fail:
     case Build(error: TerretMcpError)
+    case Fixture(error: StepUpSupport.Fault)
     case Closed
     case TooMuch
     case Unexpected(message: Message)

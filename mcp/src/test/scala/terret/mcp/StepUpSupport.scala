@@ -34,13 +34,11 @@ private[mcp] object StepUpSupport:
   def present: ZLayer[Any, Nothing, StepUp.Env & PasskeyStore] =
     parts >+> Passkeys.verifier(policy)
 
-  def registered: ZLayer[Any, Nothing, StepUp.Env & PasskeyStore] =
+  def registered: ZLayer[Any, Fault, StepUp.Env & PasskeyStore] =
     registeredWithPolicy(policy)
 
-  /** Key generation is a fixed fixture. A failure here indicates a broken fixture. */
-  def registeredWithPolicy(verifierPolicy: PasskeyPolicy): ZLayer[Any, Nothing, StepUp.Env & PasskeyStore] =
-    (parts >+> Passkeys.verifier(verifierPolicy)) >+>
-      ZLayer.fromZIO(register.mapError(fault => new IllegalStateException(fault.toString)).orDie)
+  def registeredWithPolicy(verifierPolicy: PasskeyPolicy): ZLayer[Any, Fault, StepUp.Env & PasskeyStore] =
+    (parts >+> Passkeys.verifier(verifierPolicy)).tap(env => register.provideEnvironment(env))
 
   def file(path: String): ZLayer[Any, Fault, StepUp.Env & PasskeyStore] =
     val store = PasskeyStore.file(path).mapError(Fault.Store(_))
@@ -79,7 +77,7 @@ private[mcp] object StepUpSupport:
       name: String,
       args: A,
       id: Long,
-  ): ZIO[R, String, Json.Obj] =
+  ): ZIO[R, String | Fault, Json.Obj] =
     for
       encoded <- ZIO.fromEither(asObj(args))
       tool    <- ZIO.fromEither(ToolName.from(name)).mapError(_ => name)
@@ -87,7 +85,7 @@ private[mcp] object StepUpSupport:
       result  <- challengeOf(first) match
         case None            => ZIO.succeed(first)
         case Some(challenge) =>
-          assertion(challenge).mapError(_.toString).flatMap { signed =>
+          assertion(challenge).flatMap { signed =>
             send(mcp, tool, encoded, id + 1, meta(challenge, signed))
           }
     yield result

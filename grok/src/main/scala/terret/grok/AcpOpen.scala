@@ -4,7 +4,6 @@ import heddle.LinePipe
 import terret.harness.{HarnessFailure, ProtocolFault}
 import terret.model.ModelKey
 import terret.permission.{Ceiling, PermissionPolicy}
-import terret.session.SessionId
 import terret.workspace.Workspace
 import zio.json.ast.Json
 import zio.{Chunk, Scope, ZIO, ZLayer}
@@ -17,7 +16,7 @@ trait AcpOpen:
       mcp: McpPolicy,
       network: NetworkPolicy,
       model: Option[ModelKey] = None,
-      resume: Option[SessionId] = None,
+      home: Option[GrokHome.Prepared] = None,
   ): ZIO[Scope, HarnessFailure, RpcPipe]
 
 object AcpOpen:
@@ -29,17 +28,21 @@ object AcpOpen:
         mcp: McpPolicy,
         network: NetworkPolicy,
         model: Option[ModelKey] = None,
-        resume: Option[SessionId] = None,
+        home: Option[GrokHome.Prepared] = None,
     ): ZIO[Scope, HarnessFailure, RpcPipe] =
       config.transport match
         case GrokTransport.AcpStdio =>
-          val argv = Launch.stdio(config, policy, ceiling, mcp, network, model, resume)
+          val argv = Launch.stdio(config, policy, ceiling, mcp, network, model)
           for
-            spawned <- ZIO.acquireRelease(spawner.spawn(argv.command, argv.args, workspace))(_.destroy)
-            // stderr's read ignores interruption. Do not join it from this scope.
-            drain <- Spawner.drain(spawned.stderr).forkDaemon
-            _     <- ZIO.addFinalizer(drain.interruptFork)
-            pipe  <- LineRpc.make(LinePipe.streams(spawned.stdout, spawned.stdin), spawned.destroy)
+            prepared <- ZIO.fromOption(home).orElseFail(HarnessFailure.Protocol(ProtocolFault.Incomplete))
+            opened   <- ZIO.acquireRelease {
+              spawner.spawn(argv.command, argv.args, workspace, prepared.path).flatMap { spawned =>
+                spawned.destroy.memoize.map(stop => (spawned, stop.uninterruptible))
+              }
+            }(_._2)
+            (spawned, stop) = opened
+            _    <- Spawner.interruptOnClose(Spawner.drain(spawned.stderr))
+            pipe <- LineRpc.make(LinePipe.streams(spawned.stdout, spawned.stdin), stop)
           yield pipe
         case GrokTransport.AcpWebSocket =>
           config.bind match

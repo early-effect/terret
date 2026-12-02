@@ -105,11 +105,13 @@ terret {
     limit = 4096
   }
   # grok.config = "/absolute/home/.grok/config.toml"
+  grok.idleTimeout = "15 minutes"
   passkey {
     rpId = localhost
     origins = ""
     userVerification = required
     mcpStepUp = false
+    approvalTimeout = 120 seconds
     # file = "/absolute/passkeys.json"
   }
   supervisor = none
@@ -192,7 +194,11 @@ grant that other path.
 
 `terret.passkey.mcpStepUp` controls approval for mutating MCP tools only. Mutating HTTP job routes,
 watch steering, and enrollment after the first passkey still require fresh WebAuthn approval.
-Native passkey sign-in is unchanged.
+Native passkey sign-in is unchanged. HTTP MCP calls without an assertion wait in the `/watch`
+approval queue when a watch listener and a compatible allowed origin are configured. The timeout
+link uses `terret.watch.origin` when it is compatible. With Cloudflare Access, it can also use the
+first compatible allowed origin in sorted order. Stdio and HTTP without an eligible watch listener
+use inline challenges.
 
 Enroll discoverable passkeys from `/watch`. The relying-party ID must be valid for the watch hostname
 and match the credentials. `passkey.origins` must include the exact browser origin: scheme, host,
@@ -202,9 +208,10 @@ the challenge contract.
 | Key | Env | Default | Meaning |
 | --- | --- | --- | --- |
 | `passkey.mcpStepUp` | `TERRET_PASSKEY_MCP_STEP_UP` | `false` | Boolean. Set to `true` to require a fresh passkey assertion for mutating MCP tool calls on HTTP and stdio. With no enrolled credential or allowed origin, those calls cannot be approved. |
-| `passkey.rpId` | `TERRET_PASSKEY_RPID` | `localhost` | WebAuthn relying-party ID. An empty value is rejected. |
-| `passkey.origins` | `TERRET_PASSKEY_ORIGINS` | empty | Comma-separated allowed origins. Empty denies enrollment and every assertion. |
-| `passkey.userVerification` | `TERRET_PASSKEY_USERVERIFICATION` | `required` | `required` or `preferred`, for enrollment and assertions. |
+| `passkey.approvalTimeout` | `TERRET_PASSKEY_APPROVAL_TIMEOUT` | `120 seconds` | How long an HTTP MCP call can wait for `/watch` approval. Accepts durations from 1 second through 5 minutes. The caller and any proxy also need enough time to keep the request open. |
+| `passkey.rpId` | `TERRET_PASSKEY_RPID` | `localhost` | Lowercase WebAuthn relying-party domain or `localhost`. |
+| `passkey.origins` | `TERRET_PASSKEY_ORIGINS` | empty | Comma-separated exact HTTPS origins or loopback HTTP origins. Each host must match or be a subdomain of the relying-party ID. Empty denies enrollment and every assertion. |
+| `passkey.userVerification` | `TERRET_PASSKEY_USERVERIFICATION` | `required` | `required` or `preferred`, for enrollment and inline assertions. Queued approvals always require user verification. |
 | `passkey.file` | `TERRET_PASSKEY_FILE` | unset | Absolute public credential file path. Terret loads it at startup and writes it after enrollment. Unset keeps the store in memory until the process exits. |
 
 ## Key
@@ -233,8 +240,11 @@ the process environment is not a source.
 | `events.cap` | `TERRET_EVENTS_CAP` | 24 hours | A longer ttl, including an unbounded ttl, is the cap. |
 | `journal.limit` | `TERRET_JOURNAL_LIMIT` | 4096 | How many events one session log keeps. Past that, the oldest entries drop and the indexes that remain do not move. Zero or a negative limit is rejected. |
 | `command.timeout` | `TERRET_COMMAND_TIMEOUT` | 15 minutes | How long one sandboxed command may run. This kill timer is the real limit. A command still running then is killed, and `terminal/wait_for_exit` returns that timeout to the model. The watch check is a best-effort deny-list. Zero or a negative duration is rejected. |
-| `command.stall` | `TERRET_COMMAND_STALL` | 10 minutes | How long a turn may go without new output before one `Stalled` milestone. A live terminal command does not emit one. Zero or a negative duration is rejected. |
-| `command.progress` | `TERRET_COMMAND_PROGRESS` | 5 minutes | How often a running turn may emit a `Progress` milestone. Zero or a negative duration is rejected. |
+| `command.stall` | `TERRET_COMMAND_STALL` | 10 minutes | How long a turn may go without new output before one `Stalled` milestone. A live terminal command does not emit one. Minimum: 1 millisecond. |
+| `command.progress` | `TERRET_COMMAND_PROGRESS` | 5 minutes | How often a running turn may emit a `Progress` milestone. Minimum: 1 millisecond. |
+
+All command durations and event TTLs must be finite and shorter than `Long.MaxValue` nanoseconds.
+Event TTLs have a minimum of one millisecond.
 
 ## Watch authentication
 
@@ -262,13 +272,72 @@ the verification rules.
 
 | Key | Env | Default | Meaning |
 | --- | --- | --- | --- |
-| `grok.config` | `TERRET_GROK_CONFIG` | `user.home` joined with `.grok/config.toml` | The file whose `[model.<name>]` tables name the models `open` may request. An empty path is rejected. A `~` written in the file is not expanded. Nested tables and the `[models]` settings table are not names. The file is read when `open` names a model. |
+| `grok.config` | `TERRET_GROK_CONFIG` | `user.home` joined with `.grok/config.toml` | Source TOML for local Grok launches and model lookup. `[model.<name>]` tables name the models `open` may request. An empty path is rejected. A `~` written in the setting is literal. |
+| `grok.idleTimeout` | `TERRET_GROK_IDLE_TIMEOUT` | `15 minutes` | Positive finite duration for an idle local ACP stdio process. For example, `30 seconds`. Invalid values fail startup. |
 | `supervisor` | `TERRET_SUPERVISOR` | `none` | `launchd`, `foreground`, or `none`. `none` does not call a service manager. |
 | `launchd.labels` | `TERRET_LAUNCHD_LABELS` | unset | Comma-separated launchd job labels. There is no built-in job label. `launchd` also needs `launchd.plistDir`. |
 | `foreground.command` | | unset | One executable path for the `foreground` supervisor. |
 | `pidFile` | | the default pid path | Written when the server starts. `subscriptions.json` is stored beside it. |
-| `state` | `TERRET_STATE` | the pid file's directory | Absolute directory for `sessions.json`. When omitted, the server uses the pid file's directory. A relative path is rejected, including a pid file with no absolute parent. The directory is created at mode 0700 and the file is mode 0600. Each row is the session id, the workspace, the effective allow list, the model, and the session MCP grant (`narrowed` false keeps the harness grant, `narrowed` true is only those servers). A bad row is skipped. The file holds no transcript and no secrets. |
+| `state` | `TERRET_STATE` | the pid file's directory | Absolute directory for `sessions.json` and the `grok-history/` directory. The state directory is mode 0700 and the index is mode 0600. The index holds the workspace, effective allow list, model, MCP grant, and isolated history identity. A bad row is skipped. |
 | `restart.pace`, `restart.exit`, `restart.port`, `restart.listen` | | 250 ms, 20 s, 20 s, 2 min | Restart waits. |
+
+For local `Cli` and `AcpStdio` launches, Terret decodes the source and writes a mode 0600
+`config.toml` in a mode 0700 `GROK_HOME`. The [Jobs page](jobs.html) describes the local Grok
+lifetime, the process-group launcher, and its system requirements. Model lookup reads the same typed schema.
+Quote names with dots, for example `[model."grok-4.7-bedrock"]`. The catalog comes from
+`[model.<name>]` tables. `[models].default` selects a default independently of catalog membership.
+
+The generated config uses this allowlist:
+
+- `[models]`: `default`, `default_reasoning_effort`, `allowed_models`, `disabled_models`,
+  `hidden_models`, `extra_headers`, and the request settings below.
+- `[model.<name>]`: `model`, `name`, `description`, `api_base_url`, `model_provider`,
+  `context_window`, `context_windows`, `reasoning_efforts`, `reasoning_summary`, `vision`,
+  `hidden`, and the request and connection settings below. `context_windows` is an array
+  of integers. Each `reasoning_efforts` entry has a `value` and an optional `default` flag.
+- Request settings: `temperature`, `top_p`, `max_completion_tokens`, `max_retries`,
+  `inference_idle_timeout_secs`, `rate_limit_retry_threshold`, `subagent_rate_limit_max_attempts`,
+  and `stream_tool_calls`.
+- Connection settings on a model or `[model_providers.<name>]`: `api_backend`, `base_url`,
+  `api_key`, `env_key`, `auth_provider`, `max_request_bytes`, `extra_headers`, `env_http_headers`,
+  and `query_params`.
+- `[auth_provider.<name>]`: a non-blank `command`, plus optional `args`, `token_ttl_secs`,
+  and `timeout_secs`.
+
+`model_provider` names an existing entry in `[model_providers]`. `auth_provider` on a model
+or on a referenced model provider names an existing entry in `[auth_provider]`. Only referenced
+providers are written. For example, a Bedrock model provider can set `base_url`, `api_backend`,
+and `auth_provider`; the credential helper can take its region and SSO profile as `args`.
+Terret drops unknown settings and all `mcp_servers` declarations. ACP receives the session's
+granted servers separately.
+
+The ZIO Config TOML 4.1.0 provider exposes leaf scalars as text and non-empty arrays as indexed
+paths. The schema decodes those values to the expected types. For example, a quoted number and a
+native TOML number can decode alike. Quoted dotted names stay single keys. Empty quoted keys,
+trailing bracketed indices in names, and nested arrays are outside the supported input shape:
+the provider can collapse them into other paths. Terret reserves the provider's U+FEFF path separator,
+including its TOML Unicode escape spellings, throughout the source. Empty arrays use the
+`<nil>` marker and empty tables use an empty string. These markers are indistinguishable from
+identical scalar text. Use TOML tables and arrays for settings that take them; `env_key` also
+accepts a single key as text.
+
+`api_backend` accepts `chat_completions`, `responses`, and `messages`. `reasoning_summary` accepts
+`none`, `auto`, `concise`, and `detailed`. Integer settings accept non-negative 64-bit values;
+`temperature` and `top_p` must be finite. Supported settings are validated before provider
+selection, including settings in unused providers.
+
+An unreadable source, invalid TOML (including duplicate tables), or invalid data in supported
+settings fails the load. Diagnostics omit source values and lines. Local launch warnings redact
+dynamic keys in setting paths, for example `model.<name>.api_backend`. MCP catalog errors give
+the configured file path and a fixed summary. The source file stays unchanged. The child can
+use its inherited authentication environment. For a file-backed Grok login, set
+`GROK_AUTH_PATH` on the Terret service to the credential file. Terret never copies the old home's
+credentials. Terret clears inherited `GROK_CONFIG`, `GROK_CONFIG_PATH`, and `GROK_WORKSPACE_HOME`,
+disables shared daemon mode, and turns off Grok's Claude and Cursor MCP compatibility imports for
+local launches. The private launch home is removed when its process scope closes, including at
+ACP stdio idle expiry. Session history persists under `terret.state/grok-history/` and is available
+on resume. `AcpWebSocket` uses the remote server's own configuration and does not create a local
+launch home. See [Jobs](jobs.html) for the session lifecycle.
 
 Restart and launchd install steps are on the [Operations](operations.html) page. Milestone and
 activity events are on the [Events](events.html) page.

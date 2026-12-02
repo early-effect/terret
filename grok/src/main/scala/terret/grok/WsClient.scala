@@ -43,11 +43,14 @@ final class WsPipe(
     client: HttpClient,
 ) extends RpcPipe:
   def read: IO[HarnessFailure, Option[Json]] =
-    ZIO.attemptBlocking(inbound.take()).mapError(_ => HarnessFailure.Protocol(ProtocolFault.Incomplete)).flatMap {
-      case None       => ZIO.succeed(None)
-      case Some(text) =>
-        ZIO.fromEither(text.fromJson[Json]).mapBoth(_ => HarnessFailure.Protocol(ProtocolFault.Malformed), Some(_))
-    }
+    ZIO
+      .attemptBlockingInterrupt(inbound.take())
+      .mapError(_ => HarnessFailure.Protocol(ProtocolFault.Incomplete))
+      .flatMap {
+        case None       => ZIO.succeed(None)
+        case Some(text) =>
+          ZIO.fromEither(text.fromJson[Json]).mapBoth(_ => HarnessFailure.Protocol(ProtocolFault.Malformed), Some(_))
+      }
 
   def write(json: Json): IO[HarnessFailure, Unit] =
     ZIO

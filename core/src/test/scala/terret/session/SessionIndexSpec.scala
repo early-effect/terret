@@ -9,6 +9,7 @@ import zio.{Chunk, Scope, ZIO}
 import java.nio.charset.StandardCharsets
 import java.nio.file.attribute.PosixFilePermissions
 import java.nio.file.{Files, Path}
+import java.util.UUID
 
 object SessionIndexSpec extends ZIOSpecDefault:
   def spec = suite("session index")(
@@ -22,16 +23,18 @@ object SessionIndexSpec extends ZIOSpecDefault:
             Ceiling(Set(Permission.ReadWorkspace, Permission.RunCommands)),
             Some(ModelKey("grok-4.7")),
             SessionTools.Chosen(Chunk(ToolGrant("histos", Some(Set("version"))))),
+            Some(UUID.fromString("22222222-2222-2222-2222-222222222222")),
           )
           dir <- scratch
           state = dir.resolve("state")
           path  = state.resolve(SessionIndex.FileName)
-          index   <- SessionIndex.file(path)
-          _       <- index.save(row)
-          got     <- index.get(row.session)
-          text    <- ZIO.attempt(Files.readString(path, StandardCharsets.UTF_8)).orDie
-          mode    <- ZIO.attempt(Files.getPosixFilePermissions(path)).orDie
-          dirMode <- ZIO.attempt(Files.getPosixFilePermissions(state)).orDie
+          index    <- SessionIndex.file(path)
+          _        <- index.save(row)
+          reopened <- SessionIndex.file(path)
+          got      <- reopened.get(row.session)
+          text     <- ZIO.attempt(Files.readString(path, StandardCharsets.UTF_8)).orDie
+          mode     <- ZIO.attempt(Files.getPosixFilePermissions(path)).orDie
+          dirMode  <- ZIO.attempt(Files.getPosixFilePermissions(state)).orDie
         yield assertTrue(
           got == Some(row),
           mode == PosixFilePermissions.fromString("rw-------"),

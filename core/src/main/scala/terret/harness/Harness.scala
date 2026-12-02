@@ -4,7 +4,7 @@ import terret.event.Event
 import terret.model.ModelKey
 import terret.permission.{Ceiling, PermissionPolicy, SessionTools}
 import terret.prompt.Prompt
-import terret.session.SessionId
+import terret.session.{SessionId, SessionRow}
 import terret.transcript.{Entry, Page, Transcript}
 import terret.workspace.Workspace
 import scala.annotation.unused
@@ -21,18 +21,11 @@ trait Harness:
       tools: SessionTools = SessionTools.Unset,
   ): IO[HarnessFailure, SessionId]
 
-  /** Remember a session that already has a Grok id. The next prompt spawns grok. This does not. `tools` is that
-    * session's grant. `Unset` keeps the harness grant. `Chosen` is not widened to it.
-    */
-  def attach(
-      @unused session: SessionId,
-      @unused grok: SessionId,
-      @unused workspace: Workspace,
-      @unused ceiling: Ceiling,
-      @unused policy: PermissionPolicy,
-      @unused model: Option[ModelKey],
-      @unused tools: SessionTools = SessionTools.Unset,
-  ): IO[HarnessFailure, Unit] =
+  /** The private history identity needed to reopen a locally spawned Grok session. */
+  def grokHistory(@unused session: SessionId): UIO[Option[java.util.UUID]] = ZIO.none
+
+  /** Restore the saved session and its tool grant without starting a child. */
+  def attach(@unused row: SessionRow, @unused policy: PermissionPolicy): IO[HarnessFailure, Unit] =
     ZIO.fail(HarnessFailure.Protocol(ProtocolFault.Incomplete))
 
   def prompt(id: SessionId, prompt: Prompt): ZStream[Any, HarnessFailure, Event]

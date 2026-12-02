@@ -33,10 +33,17 @@ object ShellSandboxSpec extends ZIOSpecDefault:
             link    <- AbsPath.from("/var")
             quoted  <- AbsPath.from("/work/a\"b\\c")
           yield
-            val closed  = SeatbeltProfile.render(SeatbeltPolicy(Chunk(nasty), Chunk.empty, Chunk(root), false))
-            val opened  = SeatbeltProfile.render(SeatbeltPolicy(Chunk(work), Chunk(work), Chunk(root), true))
+            val closed = SeatbeltProfile.render(
+              SeatbeltPolicy(SeatbeltAccess(Chunk(nasty), Chunk.empty, Chunk(root)), network = false)
+            )
+            val opened = SeatbeltProfile.render(
+              SeatbeltPolicy(SeatbeltAccess(Chunk(work), Chunk(work), Chunk(root)), network = true)
+            )
             val reached = SeatbeltProfile.render(
-              SeatbeltPolicy(Chunk(select), Chunk.empty, Chunk(priv, privVar), false, Chunk(link))
+              SeatbeltPolicy(
+                SeatbeltAccess(Chunk(select), Chunk.empty, Chunk(priv, privVar), Chunk(link)),
+                network = false,
+              )
             )
             val seen =
               val closedLines  = closed.split('\n')
@@ -60,7 +67,7 @@ object ShellSandboxSpec extends ZIOSpecDefault:
               ) && assertTrue(
                 openedLines.contains("(allow network*)"),
                 opened.contains("(allow file-write* (subpath \"/work\"))"),
-                reachedLines.contains("(allow file-read-data (literal \"/var\"))"),
+                reachedLines.contains(data("/var")),
                 reachedLines.contains("(allow file-read-metadata (literal \"/private\"))"),
               ) && assertTrue(
                 reachedLines.contains("(allow file-read* (subpath \"/var/select\"))"),
@@ -271,6 +278,54 @@ object ShellSandboxSpec extends ZIOSpecDefault:
           case Left(AbsPathError.NotAbsolute) => assertTrue(false)
           case Left(AbsPathError.Illegal)     => assertTrue(false)
       },
+      test("personal subtree denies follow ambient grants and precede explicit session grants") {
+        ZIO.scoped {
+          for
+            home           <- ZIO.acquireRelease(TestHome.scratch("personal-policy"))(TestHome.delete)
+            roots          <- RootPaths.resolve(home)
+            protectedRoots <- ZIO.fromEither(SeatbeltProfile.protectedRoots(roots))
+            work           <- ZIO.fromEither(AbsPath.from(home.resolve("work").toString))
+            exception      <- ZIO.fromEither(AbsPath.from(home.resolve("Desktop/shared").toString))
+          yield
+            def lines(reads: Chunk[AbsPath], writes: Chunk[AbsPath]): Array[String] =
+              SeatbeltProfile
+                .render(
+                  ShellSandbox.policyOf(
+                    reads,
+                    writes,
+                    work,
+                    network = false,
+                    writable = true,
+                    jdk = None,
+                    sbt = None,
+                    caches = Chunk.empty,
+                    temp = None,
+                    existingSystem = _ => None,
+                    git = GitSeat(Chunk(roots.resolved), Chunk(roots.resolved)),
+                    protectedRoots = protectedRoots,
+                  )
+                )
+                .split('\n')
+            val readOnly     = lines(Chunk(work, exception), Chunk(work))
+            val readWrite    = lines(Chunk(work), Chunk(work, exception))
+            val missingReads = personalRoots(home).filterNot { path =>
+              follows(readOnly, readSub(home.toString), denySub("file-read*", path))
+            }
+            val missingWrites = personalRoots(home).filterNot { path =>
+              follows(readOnly, writeSub(home.toString), denySub("file-write*", path))
+            }
+            val desktopRead  = denySub("file-read*", home.resolve("Desktop").toString)
+            val desktopWrite = denySub("file-write*", home.resolve("Desktop").toString)
+            assertTrue(
+              missingReads.isEmpty,
+              missingWrites.isEmpty,
+              follows(readOnly, desktopRead, readSub(exception.text)),
+              !readOnly.contains(writeSub(exception.text)),
+              follows(readWrite, desktopRead, readSub(exception.text)),
+              follows(readWrite, desktopWrite, writeSub(exception.text)),
+            )
+        }
+      },
       test("TLS config is a read subpath and the rest of /etc stays closed") {
         val built =
           for
@@ -388,7 +443,7 @@ object ShellSandboxSpec extends ZIOSpecDefault:
             result  <- prove(dirs, sandbox)
           yield result
         }
-      } @@ TestAspect.timeout(30.seconds)).whenZIO(TestHome.open),
+      } @@ TestAspect.withLiveSystem @@ TestAspect.timeout(30.seconds)).whenZIO(TestHome.open),
       (test("a hidden write is refused where sandbox-exec is missing") {
         ZIO.scoped {
           for
@@ -405,6 +460,66 @@ object ShellSandboxSpec extends ZIOSpecDefault:
         }
       } @@ TestAspect.timeout(30.seconds)).when(!ShellSandbox.available),
       suite("macos sandbox")(
+        test("a nested Desktop grant opens only its configured access while a sibling stays closed") {
+          def writeArgv(path: Path): Chunk[String] =
+            Chunk("/bin/sh", "-c", """printf x > "$1"""", "sh", path.toString)
+
+          ZIO.scoped {
+            for
+              home <- ZIO.acquireRelease(TestHome.scratch("personal-live"))(TestHome.delete)
+              work      = home.resolve("work")
+              desktop   = home.resolve("Desktop")
+              shared    = desktop.resolve("shared")
+              note      = shared.resolve("note.txt")
+              sibling   = desktop.resolve("private.txt")
+              marker    = shared.resolve("marker.txt")
+              dataAlias = Path.of("/System/Volumes/Data").resolve(Path.of("/").relativize(note))
+              readNote  = Chunk("/bin/cat", note.toString)
+              bounds    = ShellBounds(work, Chunk(work), Chunk(work), network = false, writable = true)
+              readOnly  = bounds.copy(reads = bounds.reads :+ shared)
+              readWrite = bounds.copy(writes = bounds.writes :+ shared)
+              _ <- TestHome.lay {
+                Files.createDirectory(work)
+                Files.createDirectories(shared)
+              }
+              _            <- write(note, "shared")
+              _            <- write(sibling, "private")
+              sandbox      <- ShellSandbox.make(home)
+              profile      <- sandbox.profile(bounds)
+              deniedRoot   <- sandbox.run(Chunk("/usr/bin/stat", desktop.toString), bounds)
+              defaultRead  <- sandbox.run(readNote, bounds)
+              hasDataAlias <- ZIO.attemptBlocking(Files.exists(dataAlias)).orDie
+              aliasRead    <- sandbox.run(Chunk("/bin/cat", dataAlias.toString), bounds).when(hasDataAlias)
+              grantedRead  <- sandbox.run(readNote, readOnly)
+              deniedWrite  <- sandbox.run(writeArgv(marker), readOnly)
+              absent       <- missing(marker)
+              grantedWrite <- sandbox.run(writeArgv(marker), readWrite)
+              written      <- text(marker)
+              siblingRead  <- sandbox.run(Chunk("/bin/cat", sibling.toString), readWrite)
+              siblingWrite <- sandbox.run(writeArgv(sibling), readWrite)
+              kept         <- text(sibling)
+            yield
+              val lines        = profile.split('\n')
+              val missingRules = personalRoots(home).flatMap { path =>
+                Chunk(denySub("file-read*", path), denySub("file-write*", path)).filterNot(lines.contains(_))
+              }
+              assertTrue(
+                missingRules.isEmpty,
+                TestHome.denied(deniedRoot, desktop),
+                TestHome.denied(defaultRead, note),
+                aliasRead.forall(TestHome.denied(_, dataAlias)),
+                grantedRead.code == 0,
+                grantedRead.stdout == "shared",
+                TestHome.denied(deniedWrite, marker),
+                absent,
+                grantedWrite.code == 0,
+                written == "x",
+                TestHome.denied(siblingRead, sibling),
+                TestHome.denied(siblingWrite, sibling),
+                kept == "private",
+              )
+          }
+        } @@ TestAspect.timeout(30.seconds),
         test("a tagged deny default still allows a workspace command and refuses an outside read") {
           ZIO.scoped {
             for
@@ -495,6 +610,7 @@ object ShellSandboxSpec extends ZIOSpecDefault:
         } @@ TestAspect.timeout(30.seconds),
       ).whenZIO(TestHome.open),
     )
+  end spec
 
   private def separateArgv(dirs: Dirs, sandbox: ShellSandbox) =
     val script    = """printf %s 'a b"c'"""
@@ -629,7 +745,7 @@ object ShellSandboxSpec extends ZIOSpecDefault:
       ) && assertTrue(
         closed.contains("(vnode-type 7)"),
         closed.contains("(allow file-read* (literal \"/\"))"),
-        closedLn.contains("(allow file-read-data (literal \"/var\"))"),
+        closedLn.contains(data("/var")),
         !closedLn.contains("(allow file-read* (subpath \"/var\"))"),
       ) && assertTrue(
         !closedLn.contains("(allow file-read* (subpath \"/private\"))"),
@@ -756,6 +872,21 @@ object ShellSandboxSpec extends ZIOSpecDefault:
       )
     )
 
+  private def personalRoots(home: Path): Chunk[String] =
+    Chunk(
+      "Desktop",
+      "Documents",
+      "Downloads",
+      "Library/Mobile Documents",
+      "Library/Application Support/Firefox",
+      "Library/Application Support/BraveSoftware",
+      "Library/Application Support/Google/Chrome",
+      "Library/Safari",
+    ).map(path => home.resolve(path).toString) :+ "/Volumes"
+
+  private def denySub(operation: String, path: String): String =
+    s"""(deny $operation (subpath "$path") (with message "${DenialTag.probe.text}"))"""
+
   private def readSub(path: String): String =
     s"(allow file-read* (subpath \"$path\"))"
 
@@ -766,7 +897,7 @@ object ShellSandboxSpec extends ZIOSpecDefault:
     s"(allow file-read-metadata (literal \"$path\"))"
 
   private def data(path: String): String =
-    s"(allow file-read-data (literal \"$path\"))"
+    s"(allow file-read-data (require-all (literal \"$path\") (vnode-type SYMLINK)))"
 
   private def denyRead(path: String): String =
     s"(deny file-read* (literal \"$path\"))"

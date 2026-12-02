@@ -288,8 +288,11 @@ final class Terret private (
         (effective, dropped) = row.allow.clamp(config.policy.ceiling)
         session              = Session(row.session, workspace, effective, dropped, SessionState.Open, row.model)
         _ <- ZIO.uninterruptibleMask { restore =>
-          restore(harness.attach(row.session, row.session, workspace, effective, config.policy, row.model, row.tools))
-            .mapError(TerretError.Harness(_)) *> sessions.update(_.updated(row.session, Terret.Held(session)))
+          restore(harness.attach(row.copy(workspace = workspace, allow = effective), config.policy))
+            .mapError {
+              case HarnessFailure.BadResume => TerretError.BadResume
+              case failure                  => TerretError.Harness(failure)
+            } *> sessions.update(_.updated(row.session, Terret.Held(session)))
         }
       yield ()
     }
@@ -309,7 +312,11 @@ final class Terret private (
         session <- ZIO.uninterruptibleMask { restore =>
           restore(harness.open(checked, effective, config.policy, chosen, tools))
             .mapError(TerretError.Harness(_))
-            .flatMap(id => remember(SessionRow(id, checked, effective, chosen, tools), dropped))
+            .flatMap { id =>
+              harness.grokHistory(id).flatMap { history =>
+                remember(SessionRow(id, checked, effective, chosen, tools, history), dropped)
+              }
+            }
         }
       yield session
     }

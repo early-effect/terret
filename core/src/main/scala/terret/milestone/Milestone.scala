@@ -1,7 +1,7 @@
 package terret.milestone
 
 import terret.event.{Event, TurnOutcome}
-import terret.harness.{HarnessFailure, ProtocolFault}
+import terret.harness.{DiagnosticText, HarnessFailure, ProtocolFault}
 import terret.redact.Redact
 import terret.session.SessionId
 import terret.transcript.Entry
@@ -115,7 +115,9 @@ object Milestones:
         fault match
           case ProtocolFault.Malformed        => "malformed"
           case ProtocolFault.BindMissing      => "bind missing"
-          case ProtocolFault.Rejected(code)   => s"rejected $code"
+          case ProtocolFault.Rejected(reason) =>
+            val message = reason.message.trim
+            if message.isEmpty then s"rejected ${reason.code}" else s"rejected ${reason.code}: $message"
           case ProtocolFault.Incomplete       => "incomplete"
           case ProtocolFault.Refused          => "refused"
           case ProtocolFault.PermissionDenied => "permission denied"
@@ -126,8 +128,7 @@ object Milestones:
           case terret.session.SessionIndexError.Unwritable => "sessions unwritable"
           case terret.session.SessionIndexError.Malformed  => "sessions malformed"
 
-  def clip(text: String): String =
-    if text.length <= SummaryLimit then text else text.take(SummaryLimit)
+  def clip(text: String): String = DiagnosticText.prefix(text, SummaryLimit)
 
   private def helperTool(name: String): Boolean =
     val folded = name.trim.toLowerCase.replace("-", "_").replace(" ", "")

@@ -9,11 +9,13 @@ import zio.json.ast.Json
 import zio.test.*
 import zio.{Chunk, Duration, Ref, Scope, ZIO, durationInt}
 
+import java.nio.file.Path
+
 object HostSessionSpec extends ZIOSpecDefault:
   private val granted = NetworkPolicy(Set("example.com"))
 
   private val idle: Spawner = new:
-    def spawn(command: String, args: Chunk[String], cwd: Workspace) =
+    def spawn(command: String, args: Chunk[String], cwd: Workspace, home: Path) =
       ZIO.fail(HarnessFailure.Protocol(ProtocolFault.Incomplete))
 
   def spec = suite("host allowlist session")(
@@ -56,7 +58,7 @@ object HostSessionSpec extends ZIOSpecDefault:
           any[McpPolicy],
           any[NetworkPolicy],
           any[Option[ModelKey]],
-          any[Option[terret.session.SessionId]],
+          any[Option[GrokHome.Prepared]],
         )
       ) { (_, _, _, _, network, _, _) =>
         seen.set(network) *> ZIO.succeed(pipe)
@@ -64,10 +66,17 @@ object HostSessionSpec extends ZIOSpecDefault:
       _       <- stub[RpcPipe](_.read)(pull(pending))
       _       <- stub[RpcPipe](_.write(any[Json]))(_ => ZIO.unit)
       _       <- stub[RpcPipe](_.close)(ZIO.unit)
-      harness <- GrokHarness.make(GrokConfig.stdio, idle, acp, hosts = hosts, sandbox = ShellSandbox.missing)
-      root    <- ZIO.fromEither(Workspace.from("/work")).orDieWith(_ => new IllegalArgumentException("workspace"))
-      id      <- harness.open(root, Ceiling.closed, PermissionPolicy.Closed)
-      passed  <- seen.get
+      harness <- GrokHarness.make(
+        GrokConfig.stdio,
+        idle,
+        acp,
+        hosts = hosts,
+        sandbox = ShellSandbox.missing,
+        homes = GrokHomeSpec.stub,
+      )
+      root   <- ZIO.fromEither(Workspace.from("/work")).orDieWith(_ => new IllegalArgumentException("workspace"))
+      id     <- harness.open(root, Ceiling.closed, PermissionPolicy.Closed)
+      passed <- seen.get
     yield assertTrue(id.value == "sess-1", passed == granted)
 
   private def pull(pending: Ref[Chunk[Json]]): ZIO[Any, HarnessFailure, Option[Json]] =

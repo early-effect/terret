@@ -25,7 +25,7 @@ object SbtGrantSpec extends ZIOSpecDefault:
             val sdks      = home.resolve("sdks").toString
             val readRoot  = s"(allow file-read* (subpath \"$root\"))"
             val readMeta  = s"(allow file-read-metadata (literal \"$link\"))"
-            val readData  = s"(allow file-read-data (literal \"$link\"))"
+            val readData  = s"(allow file-read-data (require-all (literal \"$link\") (vnode-type SYMLINK)))"
             val readSdks  = s"(allow file-read* (subpath \"$sdks\"))"
             val readOther = s"(allow file-read* (subpath \"${other.toString}\"))"
             val noWrite   = !lines.exists(line => line.contains("file-write") && line.contains(root))

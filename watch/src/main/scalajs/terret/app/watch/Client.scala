@@ -132,7 +132,12 @@ object Client extends ZIOAppDefault:
 
     def showError(form: HTMLFormElement, error: ApprovalError): Unit =
       if inbox.isOpen then
-        val message = form.querySelector("[data-watch-approval]").getOrElse {
+        val queueAlert = Option
+          .when(form.getAttribute("data-watch-mcp-form").nonEmpty)(
+            document.querySelector("[data-watch-mcp-error]")
+          )
+          .flatten
+        val message = queueAlert.orElse(form.querySelector("[data-watch-approval]")).getOrElse {
           val node = document.createElement(HtmlTag.p)
           node.setAttribute("data-watch-approval", "error")
           node.setAttribute("role", "alert")
@@ -158,10 +163,10 @@ object Client extends ZIOAppDefault:
         node.textContent = Some(if next == 0 then "" else s"$next new")
       }
 
-    def applyPatch(data: String): Unit =
-      val frame = readPatch(data)
-      if frame.elements.nonEmpty then
-        val selector = if frame.selector.isEmpty then "#feed" else frame.selector
+    def applyPatch(data: String, expected: Option[String] = None): Unit =
+      val frame    = readPatch(data)
+      val selector = if frame.selector.isEmpty then "#feed" else frame.selector
+      if frame.elements.nonEmpty && expected.forall(_ == selector) then
         document.querySelector(selector).foreach { target =>
           val parsed = new DOMParser().parseFromString(frame.elements, "text/html")
           parsed.body.flatMap(body => body.children.item(0)).foreach { fresh =>
@@ -170,12 +175,22 @@ object Client extends ZIOAppDefault:
               clear(target)
               parsed.body.foreach(body => drain(body, target))
             else target.replaceWith(fresh)
-            val host  = document.querySelector(selector).getOrElse(fresh)
-            val after = host.querySelectorAll("[data-row]").length
-            if !pinned then setPending(pending + math.max(0, after - before))
-            else host.scrollTop = host.scrollHeight.toDouble
+            if selector == "#feed" then
+              val host  = document.querySelector(selector).getOrElse(fresh)
+              val after = host.querySelectorAll("[data-row]").length
+              if !pinned then setPending(pending + math.max(0, after - before))
+              else host.scrollTop = host.scrollHeight.toDouble
           }
         }
+
+    def connect(source: String, selector: String): Unit =
+      val stream = new EventSource(source)
+      stops += (() => stream.close())
+      listen(stream, "datastar-patch-elements") {
+        case message: MessageEvent if inbox.isOpen && js.typeOf(message.data) == "string" =>
+          applyPatch(message.data.toString, Some(selector))
+        case _ => ()
+      }
 
     val setup = ZIO.attempt {
       listen(document, "submit") { event =>
@@ -201,6 +216,8 @@ object Client extends ZIOAppDefault:
                   case Left(error)    => showError(form, error)
                   case Right(request) =>
                     busy = true
+                    if request.action != SubmissionAction.Steer then
+                      document.querySelector("[data-watch-mcp-error]").foreach(_.textContent = None)
                     inbox.offer(WatchAction.Submit(request))
           case _ => ()
       }
@@ -230,6 +247,10 @@ object Client extends ZIOAppDefault:
       listen(window, "pagehide")(_ => unload())
       listen(window, "beforeunload")(_ => unload())
 
+      document.querySelector("[data-approval-stream]").flatMap(_.getAttribute("data-approval-stream")).foreach {
+        source =>
+          connect(source, "#mcp-approvals")
+      }
       val feed     = document.getElementById("feed")
       val scroller = feed.orElse(document.body)
       scroller.foreach { node =>
@@ -239,20 +260,7 @@ object Client extends ZIOAppDefault:
             mark()
             if pinned then setPending(0)
           }
-          box.getAttribute("data-stream").filter(_.nonEmpty).foreach { source =>
-            val stream                              = new EventSource(source)
-            val listener: js.Function1[Event, Unit] = event =>
-              event match
-                case message: MessageEvent =>
-                  val raw = message.data
-                  if js.typeOf(raw) == "string" then applyPatch(raw.toString)
-                case _ => ()
-            def stopStream(): Unit =
-              stream.removeEventListener("datastar-patch-elements", listener)
-              stream.close()
-            stops += (() => stopStream())
-            stream.addEventListener("datastar-patch-elements", listener)
-          }
+          box.getAttribute("data-stream").filter(_.nonEmpty).foreach(connect(_, "#feed"))
         }
         each(document.querySelectorAll("[data-jump='latest']")) { jump =>
           listen(jump, "click") { _ =>
@@ -273,7 +281,7 @@ object Client extends ZIOAppDefault:
           case _                  => ()
         }
       }
-      new Installed(stops.result(), applyPatch, inbox, () => finish(), idle, showError)
+      new Installed(stops.result(), data => applyPatch(data), inbox, () => finish(), idle, showError)
     }
     setup.mapError(_ => ApprovalError.Unsupported).onError { _ =>
       ZIO.succeed(inbox.close()) *>

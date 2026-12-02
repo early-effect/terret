@@ -16,4 +16,10 @@ end ModelCatalog
 
 enum CatalogError:
   case Unreadable(path: String)
-  case Malformed(path: String, line: Int)
+  case Malformed(path: String, diagnostic: CatalogDiagnostic)
+
+/** A deliberately coarse diagnostic safe to send to a remote catalog caller. */
+enum CatalogDiagnostic(val message: String):
+  case InvalidSyntax     extends CatalogDiagnostic("Invalid TOML syntax or duplicate key")
+  case ReservedDelimiter extends CatalogDiagnostic("Grok TOML contains a reserved path delimiter")
+  case InvalidSettings   extends CatalogDiagnostic("Invalid Grok settings")

@@ -57,7 +57,7 @@ object ProcessSpec extends ZIOSpecDefault:
             ConfigProvider.fromMap(
               Map(
                 "terret.passkey.rpId"             -> "terret.example",
-                "terret.passkey.origins"          -> "https://terret.example, https://other.example",
+                "terret.passkey.origins"          -> "https://terret.example, https://other.terret.example",
                 "terret.passkey.userVerification" -> "preferred",
                 "terret.passkey.file"             -> "/var/passkeys.json",
               )
@@ -70,7 +70,7 @@ object ProcessSpec extends ZIOSpecDefault:
         blank == Left(ProcessError.Passkey(PasskeyError.RpId)),
         unknown == Left(ProcessError.Passkey(PasskeyError.UserVerification("sometimes"))),
         config.passkey.rpId == "terret.example",
-        config.passkey.origins == Set("https://terret.example", "https://other.example"),
+        config.passkey.origins == Set("https://terret.example", "https://other.terret.example"),
         config.passkey.userVerification == heddle.oauth.passkey.UserVerification.Preferred,
         config.passkey.file.contains(Path.of("/var/passkeys.json")),
       )
@@ -458,7 +458,7 @@ object ProcessSpec extends ZIOSpecDefault:
         ),
       )
     },
-    test("terret.grok.config selects the model file") {
+    test("terret.grok.config selects and validates the Grok source file path") {
       val stdio      = defaults.copy(transport = None)
       val overridden = ZIO
         .config(ProcessConfig.raw)
@@ -472,12 +472,14 @@ object ProcessSpec extends ZIOSpecDefault:
       for
         selected <- ProcessConfig.load(stdio.copy(grokConfig = Some("/var/terret/grok.toml"))).either
         empty    <- ProcessConfig.load(stdio.copy(grokConfig = Some(""))).either
+        invalid  <- ProcessConfig.load(stdio.copy(grokConfig = Some("broken\u0000path"))).either
         chosen   <- overridden
       yield assertTrue(
         selected.map(_.grokConfig) == Right(
           java.nio.file.Path.of("/var/terret/grok.toml")
         ),
         empty == Left(ProcessError.GrokConfigPath),
+        invalid == Left(ProcessError.GrokConfigPath),
         chosen.grokConfig == java.nio.file.Path.of("/var/terret/grok.toml"),
       )
     },

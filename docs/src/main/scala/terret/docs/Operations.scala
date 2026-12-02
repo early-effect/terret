@@ -25,9 +25,13 @@ not call a service manager. `launchd` reads `terret.launchd.labels` (`TERRET_LAU
 `terret.launchd.plistDir`. There is no built-in job label. `foreground` reads
 `terret.foreground.command`, one executable path. The server writes `pidFile` when it starts.
 Webhook subscriptions and ring heads are stored in `subscriptions.json` beside that file.
-`sessions.json` is stored in `terret.state`, which defaults to that same directory. The directory is mode 0700 and the file is mode 0600. Each row is the session id, the workspace, the effective allow list, the model, and the session MCP grant. A bad row is skipped. A
-restart of a known session points grok at that id. An id that is not in the file is not attached to a workspace. A
-restart keeps each subscription that still restores, with the same id and cursor, and the next
+`sessions.json` is stored in `terret.state`, which defaults to that same directory. The directory
+is mode 0700 and the file is mode 0600. Keep both the index and `grok-history/` in this directory
+when moving server state. The index links each locally spawned Grok session to its private history.
+Rows without that link cannot be resumed on local Grok transports. Terret leaves the old
+`~/.grok/sessions` tree untouched.
+
+A restart keeps each subscription that still restores, with the same id and cursor, and the next
 event is one past the saved head. A subscription that names a session this process does not
 hold, or that cannot be restored, is skipped and logged, and startup continues. A subscription
 whose deliveries are failing is left to expire. Restart waits use `terret.restart.pace`,
@@ -44,6 +48,13 @@ when symlinks resolve.
 Use the MCP tool `remove_worktree` to retire a managed checkout. It leaves the branch and prunes
 stale worktree metadata in the source repository. Terret does not migrate or remove old sibling
 worktrees; manage them separately with Git. See [Jobs](jobs.html#worktree) for the tool inputs.
+
+## Local Grok launcher
+
+The app wires `SystemPerlProcessGroup.layer` into `Spawner.layer` for local Grok launches.
+`Spawner` prepares the isolated environment and owns the launch scope. To embed Terret with a
+native supervisor or a test double, supply a different `ProcessGroupLauncher` layer to
+`Spawner.layer`. The Grok harness and its ACP adapter use the same injected spawner.
 
 ## Documentation
 
@@ -118,16 +129,13 @@ for all settings.
 
 ## Watch bundle assembly and the session card
 
-Link both browser mains before running a local instance for passkey or MCP Apps testing:
+The app build packages the current `/watch.js` automatically. For local MCP Apps testing, link the session card:
 
-    CI=true ./histos run watch --platform js
     CI=true ./histos run card --platform js
 
-Histos writes each optimized product under `.histos/run/<module>/<scala>/js/full/<link-id>/linked/full.js`.
-Copy the `watch` product to `app/src/main/resources/terret/watch.js` and the `card` product to
-`mcp/src/main/resources/terret/session-card.js`. The linker products and assembled resources are
-gitignored. The current build keeps assembly separate. Without those files, `/watch.js` reports
-`watch script is missing`, and the card shell cannot mount its view. For a physical passkey test,
+Copy the optimized `card` product from `.histos/run/card/<scala>/js/full/<link-id>/linked/full.js`
+to `mcp/src/main/resources/terret/session-card.js`. The product and assembled resource are
+gitignored. Without it, the card shell cannot mount its view. For a physical passkey test,
 configure the watch origin and relying-party ID, then enroll using the setup steps above.
 Use Touch ID or a WebAuthn hardware key that supports discoverable credentials.
 Then submit a watch action to verify the new passkey. Use your existing key to approve enrollment

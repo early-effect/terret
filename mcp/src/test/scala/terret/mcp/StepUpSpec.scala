@@ -46,7 +46,7 @@ object StepUpSpec extends ZIOSpecDefault:
           first  <- StepUpSupport.send(mcp, tool, args, 1, Json.Obj())
           before <- terret.list
           id     <- ZIO.fromOption(StepUpSupport.challengeOf(first)).orElseFail("no challenge")
-          signed <- StepUpSupport.assertion(id).mapError(_.toString)
+          signed <- StepUpSupport.assertion(id)
           opened <- StepUpSupport.send(mcp, tool, args, 2, StepUpSupport.meta(id, signed))
           after  <- terret.list
         yield assertTrue(
@@ -65,7 +65,7 @@ object StepUpSpec extends ZIOSpecDefault:
           args  <- ZIO.fromEither(obj(openAll))
           first <- StepUpSupport.send(mcp, tool, args, 1, Json.Obj())
           id    <- ZIO.fromOption(StepUpSupport.challengeOf(first)).orElseFail("no challenge")
-          row   <- StepUpSupport.assertion(id).mapError(_.toString)
+          row   <- StepUpSupport.assertion(id)
           ok    <- StepUpSupport.send(mcp, tool, args, 2, StepUpSupport.meta(id, row))
           again <- StepUpSupport.send(mcp, tool, args, 3, StepUpSupport.meta(id, row))
         yield assertTrue(StepUpSupport.codeOf(ok).isEmpty, StepUpSupport.codeOf(again).contains(StepUp.Replay))
@@ -78,13 +78,13 @@ object StepUpSpec extends ZIOSpecDefault:
           args     <- ZIO.fromEither(obj(openAll))
           first    <- StepUpSupport.send(mcp, tool, args, 1, Json.Obj())
           id       <- ZIO.fromOption(StepUpSupport.challengeOf(first)).orElseFail("no challenge")
-          row      <- StepUpSupport.signed(id, 4L).mapError(_.toString)
+          row      <- StepUpSupport.signed(id, 4L)
           forged   <- ZIO.fromOption(StepUpSupport.forged(row)).orElseFail("signature")
           bad      <- StepUpSupport.send(mcp, tool, args, 2, StepUpSupport.meta(id, forged))
           kept     <- ZIO.serviceWithZIO[PasskeyStore](_.get(StepUpSupport.id))
           fresh    <- StepUpSupport.send(mcp, tool, args, 3, Json.Obj())
           next     <- ZIO.fromOption(StepUpSupport.challengeOf(fresh)).orElseFail("no challenge")
-          good     <- StepUpSupport.signed(next, 4L).mapError(_.toString)
+          good     <- StepUpSupport.signed(next, 4L)
           ok       <- StepUpSupport.send(mcp, tool, args, 4, StepUpSupport.meta(next, good.assertion))
           advanced <- ZIO.serviceWithZIO[PasskeyStore](_.get(StepUpSupport.id))
         yield assertTrue(
@@ -102,7 +102,7 @@ object StepUpSpec extends ZIOSpecDefault:
           args   <- ZIO.fromEither(obj(openAll))
           first  <- StepUpSupport.send(mcp, tool, args, 1, Json.Obj())
           id     <- ZIO.fromOption(StepUpSupport.challengeOf(first)).orElseFail("no challenge")
-          row    <- StepUpSupport.assertion(id).mapError(_.toString)
+          row    <- StepUpSupport.assertion(id)
           denied <- StepUpSupport.send(mcp, tool, args, 2, StepUpSupport.meta(id, row))
           opened <- terret.list
         yield assertTrue(StepUpSupport.codeOf(denied).contains(StepUp.UnknownCredential), opened.isEmpty)
@@ -136,26 +136,114 @@ object StepUpSpec extends ZIOSpecDefault:
         )
       }
     },
+    test("a watch assertion releases only its original call even when another call has identical arguments") {
+      ZIO.scoped {
+        for
+          queue  <- McpApprovalQueue.make(McpApprovalQueue.Lifetime.default, watchUrl)
+          result <- withStore(StepUpSupport.registered, mcpStepUp = true, approvals = Some(queue)) { (terret, mcp) =>
+            for
+              args   <- ZIO.fromEither(obj(openAll))
+              first  <- StepUpSupport.send(mcp, ToolName("open"), args, 1, Json.Obj()).forkScoped
+              one    <- pending(queue)
+              second <- StepUpSupport.send(mcp, ToolName("open"), args, 2, Json.Obj()).forkScoped
+              two    <- queue.changes.filter(_.size == 2).runHead.someOrFail("second approval missing")
+              other  <- ZIO.fromOption(two.find(_.id != one.id)).orElseFail("second approval missing")
+              before <- terret.list
+              proof  <- assertion(one.id)
+              wrong  <- queue.approve(other.id, proof).either
+              _      <- queue.approve(one.id, proof)
+              opened <- first.join
+              replay <- queue.approve(one.id, proof).either
+              _      <- queue.deny(other.id)
+              denied <- second.join
+              after  <- terret.list
+              empty  <- queue.snapshot
+            yield assertTrue(
+              one.tool == "open",
+              one.target.contains("/work"),
+              one.createdAt.isBefore(one.expiresAt),
+              before.isEmpty,
+              wrong.isLeft,
+              replay == Left(McpApprovalQueue.DecisionError.Gone),
+              after.map(_.id.value) == Chunk.fromIterable(text(opened, "session")),
+              after.size == 1,
+              StepUpSupport.codeOf(denied).contains("approval_denied"),
+              empty.isEmpty,
+            )
+          }
+        yield result
+      }
+    },
+    test("timeout and interruption remove queued calls and leave no approval to reuse") {
+      ZIO.scoped {
+        for
+          queue  <- McpApprovalQueue.make(McpApprovalQueue.Lifetime.default, watchUrl)
+          result <- withStore(StepUpSupport.registered, mcpStepUp = true, approvals = Some(queue)) { (terret, mcp) =>
+            for
+              args     <- ZIO.fromEither(obj(openAll))
+              waiting  <- StepUpSupport.send(mcp, ToolName("open"), args, 1, Json.Obj()).forkScoped
+              timed    <- pending(queue)
+              _        <- TestClock.adjust(120.seconds)
+              expired  <- waiting.join
+              late     <- queue.deny(timed.id).either
+              waiting2 <- StepUpSupport.send(mcp, ToolName("open"), args, 2, Json.Obj()).forkScoped
+              stopped  <- pending(queue)
+              _        <- waiting2.interrupt
+              gone     <- queue.deny(stopped.id).either
+              rows     <- queue.snapshot
+              opened   <- terret.list
+            yield assertTrue(
+              StepUpSupport.codeOf(expired).contains("approval_timeout"),
+              text(expired, "watchUrl").contains(watchUrl),
+              late == Left(McpApprovalQueue.DecisionError.Gone),
+              gone == Left(McpApprovalQueue.DecisionError.Gone),
+              rows.isEmpty,
+              opened.isEmpty,
+            )
+          }
+        yield result
+      }
+    },
+    test("the watch queue keeps explicit inline and read-only MCP calls out of the queue") {
+      for
+        queue  <- McpApprovalQueue.make(McpApprovalQueue.Lifetime.default, watchUrl)
+        result <- withStore(StepUpSupport.registered, mcpStepUp = true, approvals = Some(queue)) { (_, mcp) =>
+          for
+            args  <- ZIO.fromEither(obj(openAll))
+            start <- StepUpSupport.send(
+              mcp,
+              ToolName("open"),
+              args,
+              1,
+              Json.Obj("terret/stepUpMode" -> Json.Str("inline")),
+            )
+            id     <- ZIO.fromOption(StepUpSupport.challengeOf(start)).orElseFail("inline challenge missing")
+            proof  <- assertion(id)
+            opened <- StepUpSupport.send(mcp, ToolName("open"), args, 2, StepUpSupport.meta(id, proof))
+            target <- ZIO.fromOption(text(opened, "session")).orElseFail("inline open failed")
+            status <- StepUpSupport.exchange(mcp, "status", SessionJob(target), 3)
+            rows   <- queue.snapshot
+          yield assertTrue(StepUpSupport.codeOf(status).isEmpty, rows.isEmpty)
+        }
+      yield result
+    },
     test("a file store reloads the key and the counter") {
       withFile { path =>
         for
-          _ <- StepUpSupport.register
-            .provide(PasskeyStore.file(path).mapError(StepUpSupport.Fault.Store(_)))
-            .mapError(_.toString)
+          _ <- StepUpSupport.register.provide(PasskeyStore.file(path).mapError(StepUpSupport.Fault.Store(_)))
           _ <- withStore(StepUpSupport.file(path), mcpStepUp = true) { (_, mcp) =>
             for
               tool  <- ZIO.fromEither(ToolName.from("open")).mapError(_ => "open")
               args  <- ZIO.fromEither(obj(openAll))
               first <- StepUpSupport.send(mcp, tool, args, 1, Json.Obj())
               id    <- ZIO.fromOption(StepUpSupport.challengeOf(first)).orElseFail("no challenge")
-              row   <- StepUpSupport.signed(id, 3L).mapError(_.toString)
+              row   <- StepUpSupport.signed(id, 3L)
               _     <- StepUpSupport.send(mcp, tool, args, 2, StepUpSupport.meta(id, row.assertion))
             yield ()
           }
           got <- ZIO
             .serviceWithZIO[PasskeyStore](_.get(StepUpSupport.id))
             .provide(PasskeyStore.file(path))
-            .mapError(_.toString)
         yield assertTrue(got.map(_.signCount).contains(3L), got.exists(_.coseKey.nonEmpty))
       }
     },
@@ -163,19 +251,32 @@ object StepUpSpec extends ZIOSpecDefault:
 
   private val openAll = OpenJob("/work", Chunk(Permission.ReadWorkspace))
 
+  private val watchUrl = "https://watch.example/watch"
+
+  private def pending(queue: McpApprovalQueue): ZIO[Any, String, McpApprovalQueue.Pending] =
+    queue.changes.flatMap(rows => zio.stream.ZStream.fromChunk(rows)).runHead.someOrFail("approval missing")
+
+  private def assertion(id: String): ZIO[Any, StepUpSupport.Fault | String, Json.Obj] =
+    StepUpSupport.assertion(id).flatMap {
+      case proof: Json.Obj => ZIO.succeed(proof)
+      case _               => ZIO.fail("assertion is not an object")
+    }
+
   private final case class Listed(name: String, stepUp: Boolean)
 
-  private def withStore[E, A](layer: ZLayer[Any, E, StepUp.Env & PasskeyStore], mcpStepUp: Boolean)(
-      use: (Terret, Mcp[Env]) => ZIO[Env & PasskeyStore, String, A]
-  ): ZIO[Any, String, A] =
+  private def withStore[E, E1, A](
+      layer: ZLayer[Any, E, StepUp.Env & PasskeyStore],
+      mcpStepUp: Boolean,
+      approvals: Option[McpApprovalQueue] = None,
+  )(use: (Terret, Mcp[Env]) => ZIO[Env & PasskeyStore & zio.Scope, E1, A]): ZIO[Any, TerretMcpError | E | E1, A] =
     ZIO.scoped {
       for
         memory <- InMemory.make(Script.echo)
         terret <- Terret.make(memory, TerretConfig.closed, Hooks.identity)
-        mcp    <- ZIO.fromEither(TerretMcp.mcp(terret, "test", mcpStepUp = mcpStepUp)).mapError(_.toString)
+        served <- ZIO.fromEither(TerretMcp.served(terret, "test", mcpStepUp = mcpStepUp, approvals = approvals))
+        mcp = served.mcp
         env    <- (mcp.eventsLayer ++ WebhookTransport.unavailable ++ Milestones.live ++ layer).build
-          .mapError(_.toString)
-        result <- use(terret, mcp).provideEnvironment(env)
+        result <- use(terret, mcp).provideSomeEnvironment[zio.Scope](_ ++ env)
       yield result
     }
 
@@ -216,7 +317,10 @@ object StepUpSpec extends ZIOSpecDefault:
           case _ => Chunk.empty
       case _ => Chunk.empty
 
-  private def withFile[A](use: String => ZIO[Any, String, A]): ZIO[Any, String, A] =
+  private enum FileFault:
+    case TemporaryDirectory(cause: Throwable)
+
+  private def withFile[E, A](use: String => ZIO[Any, E, A]): ZIO[Any, FileFault | E, A] =
     ZIO.scoped {
       ZIO
         .acquireRelease(
@@ -226,7 +330,7 @@ object StepUpSpec extends ZIOSpecDefault:
               Files.createDirectories(root)
               Files.createTempDirectory(root, "terret-passkeys")
             }
-            .mapError(_.toString)
+            .mapError(FileFault.TemporaryDirectory(_))
         )(deleteTree)
         .flatMap(dir => use(dir.resolve("passkeys.json").toString))
     }

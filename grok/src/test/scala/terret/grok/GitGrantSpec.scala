@@ -150,7 +150,8 @@ object GitGrantSpec extends ZIOSpecDefault:
       val control  = GitGrant.admit(Path.of("/work/a\nb"))
       val rendered = quote match
         case Left(_)     => ""
-        case Right(path) => SeatbeltProfile.render(SeatbeltPolicy(Chunk(path), Chunk.empty, Chunk.empty, false))
+        case Right(path) =>
+          SeatbeltProfile.render(SeatbeltPolicy(SeatbeltAccess(Chunk(path), Chunk.empty, Chunk.empty), network = false))
       assertTrue(
         quote == Left(GitFault.BadPath),
         control == Left(GitFault.BadPath),

@@ -15,7 +15,7 @@ import zio.{Chunk, IO, Ref, Scope, ZIO}
 
 object ShutdownSpec extends ZIOSpecDefault:
   def spec = suite("shutdown")(
-    test("shutdown cancels the session and then closes the ACP child") {
+    test("shutdown closes the idle ACP child without cancelling a turn") {
       ZIO.scoped {
         (for
           pipe    <- ZIO.service[RpcPipe]
@@ -31,23 +31,22 @@ object ShutdownSpec extends ZIOSpecDefault:
               any[McpPolicy],
               any[NetworkPolicy],
               any[Option[ModelKey]],
-              any[Option[terret.session.SessionId]],
+              any[Option[GrokHome.Prepared]],
             )
           ) { (_, _, _, _, _, _, _) =>
-            ZIO.succeed(pipe)
+            ZIO.acquireRelease(ZIO.succeed(pipe))(_.close)
           }
           _       <- stub[RpcPipe](_.read)(pull(pending))
           _       <- stub[RpcPipe](_.write(any[Json]))(json => record(trace, json))
           _       <- stub[RpcPipe](_.close)(trace.update(_ :+ "close"))
-          harness <- GrokHarness.make(GrokConfig.stdio, spawner, acp, sandbox = ShellSandbox.missing)
-          root    <- ZIO.fromEither(Workspace.from("/work").left.map(TerretError.WorkspaceInvalid(_)))
-          terret  <- Terret.make(harness, TerretConfig.closed, Hooks.identity)
-          _       <- terret.open(root)
-          _       <- terret.shutdown
-          seen    <- trace.get
-          cancelAt = seen.indexOf("session/cancel")
-          closeAt  = seen.indexOf("close")
-        yield assertTrue(cancelAt >= 0, closeAt > cancelAt))
+          harness <- GrokHarness
+            .make(GrokConfig.stdio, spawner, acp, sandbox = ShellSandbox.missing, homes = GrokHomeSpec.stub)
+          root   <- ZIO.fromEither(Workspace.from("/work").left.map(TerretError.WorkspaceInvalid(_)))
+          terret <- Terret.make(harness, TerretConfig.closed, Hooks.identity)
+          _      <- terret.open(root)
+          _      <- terret.shutdown
+          seen   <- trace.get
+        yield assertTrue(seen == Chunk("initialize", "session/new", "close")))
           .provideSome[Scope](stubbed[RpcPipe], stubbed[AcpOpen], stubbed[Spawner])
       }
     },
@@ -73,7 +72,7 @@ object ShutdownSpec extends ZIOSpecDefault:
                   "fixture",
                 )
               yield SessionBound(sandbox, terms)
-          harness  <- GrokHarness.build(GrokConfig.cli, spawner, acp, sandboxes)
+          harness  <- GrokHarness.build(GrokConfig.cli, spawner, acp, sandboxes, homes = GrokHomeSpec.stub)
           id       <- harness.open(root, Ceiling.closed, PermissionPolicy.Closed)
           refused  <- ZIO.scoped(harness.checkRetirement(id)).either
           stopped  <- killed.get

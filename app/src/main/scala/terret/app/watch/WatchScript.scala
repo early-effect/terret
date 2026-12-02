@@ -4,11 +4,7 @@ import heddle.http.{Body, MediaType, Response, Status}
 
 import java.nio.charset.StandardCharsets
 
-/** `/watch.js`. The bytes are the link of `terret.app.watch.Client`, classpath resource `terret/watch.js`.
-  *
-  * That file is build output and is not source. Nothing here writes it. Until a link copies it, the route is 404 and
-  * the body is [[Missing]], which is not a script.
-  */
+/** `/watch.js` serves the Scala.js client staged by the app's build. */
 object WatchScript:
   val Missing = "watch script is missing"
 
@@ -20,7 +16,7 @@ object WatchScript:
         Response(Status.NotFound).withBody(Body.text(Missing, MediaType.TextUtf8))
 
   private def source: Option[String] =
-    Option(getClass.getResourceAsStream("/terret/watch.js")).map(read)
+    Option(getClass.getResourceAsStream("/terret/watch-client.js")).map(read)
 
   private def read(in: java.io.InputStream): String =
     val bytes =

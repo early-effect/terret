@@ -2,11 +2,13 @@ package terret.grok
 
 import slayer.*
 import terret.event.{CallId, Event, ToolCall, ToolName, TurnOutcome}
-import terret.harness.{HarnessFailure, ProtocolFault}
+import terret.harness.{HarnessFailure, ProtocolFault, RpcRejection}
+import terret.milestone.MilestoneSink
 import terret.model.ModelKey
 import terret.permission.{Ceiling, Permission, PermissionPolicy}
 import terret.prompt.Prompt
-import terret.transcript.Retain
+import terret.session.SessionId
+import terret.transcript.{Entry, Retain}
 import terret.workspace.Workspace
 import zio.json.ast.Json
 import zio.test.*
@@ -119,21 +121,25 @@ object AcpHarnessSpec extends ZIOSpecDefault:
           Permission.SpawnSubagents,
         )
       )
-      drive(spawnOpen, after = After.Park, sandbox = Seated(temp)) { (harness, seen) =>
-        for
-          root <- workspace
-          id   <- harness.open(root, ceiling, PermissionPolicy.Clamp(ceiling))
-          turn <- harness.prompt(id, Prompt("go")).runDrain.fork
-          _    <- awaitAllow(seen)
-          _    <- harness.close
-          _    <- turn.join
-          log  <- harness.transcript(id)
-        yield assertTrue(
-          log.events.exists {
+      Ref.make(Chunk.empty[Event]).flatMap { recorded =>
+        val sink = new MilestoneSink:
+          def started(id: SessionId, cursor: Option[Long], epoch: Long): UIO[Unit] = ZIO.unit
+          def appended(id: SessionId, entry: Entry): UIO[Unit]                     = recorded.update(_ :+ entry.event)
+          def failed(id: SessionId, failure: HarnessFailure, cursor: Option[Long], epoch: Long): UIO[Unit] = ZIO.unit
+        drive(spawnOpen, after = After.Park, sandbox = Seated(temp), milestones = sink) { (harness, seen) =>
+          for
+            root   <- workspace
+            id     <- harness.open(root, ceiling, PermissionPolicy.Clamp(ceiling))
+            turn   <- harness.prompt(id, Prompt("go")).runDrain.fork
+            _      <- awaitAllow(seen)
+            _      <- harness.close
+            _      <- turn.join
+            events <- recorded.get
+          yield assertTrue(events.exists {
             case Event.Progress(text, _) => text == "helper call_h cancelled"
             case _                       => false
-          }
-        )
+          })
+        }
       }
     },
     test("a workspace write is allowed when both grants are present") {
@@ -368,11 +374,66 @@ object AcpHarnessSpec extends ZIOSpecDefault:
     test("a failed permission response ends the turn") {
       fetchTurn(After.Eof, failPermission = true, full = true).map { (exit, record) =>
         assertTrue(
-          failed(exit, HarnessFailure.Protocol(ProtocolFault.Rejected(-1))),
+          failed(exit, permissionResponseFailure),
           record.payloads.exists(option(_, "reject-once")),
           record.payloads.exists(followup(_, fetchReason)),
         )
       }
+    },
+    test("a matching ACP rejection retains its reason after unrelated responses") {
+      val id      = Json.Num(BigDecimal(3))
+      val data    = Json.Obj("retry" -> Json.Bool(false), "details" -> Json.Str("model not available"))
+      val message = "Could not start session"
+      val matchId = Json.Obj(
+        "jsonrpc" -> Json.Str("2.0"),
+        "id"      -> id,
+        "error"   -> Json.Obj("code" -> Json.Num(-32603), "message" -> Json.Str(message), "data" -> data),
+      )
+      val frames  = Chunk(Wire.fail(Json.Num(99), -32001, "not this request"), matchId)
+      val reason  = RpcRejection.bounded(-32603, message, Some(data))
+      val failure = HarnessFailure.Protocol(ProtocolFault.Rejected(reason))
+      val await   = (for
+        pipe    <- ZIO.service[RpcPipe]
+        pending <- Ref.make(frames)
+        _       <- stub[RpcPipe](_.read)(pull(pending, After.Eof))
+        result  <- AcpTurn.await(pipe, 3).either
+      yield result).provide(stubbed[RpcPipe])
+      for
+        rejected      <- await
+        (prompted, _) <- promptExit(handshake ++ frames, After.Eof, failPermission = false)
+        loaded        <- drive(handshake ++ frames) { (harness, _) =>
+          for
+            root    <- workspace
+            session <- harness.open(root, Ceiling.closed, PermissionPolicy.Closed)
+            result  <- harness.resume(session).runDrain.either
+          yield result
+        }
+      yield assertTrue(
+        Wire.parse(matchId) == Right(Wire.Err(id, reason)),
+        rejected == Left(failure),
+        prompted == Exit.succeed(Chunk(Event.TurnFinished(TurnOutcome.Failed(failure)))),
+        loaded == Left(failure),
+      )
+    },
+    test("ACP error responses require an integer code and a message and preserve explicit null data") {
+      val id                       = Json.Num(1)
+      def frame(error: Json): Json = Json.Obj("jsonrpc" -> Json.Str("2.0"), "id" -> id, "error" -> error)
+      val message                  = Json.Str("missing")
+      val invalid                  = Chunk(
+        Json.Null,
+        Json.Obj("code" -> Json.Num(-32603)),
+        Json.Obj("code" -> Json.Num(BigDecimal("-32603.5")), "message"   -> message),
+        Json.Obj("code" -> Json.Num(BigDecimal("4294967296")), "message" -> message),
+      )
+      val withNull = frame(Json.Obj("code" -> Json.Num(0), "message" -> message, "data" -> Json.Null))
+      val large    = frame(Json.Obj("code" -> Json.Num(0), "message" -> message, "data" -> Json.Str("x" * 4096)))
+      val omitted  = Json.Obj("truncated" -> Json.Bool(true))
+      assertTrue(
+        invalid.forall(error => Wire.parse(frame(error)) == Left(ProtocolFault.Malformed)),
+        Wire.parse(Wire.fail(id, 0, "missing")) == Right(Wire.Err(id, RpcRejection.bounded(0, "missing"))),
+        Wire.parse(withNull) == Right(Wire.Err(id, RpcRejection.bounded(0, "missing", Some(Json.Null)))),
+        Wire.parse(large) == Right(Wire.Err(id, RpcRejection.bounded(0, "missing", Some(omitted)))),
+      )
     },
     test("cancel tells the agent") {
       drive(cancelFrames, after = After.Park) { (harness, seen) =>
@@ -524,6 +585,7 @@ object AcpHarnessSpec extends ZIOSpecDefault:
       after: After = After.Eof,
       failPermission: Boolean = false,
       sandbox: ShellSandbox = ShellSandbox.ready,
+      milestones: MilestoneSink = MilestoneSink.discard,
   )(use: (GrokHarness, Ref[Seen]) => ZIO[Any, HarnessFailure, A]): ZIO[Any, HarnessFailure, A] =
     ZIO.scoped {
       (for
@@ -540,7 +602,7 @@ object AcpHarnessSpec extends ZIOSpecDefault:
             any[McpPolicy],
             any[NetworkPolicy],
             any[Option[ModelKey]],
-            any[Option[terret.session.SessionId]],
+            any[Option[GrokHome.Prepared]],
           )
         ) { (_, _, _, _, _, _, _) =>
           ZIO.succeed(pipe)
@@ -550,8 +612,16 @@ object AcpHarnessSpec extends ZIOSpecDefault:
           record(seen, json) *> rejectPermission(json, failPermission)
         }
         _       <- stub[RpcPipe](_.close)(ZIO.unit)
-        harness <- GrokHarness.make(GrokConfig.stdio, spawner, acp, roots, sandbox = sandbox)
-        result  <- use(harness, seen)
+        harness <- GrokHarness.make(
+          GrokConfig.stdio,
+          spawner,
+          acp,
+          roots,
+          milestones = milestones,
+          sandbox = sandbox,
+          homes = GrokHomeSpec.stub,
+        )
+        result <- use(harness, seen)
       yield result).provideSome[Scope](stubbed[RpcPipe], stubbed[AcpOpen], stubbed[Spawner])
     }
 
@@ -576,13 +646,16 @@ object AcpHarnessSpec extends ZIOSpecDefault:
         seen.update(found => found.copy(methods = found.methods :+ method))
       case Right(Wire.Ok(_, result)) =>
         seen.update(found => found.copy(payloads = found.payloads :+ result))
-      case Right(Wire.Err(_, code)) =>
-        seen.update(found => found.copy(payloads = found.payloads :+ Json.Obj("code" -> Json.Num(BigDecimal(code)))))
+      case Right(Wire.Err(_, reason)) =>
+        seen.update(found => found.copy(payloads = found.payloads :+ Json.Obj("code" -> Json.Num(reason.code))))
       case Left(_) =>
         ZIO.unit
 
+  private val permissionResponseFailure =
+    HarnessFailure.Protocol(ProtocolFault.Rejected(RpcRejection.bounded(-1, "permission response rejected")))
+
   private def rejectPermission(json: Json, fail: Boolean): ZIO[Any, HarnessFailure, Unit] =
-    if fail && permissionWrite(json) then ZIO.fail(HarnessFailure.Protocol(ProtocolFault.Rejected(-1)))
+    if fail && permissionWrite(json) then ZIO.fail(permissionResponseFailure)
     else ZIO.unit
 
   private def permissionWrite(json: Json): Boolean =

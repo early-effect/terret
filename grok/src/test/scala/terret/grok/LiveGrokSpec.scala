@@ -183,13 +183,15 @@ object LiveGrokSpec extends ZIOSpecDefault:
       root <- ZIO
         .fromEither(Workspace.from(dir.toString))
         .orDieWith(_ => new IllegalArgumentException("workspace"))
-      log <- wire.open
-      spawner = tee(Spawner.jdk, log)
+      log   <- wire.open
+      child <- ZIO.service[Spawner].provideLayer(SystemPerlProcessGroup.layer >>> Spawner.layer)
+      spawner = tee(child, log)
       harness <- GrokHarness.make(
         GrokConfig.stdio,
         spawner,
         AcpOpen.live(GrokConfig.stdio, spawner),
         sandbox = ShellSandbox.missing,
+        homes = GrokHome.live(GrokModels.defaultPath, dir.resolve(".terret-state")),
       )
       id <- harness.open(root, ceiling, policy)
     yield (root, harness, id, wire)
@@ -209,9 +211,10 @@ object LiveGrokSpec extends ZIOSpecDefault:
       root <- ZIO
         .fromEither(Workspace.from(dir.toString))
         .orDieWith(_ => new IllegalArgumentException("workspace"))
-      wire <- WireLog.make(scratch)
-      log  <- wire.open
-      spawner = teeBoth(Spawner.jdk, log)
+      wire  <- WireLog.make(scratch)
+      log   <- wire.open
+      child <- ZIO.service[Spawner].provideLayer(SystemPerlProcessGroup.layer >>> Spawner.layer)
+      spawner = teeBoth(child, log)
       harness <- GrokHarness.make(
         GrokConfig.stdio,
         spawner,
@@ -219,6 +222,7 @@ object LiveGrokSpec extends ZIOSpecDefault:
         mcp = histosGrant,
         catalog = McpCatalog.live,
         sandbox = ShellSandbox.missing,
+        homes = GrokHome.live(GrokModels.defaultPath, dir.resolve(".terret-state")),
       )
       id <- harness.open(root, Ceiling.closed, PermissionPolicy.Closed)
     yield (harness, id, wire.file)
@@ -418,8 +422,8 @@ object LiveGrokSpec extends ZIOSpecDefault:
     }.ignore
 
   private def tee(inner: Spawner, log: OutputStream): Spawner = new:
-    def spawn(command: String, args: Chunk[String], cwd: Workspace) =
-      inner.spawn(command, args, cwd).map { spawned =>
+    def spawn(command: String, args: Chunk[String], cwd: Workspace, home: Path) =
+      inner.spawn(command, args, cwd, home).map { spawned =>
         new Spawned:
           def stdin: OutputStream = spawned.stdin
           def stdout: InputStream = new TeeInput(spawned.stdout, log)
@@ -429,8 +433,8 @@ object LiveGrokSpec extends ZIOSpecDefault:
       }
 
   private def teeBoth(inner: Spawner, log: OutputStream): Spawner = new:
-    def spawn(command: String, args: Chunk[String], cwd: Workspace) =
-      inner.spawn(command, args, cwd).map { spawned =>
+    def spawn(command: String, args: Chunk[String], cwd: Workspace, home: Path) =
+      inner.spawn(command, args, cwd, home).map { spawned =>
         new Spawned:
           def stdin: OutputStream = new TeeOutput(spawned.stdin, log)
           def stdout: InputStream = new TeeInput(spawned.stdout, log)

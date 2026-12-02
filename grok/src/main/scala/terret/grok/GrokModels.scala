@@ -1,9 +1,9 @@
 package terret.grok
 
 import terret.model.{CatalogError, ModelCatalog, ModelKey}
-import zio.{Chunk, Config, IO, ZIO, ZLayer}
+import zio.{Chunk, Config, IO, ZLayer}
 
-import java.nio.file.{Files, Path}
+import java.nio.file.{InvalidPathException, Path}
 
 object GrokModels:
   def defaultPath: Path =
@@ -15,26 +15,28 @@ object GrokModels:
 
   def resolve(raw: Option[String]): Either[GrokModelsPathError, Path] =
     raw match
-      case None                       => Right(defaultPath)
-      case Some(text) if text.isEmpty => Left(GrokModelsPathError.Empty)
-      case Some(text)                 => Right(Path.of(text))
+      case None                            => Right(defaultPath)
+      case Some(text) if text.trim.isEmpty => Left(GrokModelsPathError.Empty)
+      case Some(text)                      =>
+        try Right(Path.of(text))
+        catch case _: InvalidPathException => Left(GrokModelsPathError.Invalid)
 
   def layer(file: Path): ZLayer[Any, Nothing, ModelCatalog] =
     ZLayer.succeed(read(file))
 
-  /** Reads `[model.<name>]` keys when `known` runs. A missing file fails that call. */
-  def read(file: Path): ModelCatalog = new:
+  /** Reloads the config when `known` runs so edits are visible without restarting Terret. */
+  def read(file: Path): ModelCatalog =
+    fromSource(GrokConfigSource.toml(file), file)
+
+  private def fromSource(source: GrokConfigSource, file: Path): ModelCatalog = new:
     def known: IO[CatalogError, Chunk[ModelKey]] =
-      ZIO
-        .attemptBlocking(if Files.isRegularFile(file) then Some(Files.readString(file)) else None)
-        .mapError(_ => CatalogError.Unreadable(file.toString))
-        .flatMap:
-          case None       => ZIO.fail(CatalogError.Unreadable(file.toString))
-          case Some(text) =>
-            ZIO.fromEither(ModelKeys.parse(text)).mapError { case ModelKeys.Error.Malformed(line) =>
-              CatalogError.Malformed(file.toString, line)
-            }
+      source.load
+        .mapError {
+          case GrokConfigSource.Error.Unreadable            => CatalogError.Unreadable(file.toString)
+          case GrokConfigSource.Error.Malformed(diagnostic) => CatalogError.Malformed(file.toString, diagnostic.catalog)
+        }
+        .map(settings => Chunk.fromIterable(settings.models.keys.toList.sorted).map(ModelKey(_)))
 end GrokModels
 
 enum GrokModelsPathError:
-  case Empty
+  case Empty, Invalid

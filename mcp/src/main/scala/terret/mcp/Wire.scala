@@ -35,7 +35,8 @@ object WorkspaceProblem:
 enum WireFault derives Schema, JsonCodec:
   case Malformed
   case BindMissing
-  case Rejected(code: Int)
+  // `data` contains compact JSON text; the RPC value may be any JSON type.
+  case Rejected(code: Int, message: String, data: Option[String])
   case Incomplete
   case Refused
   case PermissionDenied
@@ -45,7 +46,7 @@ object WireFault:
     fault match
       case ProtocolFault.Malformed        => Malformed
       case ProtocolFault.BindMissing      => BindMissing
-      case ProtocolFault.Rejected(code)   => Rejected(code)
+      case ProtocolFault.Rejected(reason) => Rejected(reason.code, reason.message, reason.data.map(_.toJson))
       case ProtocolFault.Incomplete       => Incomplete
       case ProtocolFault.Refused          => Refused
       case ProtocolFault.PermissionDenied => PermissionDenied
@@ -198,7 +199,7 @@ enum JobFailure derives Schema, JsonCodec:
   case Harness(failure: WireFailure)
   case UnknownModel(name: String, known: Chunk[String])
   case ModelsUnreadable(path: String)
-  case ModelsMalformed(path: String, line: Int)
+  case ModelsMalformed(path: String, diagnostic: String)
   case EmptyQuery
   case BadLimit
   case NotCallable
@@ -232,8 +233,8 @@ object JobFailure:
       case TerretError.UnknownModel(name, known) => UnknownModel(name, known)
       case TerretError.Models(error)             =>
         error match
-          case CatalogError.Unreadable(path)      => ModelsUnreadable(path)
-          case CatalogError.Malformed(path, line) => ModelsMalformed(path, line)
+          case CatalogError.Unreadable(path)            => ModelsUnreadable(path)
+          case CatalogError.Malformed(path, diagnostic) => ModelsMalformed(path, diagnostic.message)
       case TerretError.Worktree(error) => worktree(error)
       case TerretError.BadResume       => BadResume
       case TerretError.Sessions(error) =>
