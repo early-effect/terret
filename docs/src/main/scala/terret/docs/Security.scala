@@ -323,25 +323,56 @@ credential file is configured, one Terret process owns it and persists the enrol
 
 ## MCP passkey step-up
 
-`terret.passkey.mcpStepUp` (`TERRET_PASSKEY_MCP_STEP_UP`) is a boolean, `false` by default. With
-`false`, MCP tool calls do not require a passkey assertion. HTTP MCP still requires `x-terret-key`,
-and stdio still trusts the owner of the pipe.
+`terret.passkey.mcpStepUp` defaults to `false`. HTTP MCP still requires `x-terret-key`, and stdio
+still trusts the owner of the pipe. `true` enables approval with scoped reads, session grants, and
+classification off. Use the [Config](config.html#passkey) policy object to enable those features.
 
-With `true`, mutating MCP tools, including `open` and `remove_worktree`, require a fresh assertion
-on both transports. On HTTP with a configured watch listener and compatible origin, a call without
+With approval enabled, an `open` requesting `WriteWorkspace`, `RunCommands`, `Network`, or
+`SpawnSubagents` needs a fresh assertion. So do worktree creation, `resume`, GitHub mutations,
+`cancel`, and `remove_worktree`. `alwaysRequire` can add actions to this list. An approved `open`
+or `run` may grant `run` on that session until `sessionGrantTtl` expires. The window starts at
+verification, survives ordinary turns, and is cleared by a process restart. It cannot approve
+another session or a fresh-approval action.
+
+On HTTP with a configured watch listener and compatible origin, a call without
 an assertion waits for a decision in [Watch](watch.html#mcp-approvals). The authenticated owner sees
 a bounded preview. Decision requests also need a trusted browser origin and a CSRF token. Approval
 requires user verification from an enrolled passkey. The random challenge identifies a single
 waiting call, including its original arguments. It cannot approve another call, even with identical
 arguments. Approval, denial, expiry, and interruption remove the pending request. A verified
-assertion releases only that caller; Terret issues no reusable grant.
+assertion releases only that caller. Only a successfully approved session operation can record
+the optional in-memory `run` grant.
 
 For an inline ceremony on HTTP, send `_meta` with `"terret/stepUpMode": "inline"` to request the
 challenge. Stdio and HTTP without an eligible watch listener issue an inline challenge by default.
 Retry with the same arguments and send the challenge and assertion under
 `_meta.rocks.earlyeffect/stepUp`. Calls with that assertion field go directly to inline verification.
-Read-only tools need no step-up. Enrollment and verification still require a configured relying
-party and allowed origin.
+Enrollment and verification require a configured relying party and allowed origin.
+
+### Scoped reads
+
+Enable `autoAllowReads` to permit `open` with exactly `ReadWorkspace` and GitHub reads under the
+explicit `approvedReadRoots`. `find` and `call` use the explicitly configured `terret.root`; `find`
+filters out ungranted servers before connecting. `call` uses one resolved server definition for
+both authorization and execution. Only exact `readOnlyCalls` pairs can receive the read exception.
+Terret pins the server definitions present at startup for automatic approval. A new or changed
+definition needs freshly verified approval. Keep the project catalog and the executables it names
+under operator control. A `readOnlyCalls` declaration trusts the server implementation and its
+handling of tool arguments. Status and export simply read retained session state and logs.
+
+Approved roots are separate from sandbox grants. Startup rejects broad and protected roots and
+checks their resolved targets. A path that resolves outside its approved root loses automatic
+approval. Desktop, Documents, Downloads, iCloud Drive, network volumes, and browser profiles are
+ineligible for automatic approval. The sandbox and server/tool grants still apply after approval.
+
+### Classifiers
+
+`StepUpClassifier` is a ZIO service with `Allow`, `RequireStepUp`, and `Deny` decisions and a
+reason for each. It defaults to disabled. Deterministic rules can make a decision first and defer
+ambiguous cases to the built-in Grok classifier. The model receives action metadata rather than
+prompts, tool arguments, paths, credentials, or tool output. Errors, timeouts, and unexpected
+responses require step-up. Classifiers cannot add server grants, extend the sandbox, change
+trusted roots, or skip an explicitly required fresh assertion.
 
 HTTP job approval and `/watch` verification apply independently of this flag. That includes native
 passkey sign-in, steering, and additional passkey enrollment.

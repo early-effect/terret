@@ -23,7 +23,7 @@ import terret.grok.{
 }
 import terret.git.{WorktreeRoot, WorktreeRootError}
 import terret.github.{GhAccess, GhCoordinates, GhGrantError}
-import terret.mcp.{EventPolicy, EventPolicyError}
+import terret.mcp.{ApprovedReadRoots, EventPolicy, EventPolicyError}
 import terret.mcp.McpApprovalQueue.Lifetime
 import terret.permission.{Ceiling, Permission, PermissionPolicy}
 import terret.transcript.{JournalBound, JournalBoundError}
@@ -60,6 +60,7 @@ final case class ProcessConfig(
     state: Option[Path] = None,
     worktreeRoot: WorktreeRoot = WorktreeRoot.default,
     watchAuth: WatchAuthSettings = WatchAuthSettings.disabled,
+    approvedReads: ApprovedReadRoots = ApprovedReadRoots.empty,
 )
 
 object ProcessConfig:
@@ -291,7 +292,7 @@ object ProcessConfig:
       origins: String,
       userVerification: String,
       file: Option[String],
-      mcpStepUp: Boolean,
+      mcpStepUp: McpStepUpSettings,
       approvalTimeout: Duration,
   )
 
@@ -305,26 +306,29 @@ object ProcessConfig:
       .nested(name)
       .withDefault(default)
 
-  private val mcpStepUpRaw: Config[Boolean] =
-    Config.string
-      .mapOrFail(raw =>
-        Config.Bool.parse(raw).left.map(_ => Config.Error.InvalidData(message = "expected a boolean value"))
-      )
-      .nested("mcpStepUp")
-      .withDefault(PasskeySettings.closed.mcpStepUp)
-
   private val passkeyRaw: Config[PasskeyRaw] =
     (
       PasskeySettings.rpIdConfig ++
         PasskeySettings.originsConfig ++
         Config.string("userVerification").withDefault("required") ++
         Config.string("file").optional ++
-        mcpStepUpRaw ++ duration("approvalTimeout", Lifetime.default.duration)
+        McpStepUpSettings.config ++ duration("approvalTimeout", Lifetime.default.duration)
     ).nested("passkey").map(PasskeyRaw.apply)
 
   def load(raw: Raw): IO[ProcessError, ProcessConfig] =
+    load(raw, terret.grok.FileRoots.home)
+
+  private[app] def load(raw: Raw, home: Path): IO[ProcessError, ProcessConfig] =
     ZIO.fromEither(decode(raw)).flatMap { config =>
-      validateRoots(config) *> stateOf(raw.state).map(state => config.copy(state = state))
+      val stepUp = config.passkey.mcpStepUp
+      val tools  = config.root.filter(_ => stepUp.policy.autoAllowReads || stepUp.policy.readOnlyCalls.nonEmpty)
+      for
+        approved <- ApprovedReadRoots
+          .validate(stepUp.approvedReadRoots.map(_.path), tools.map(_.path), home)
+          .mapError(ProcessError.ApprovedReadRoot(_))
+        _     <- validateRoots(config)
+        state <- stateOf(raw.state)
+      yield config.copy(state = state, approvedReads = approved)
     }
 
   private def validateRoots(config: ProcessConfig): IO[ProcessError, Unit] =
@@ -639,7 +643,7 @@ object ProcessConfig:
       passkeyFile: Option[String] = None,
       worktreeRoot: Option[String] = None,
       watchAuth: WatchAuthSettings.Raw = WatchAuthSettings.Raw(),
-      passkeyMcpStepUp: Boolean = PasskeySettings.closed.mcpStepUp,
+      passkeyMcpStepUp: McpStepUpSettings = PasskeySettings.closed.mcpStepUp,
       grokIdleTimeout: GrokIdleTimeout = GrokIdleTimeout.default,
       passkeyApprovalTimeout: Duration = Lifetime.default.duration,
   )
@@ -752,6 +756,7 @@ enum ProcessError:
   case CliAsk
   case Workspace(error: WorkspaceError)
   case Root(setting: RootSetting, error: RootPathError)
+  case ApprovedReadRoot(error: ApprovedReadRoots.Error)
   case WorktreeRoot(error: WorktreeRootError)
   case Grok(error: GrokConfigError)
   case GrokConfigPath
@@ -797,31 +802,32 @@ enum ProcessError:
     case GrokKeys          => "transport, approval, and bind belong on the grok harness"
     case BindIncomplete    =>
       "a socket transport needs bindHost, bindPort, and bindSecret"
-    case BindUnexpected       => "bind fields belong on a socket transport"
-    case CliAsk               => "the CLI transport cannot answer a permission prompt"
-    case Workspace(error)     => s"workspace ${error.toString}"
-    case Root(setting, error) => s"${setting.path}: ${error.render}"
-    case WorktreeRoot(error)  => s"terret.worktreeRoot: ${error.render}"
-    case Grok(error)          => s"grok ${error.toString}"
-    case GrokConfigPath       => "terret.grok.config must name a TOML file"
-    case Dsh(error)           => s"dsh ${error.toString}"
-    case NetworkGrant(error)  => error.render
-    case Mcp(error)           => s"mcp ${error.toString}"
-    case McpGrant(error)      => error.render
-    case GhGrant(error)       => error.render
-    case GhRepo               => "terret.github.repo must be owner/name"
-    case Events(error)        => error.render
-    case Journal(error)       => journalMessage(error)
-    case Access(error)        => accessMessage(error)
-    case WatchAuth(error)     => error.render
-    case WatchGithubClient(_) => "could not initialize the GitHub OAuth HTTP client"
-    case WatchCrypto(_)       => "could not initialize watch session signing"
-    case Subscriptions(error) => subscriptionMessage(error)
-    case Server(error)        => error.message
-    case Stdio(cause)         => s"stdio ${cause.toString}"
-    case Config(error)        => error.toString
-    case File(error)          => error.render
-    case KeyMissing           =>
+    case BindUnexpected          => "bind fields belong on a socket transport"
+    case CliAsk                  => "the CLI transport cannot answer a permission prompt"
+    case Workspace(error)        => s"workspace ${error.toString}"
+    case Root(setting, error)    => s"${setting.path}: ${error.render}"
+    case ApprovedReadRoot(error) => s"MCP approved read root ${error.path}: ${error.detail}"
+    case WorktreeRoot(error)     => s"terret.worktreeRoot: ${error.render}"
+    case Grok(error)             => s"grok ${error.toString}"
+    case GrokConfigPath          => "terret.grok.config must name a TOML file"
+    case Dsh(error)              => s"dsh ${error.toString}"
+    case NetworkGrant(error)     => error.render
+    case Mcp(error)              => s"mcp ${error.toString}"
+    case McpGrant(error)         => error.render
+    case GhGrant(error)          => error.render
+    case GhRepo                  => "terret.github.repo must be owner/name"
+    case Events(error)           => error.render
+    case Journal(error)          => journalMessage(error)
+    case Access(error)           => accessMessage(error)
+    case WatchAuth(error)        => error.render
+    case WatchGithubClient(_)    => "could not initialize the GitHub OAuth HTTP client"
+    case WatchCrypto(_)          => "could not initialize watch session signing"
+    case Subscriptions(error)    => subscriptionMessage(error)
+    case Server(error)           => error.message
+    case Stdio(cause)            => s"stdio ${cause.toString}"
+    case Config(error)           => error.toString
+    case File(error)             => error.render
+    case KeyMissing              =>
       "HTTP needs a key: set terret.key.file to a mode 600 env file, or terret.key.service and terret.key.account"
     case State               => "terret.state must be an absolute directory"
     case Key(error)          => error.render

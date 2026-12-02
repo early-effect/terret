@@ -192,9 +192,10 @@ grant that other path.
 
 ## Passkey
 
-`terret.passkey.mcpStepUp` controls approval for mutating MCP tools only. Mutating HTTP job routes,
-watch steering, and enrollment after the first passkey still require fresh WebAuthn approval.
-Native passkey sign-in is unchanged. HTTP MCP calls without an assertion wait in the `/watch`
+`terret.passkey.mcpStepUp` controls approval for MCP tools. It accepts `false`, `true`, or a policy
+object. Mutating HTTP job routes, watch steering, and enrollment after the first passkey still
+require fresh WebAuthn approval. Native passkey sign-in is unchanged. HTTP MCP calls without an
+assertion wait in the `/watch`
 approval queue when a watch listener and a compatible allowed origin are configured. The timeout
 link uses `terret.watch.origin` when it is compatible. With Cloudflare Access, it can also use the
 first compatible allowed origin in sorted order. Stdio and HTTP without an eligible watch listener
@@ -207,12 +208,44 @@ the challenge contract.
 
 | Key | Env | Default | Meaning |
 | --- | --- | --- | --- |
-| `passkey.mcpStepUp` | `TERRET_PASSKEY_MCP_STEP_UP` | `false` | Boolean. Set to `true` to require a fresh passkey assertion for mutating MCP tool calls on HTTP and stdio. With no enrolled credential or allowed origin, those calls cannot be approved. |
+| `passkey.mcpStepUp` | `TERRET_PASSKEY_MCP_STEP_UP` | `false` | Boolean shorthand for `passkey.mcpStepUp.enabled`, with scoped reads, session grants, and classification disabled. The legacy environment variable also overrides a policy object's `enabled` field. |
 | `passkey.approvalTimeout` | `TERRET_PASSKEY_APPROVAL_TIMEOUT` | `120 seconds` | How long an HTTP MCP call can wait for `/watch` approval. Accepts durations from 1 second through 5 minutes. The caller and any proxy also need enough time to keep the request open. |
 | `passkey.rpId` | `TERRET_PASSKEY_RPID` | `localhost` | Lowercase WebAuthn relying-party domain or `localhost`. |
 | `passkey.origins` | `TERRET_PASSKEY_ORIGINS` | empty | Comma-separated exact HTTPS origins or loopback HTTP origins. Each host must match or be a subdomain of the relying-party ID. Empty denies enrollment and every assertion. |
 | `passkey.userVerification` | `TERRET_PASSKEY_USERVERIFICATION` | `required` | `required` or `preferred`, for enrollment and inline assertions. Queued approvals always require user verification. |
 | `passkey.file` | `TERRET_PASSKEY_FILE` | unset | Absolute public credential file path. Terret loads it at startup and writes it after enrollment. Unset keeps the store in memory until the process exits. |
+
+The structured policy lives under `terret.passkey.mcpStepUp`. For example:
+
+```hocon
+terret.root = "/absolute/project"
+terret.mcp = "histos:version"
+terret.passkey.mcpStepUp {
+  enabled = true
+  autoAllowReads = true
+  approvedReadRoots = ["/absolute/project"]
+  readOnlyCalls = [{ server = "histos", tool = "version" }]
+  alwaysRequire = ["gh_pr_view"]
+  sessionGrantTtl = 5 minutes
+  classifier = disabled
+}
+```
+
+| Policy key | Default | Meaning |
+| --- | --- | --- |
+| `enabled` | `false` | Enable MCP passkey authorization on HTTP and stdio. |
+| `autoAllowReads` | `false` | Permit scoped read exceptions. `find` and `call` are bound to `terret.root`. |
+| `approvedReadRoots` | `[]` | Explicit absolute directories for workspace-scoped `open` and GitHub reads. These are separate from sandbox `readRoots` and `writeRoots`. |
+| `readOnlyCalls` | `[]` | Exact `{ server, tool }` declarations trusted as read-only for the configured `terret.root`. Each pair still needs its usual `terret.mcp` grant. |
+| `alwaysRequire` | `[]` | MCP action names that always need a fresh assertion. Adds to the built-in fresh approval rules. |
+| `sessionGrantTtl` | `0 seconds` | In-memory approval window for `run` on the same session. Accepts zero through one hour. |
+| `classifier` | `disabled` | `disabled`, `rules`, or `grok`. `grok` runs deterministic rules before the model. |
+| `classifierModel` | unset | Grok model key from the configured `terret.grok.config`. Omit to use the Grok default. |
+| `classifierTimeout` | `3 seconds` | Classifier deadline, from 1 millisecond through 30 seconds. |
+
+Startup checks approved directories and their symlink targets. `/`, home directories, and paths
+that overlap protected personal directories are ineligible. Approved directories must already
+exist. See [Security](security.html#mcp-passkey-step-up) for decision ordering and model inputs.
 
 ## Key
 

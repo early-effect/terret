@@ -4,9 +4,9 @@ import heddle.ChildCommand
 import heddle.client.Client
 import heddle.http.header.Headers
 import heddle.mcp.client.{McpClient, McpSession, McpStdio}
-import heddle.mcp.protocol.{CallToolResult, ContentBlock, Implementation, Tool, ToolName}
+import heddle.mcp.protocol.{CallToolResult, CanonicalArgs, ContentBlock, Implementation, Tool, ToolName}
 import terret.find.*
-import terret.grok.{McpCatalog, McpDocumentError, McpGrant, McpPolicy, McpServer}
+import terret.grok.{McpCatalog, McpDocumentError, McpGrant, McpPolicy, McpServer, RootPaths}
 import terret.mcp.{TerretMcp, ToolSurface}
 import terret.workspace.Workspace
 import zio.json.*
@@ -28,7 +28,14 @@ object ToolRuntime:
       scope  <- ZIO.scopeWith(_.fork)
       cached <- Ref.make(Option.empty[Embedder])
       gate   <- Semaphore.make(1)
-    yield Live(config, scope, cached, gate, open)
+      policy = config.passkey.mcpStepUp.policy
+      pinned <-
+        if policy.enabled && policy.autoAllowReads && config.mcp.grants.nonEmpty then
+          resolvedRoot(config.root)
+            .flatMap(load)
+            .fold(_ => Set.empty[String], servers => servers.map(definitionDigest).toSet)
+        else ZIO.succeed(Set.empty[String])
+    yield Live(config, scope, cached, gate, open, pinned)
 
   private final class Live(
       config: ProcessConfig,
@@ -36,40 +43,59 @@ object ToolRuntime:
       cached: Ref[Option[Embedder]],
       gate: Semaphore,
       open: ZIO[Scope, FindError, Embedder],
+      pinned: Set[String],
   ) extends ToolSurface:
-    private val settings = McpClient.Settings(Implementation(TerretMcp.name, config.version))
+    val root: Option[Workspace] = config.root
+    private val settings        = McpClient.Settings(Implementation(TerretMcp.name, config.version))
+    private val granted         = grants(config.mcp)
+    private val names           = granted.map(_.server).toSet
+    private val searchable = names.filter(name => granted.find(_.server == name).exists(_.tools.forall(_.nonEmpty)))
 
     def find(query: String, k: Int): IO[FindError, FindResult] =
-      if config.mcp.grants.isEmpty then
-        Find.screen(query, k, Access.empty).map {
-          case Find.Screened.Done(result) => result
-          case Find.Screened.Query(_)     => FindResult.noGrants
-        }
-      else
-        load(config.root).mapError(error => FindError.Remote(document(error))).flatMap { servers =>
-          val access = Access(grants(config.mcp), defined(servers))
-          Find.screen(query, k, access).flatMap {
-            case Find.Screened.Done(result)                => ZIO.succeed(result)
-            case Find.Screened.Query(_) if servers.isEmpty => ZIO.succeed(FindResult.empty)
-            case Find.Screened.Query(_)                    => search(query, k, access, servers)
-          }
-        }
+      prepareFind(query, k).flatMap(_.run)
 
-    def call(server: Option[String], tool: String, arguments: String): IO[CallError, String] =
-      if config.mcp.grants.isEmpty then refused(server, tool)
-      else
-        load(config.root).mapError(error => CallError.Unavailable(document(error))).flatMap { servers =>
-          val access = Access(grants(config.mcp), defined(servers))
-          ZIO.fromEither(Calls.decide(server, tool, access)).flatMap { (name, id) =>
-            ZIO.fromEither(located(servers, name)).flatMap { target =>
-              ZIO.scoped {
-                connect(target, CallError.Unavailable(_)).flatMap { connected =>
-                  invoke(connected, id, arguments)
-                }
-              }
-            }
+    override def prepareFind(query: String, k: Int): IO[FindError, ToolSurface.PreparedFind] =
+      def ready(scope: Option[Workspace], result: FindResult) =
+        ToolSurface.PreparedFind(scope, ZIO.succeed(result), readOnly = true)
+      Find.screen(query, k, Access(granted, Set.empty)).flatMap {
+        case Find.Screened.Done(result)                   => ZIO.succeed(ready(root, result))
+        case Find.Screened.Query(_) if searchable.isEmpty => ZIO.succeed(ready(root, FindResult.empty))
+        case Find.Screened.Query(_)                       =>
+          (for
+            scope   <- resolvedRoot(root)
+            servers <- load(scope)
+          yield (scope, servers)).mapError(error => FindError.Remote(document(error))).map { case (scope, servers) =>
+            val allowed = servers.filter(server => ServerName.from(server.server).toOption.exists(searchable.contains))
+            if allowed.isEmpty then ready(scope, FindResult.empty)
+            else
+              ToolSurface.PreparedFind(
+                scope,
+                search(query, k, Access(granted, defined(allowed)), allowed),
+                readOnly = allowed.forall(server => pinned.contains(definitionDigest(server))),
+                definition =
+                  Some(CanonicalArgs.hash(Json.Arr(allowed.map(server => Json.Str(definitionDigest(server)))))),
+              )
           }
-        }
+      }
+
+    def prepareCall(server: Option[String], tool: String, arguments: String): IO[CallError, ToolSurface.PreparedCall] =
+      for
+        pair <- ZIO.fromEither(Calls.decide(server, tool, Access(granted, names)))
+        (name, id) = pair
+        args    <- parsed(arguments)
+        wire    <- ZIO.fromEither(ToolName.from(id.value)).mapError(_ => CallError.BadTool)
+        scope   <- resolvedRoot(root).mapError(error => CallError.Unavailable(document(error)))
+        servers <- load(scope).mapError(error => CallError.Unavailable(document(error)))
+        target  <- ZIO.fromEither(located(servers, name))
+        digest = definitionDigest(target)
+      yield ToolSurface.PreparedCall(
+        scope,
+        name,
+        id,
+        Some(digest),
+        ZIO.scoped(connect(target, CallError.Unavailable(_)).flatMap(connected => invoke(connected, wire, args))),
+        pinnedDefinition = pinned.contains(digest),
+      )
 
     private def search(
         query: String,
@@ -130,24 +156,14 @@ object ToolRuntime:
             .provideSomeLayer[Scope](Client.live.mapError(error => fail(error.message)))
   end Live
 
-  private def refused(server: Option[String], tool: String): IO[CallError, String] =
-    ZIO.fromEither(Calls.decide(server, tool, Access.empty)).flatMap { (name, id) =>
-      ZIO.fail(CallError.NotGranted(name, id))
-    }
-
   private def referenced(server: ServerName, tool: Tool): Option[ToolRef] =
     ToolId.from(tool.name.value).toOption.map { id =>
       val description = tool.description.map(_.trim).filter(_.nonEmpty).getOrElse(id.value)
       ToolRef(Some(server), id, description)
     }
 
-  private def invoke(connected: McpSession, tool: ToolId, arguments: String): IO[CallError, String] =
-    for
-      args   <- parsed(arguments)
-      name   <- ZIO.fromEither(ToolName.from(tool.value)).mapError(_ => CallError.BadTool)
-      result <- connected.callTool(name, args).mapError(error => CallError.Unavailable(error.message))
-      text   <- rendered(result)
-    yield text
+  private def invoke(connected: McpSession, tool: ToolName, arguments: Json.Obj): IO[CallError, String] =
+    connected.callTool(tool, arguments).mapError(error => CallError.Unavailable(error.message)).flatMap(rendered)
 
   private def parsed(raw: String): IO[CallError, Json.Obj] =
     raw.fromJson[Json] match
@@ -169,6 +185,13 @@ object ToolRuntime:
     pairs.foldLeft(Headers.empty) { (headers, pair) =>
       val (name, value) = pair
       headers.add(name, value)
+    }
+
+  private def resolvedRoot(root: Option[Workspace]): IO[McpDocumentError, Option[Workspace]] =
+    ZIO.foreach(root) { workspace =>
+      RootPaths.resolve(workspace.path).mapError(_ => McpDocumentError.Unreadable).flatMap { roots =>
+        ZIO.fromEither(Workspace.from(roots.resolved.text)).mapError(_ => McpDocumentError.Unreadable)
+      }
     }
 
   private def load(root: Option[Workspace]): IO[McpDocumentError, Chunk[McpServer]] =
@@ -193,6 +216,14 @@ object ToolRuntime:
     servers.find(server => ServerName.from(server.server).toOption.contains(name)) match
       case Some(server) => Right(server)
       case None         => Left(CallError.UnknownServer(name))
+
+  private def definitionDigest(server: McpServer): String =
+    val pairs = server match
+      case McpServer.Stdio(_, _, _, env) => env
+      case McpServer.Http(_, _, headers) => headers
+      case McpServer.Sse(_, _, headers)  => headers
+    val ordered = Json.Arr(pairs.map((name, value) => Json.Arr(Json.Str(name), Json.Str(value))))
+    CanonicalArgs.hash(Json.Arr(McpServer.encode(server), ordered))
 
   private def document(error: McpDocumentError): String =
     error match

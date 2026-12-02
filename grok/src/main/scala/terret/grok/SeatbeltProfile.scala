@@ -1,5 +1,6 @@
 package terret.grok
 
+import terret.workspace.PersonalDirectories
 import zio.Chunk
 
 import java.nio.file.Path
@@ -46,20 +47,9 @@ final case class SeatbeltPolicy(
 )
 
 object SeatbeltProfile:
-  private val PersonalDirectories = Chunk(
-    "Desktop",
-    "Documents",
-    "Downloads",
-    "Library/Mobile Documents",
-    "Library/Application Support/Firefox",
-    "Library/Application Support/BraveSoftware",
-    "Library/Application Support/Google/Chrome",
-    "Library/Safari",
-  )
-
   private[grok] def protectedRoots(home: RootPaths): Either[AbsPathError, Chunk[AbsPath]] =
     val personal = home.aliases.toChunk.flatMap { path =>
-      PersonalDirectories.map(name => s"${path.text.stripSuffix("/")}/$name")
+      PersonalDirectories.macOS.map(name => s"${path.text.stripSuffix("/")}/$name")
     }
     (personal :+ "/Volumes").foldLeft[Either[AbsPathError, Chunk[AbsPath]]](Right(Chunk.empty)) { (found, raw) =>
       for

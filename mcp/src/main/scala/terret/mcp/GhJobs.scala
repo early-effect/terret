@@ -4,9 +4,8 @@ import heddle.*
 import terret.Terret
 import terret.event.Event
 import terret.github.*
-import terret.milestone.Milestones
 import terret.redact.Redact
-import zio.{IO, ZIO}
+import zio.{Scope, ZIO}
 import zio.json.*
 
 final case class GhText(text: String) derives Schema, JsonCodec
@@ -52,24 +51,29 @@ final case class GhIssueCommentJob(session: String, number: Int, body: String) d
 final case class GhPushJob(session: String) derives Schema, JsonCodec
 
 private[mcp] object GhJobs:
-  def attach(api: Api[Milestones], terret: Terret, gh: Gh, access: GhAccess): Api[Milestones] =
+  def attach(api: Jobs.Dispatch, terret: Terret, gh: Gh, access: GhAccess): Jobs.Dispatch =
+    import McpStepUpAction as Action
+    def prepare(action: McpStepUpAction, session: String, op: GhOp) =
+      invoke(terret, gh, access, action, session, op)
+
     api
-      .job(prList)(job => invoke(terret, gh, access, job.session, GhOp.PrList(job.limit, pull(job.state))))
-      .job(prView)(job => invoke(terret, gh, access, job.session, GhOp.PrView(job.number)))
-      .job(prChecks)(job => invoke(terret, gh, access, job.session, GhOp.PrChecks(job.number)))
-      .job(issueList)(job => invoke(terret, gh, access, job.session, GhOp.IssueList(job.limit, issue(job.state))))
-      .job(issueView)(job => invoke(terret, gh, access, job.session, GhOp.IssueView(job.number)))
-      .job(runView)(job => invoke(terret, gh, access, job.session, GhOp.RunView(job.id)))
+      .job(prList)(job => prepare(Action.GhPrList, job.session, GhOp.PrList(job.limit, pull(job.state))))
+      .job(prView)(job => prepare(Action.GhPrView, job.session, GhOp.PrView(job.number)))
+      .job(prChecks)(job => prepare(Action.GhPrChecks, job.session, GhOp.PrChecks(job.number)))
+      .job(issueList)(job => prepare(Action.GhIssueList, job.session, GhOp.IssueList(job.limit, issue(job.state))))
+      .job(issueView)(job => prepare(Action.GhIssueView, job.session, GhOp.IssueView(job.number)))
+      .job(runView)(job => prepare(Action.GhRunView, job.session, GhOp.RunView(job.id)))
       .job(prCreate) { job =>
-        invoke(terret, gh, access, job.session, GhOp.PrCreate(job.title, job.body, job.base, job.head))
+        prepare(Action.GhPrCreate, job.session, GhOp.PrCreate(job.title, job.body, job.base, job.head))
       }
-      .job(prComment)(job => invoke(terret, gh, access, job.session, GhOp.PrComment(job.number, job.body)))
+      .job(prComment)(job => prepare(Action.GhPrComment, job.session, GhOp.PrComment(job.number, job.body)))
       .job(prMerge) { job =>
-        invoke(terret, gh, access, job.session, GhOp.PrMerge(job.number, method(job.method), job.sha))
+        prepare(Action.GhPrMerge, job.session, GhOp.PrMerge(job.number, method(job.method), job.sha))
       }
-      .job(issueCreate)(job => invoke(terret, gh, access, job.session, GhOp.IssueCreate(job.title, job.body)))
-      .job(issueComment)(job => invoke(terret, gh, access, job.session, GhOp.IssueComment(job.number, job.body)))
+      .job(issueCreate)(job => prepare(Action.GhIssueCreate, job.session, GhOp.IssueCreate(job.title, job.body)))
+      .job(issueComment)(job => prepare(Action.GhIssueComment, job.session, GhOp.IssueComment(job.number, job.body)))
       .job(push)(job => pushed(terret, gh, access, job.session))
+  end attach
 
   private val read =
     "Needs a gh read grant in terret.gh. The repository is the session origin, passed as --repo. " +
@@ -183,26 +187,29 @@ private[mcp] object GhJobs:
       terret: Terret,
       gh: Gh,
       access: GhAccess,
+      action: McpStepUpAction,
       session: String,
       op: GhOp,
-  ): IO[JobFailure, GhText] =
-    ZIO.scoped {
-      for
-        id   <- Jobs.sessionOf(session)
-        held <- terret.lease(id).mapError(JobFailure.from)
-        text <- gh.perform(op, held.workspace, access).mapError(JobFailure.fromGh)
-      yield GhText(Redact.text(text))
+  ): ZIO[Scope, JobFailure, Jobs.Prepared[GhText]] =
+    granted(access, op.grant, op.label) *> Jobs.forSession(terret, action, session, op.grant == GhGrant.Read) { held =>
+      gh.perform(op, held.workspace, access).mapBoth(JobFailure.fromGh, text => GhText(Redact.text(text)))
     }
 
-  private def pushed(terret: Terret, gh: Gh, access: GhAccess, session: String): IO[JobFailure, GhText] =
-    ZIO.scoped {
+  private def pushed(
+      terret: Terret,
+      gh: Gh,
+      access: GhAccess,
+      session: String,
+  ): ZIO[Scope, JobFailure, Jobs.Prepared[GhText]] =
+    granted(access, GhGrant.Write, "push") *> Jobs.forSession(terret, McpStepUpAction.GhPush, session) { held =>
       for
-        id   <- Jobs.sessionOf(session)
-        held <- terret.lease(id).mapError(JobFailure.from)
         done <- gh.push(held.workspace, access).mapError(JobFailure.fromGh)
-        _    <- terret.note(id, Event.Pushed(done.branch, done.sha)).mapError(JobFailure.from)
+        _    <- terret.note(held.id, Event.Pushed(done.branch, done.sha)).mapError(JobFailure.from)
       yield GhText(Redact.text(s"${done.branch} ${done.sha}"))
     }
+
+  private def granted(access: GhAccess, grant: GhGrant, label: String): ZIO[Any, JobFailure, Unit] =
+    ZIO.fail(JobFailure.fromGh(GhError.NotGranted(grant, label))).unless(access.allows(grant)).unit
 
   private def pull(state: GhPrState): PrState =
     state match

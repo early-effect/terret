@@ -13,8 +13,9 @@ import terret.Terret
 import terret.config.TerretConfig
 import terret.session.SessionIndex
 import terret.harness.Harness
+import terret.grok.GrokStepUpModel
 import terret.hooks.Hooks
-import terret.model.ModelCatalog
+import terret.model.{ModelCatalog, ModelKey}
 import terret.app.watch.{
   BrowserLogin,
   CsrfTokens,
@@ -31,7 +32,17 @@ import terret.app.watch.{
   WatchStreams,
 }
 import terret.github.Gh
-import terret.mcp.{EventKeep, EventsKey, HttpStepUp, McpApprovalQueue, MilestoneEvents, Served, TerretMcp}
+import terret.mcp.{
+  EventKeep,
+  EventsKey,
+  HttpStepUp,
+  McpApprovalQueue,
+  McpStepUpAuthorization,
+  MilestoneEvents,
+  Served,
+  StepUpClassifier,
+  TerretMcp,
+}
 import terret.milestone.{MilestoneGate, Milestones}
 import zio.{Chunk, Scope, UIO, ULayer, ZIO, ZLayer}
 
@@ -208,6 +219,11 @@ object Process:
       approvals <- ZIO.foreach(approvalOrigin(config)) { origin =>
         McpApprovalQueue.make(config.passkey.approvalTimeout, s"${origin.value}/watch")
       }
+      authorization <- (classifier(config) >>> McpStepUpAuthorization.layer(
+        config.passkey.mcpStepUp.policy,
+        config.approvedReads,
+        config.passkey.mcpStepUp.classifierTimeout,
+      )).build.map(_.get[McpStepUpAuthorization])
       served <- ZIO
         .fromEither(
           TerretMcp.served(
@@ -219,16 +235,41 @@ object Process:
             gh,
             config.gh,
             removalAccess = removalAccess,
-            mcpStepUp = config.passkey.mcpStepUp,
             approvals = approvals,
+            authorization = Some(authorization),
           )
         )
         .mapError(ProcessError.Mcp(_))
     yield Prepared(served, terret, key, approvals)
 
+  private def classifier(config: ProcessConfig): ULayer[StepUpClassifier] =
+    val settings = config.passkey.mcpStepUp
+    if !settings.policy.enabled then StepUpClassifier.layer
+    else
+      settings.classifier match
+        case McpStepUpSettings.Classifier.Disabled => StepUpClassifier.layer
+        case McpStepUpSettings.Classifier.Rules    => StepUpClassifier.deterministicLayer
+        case McpStepUpSettings.Classifier.Grok     =>
+          ZLayer.scoped {
+            Client.live.build.either.map { result =>
+              val model = result match
+                case Right(env) =>
+                  val infer =
+                    GrokStepUpModel.live(config.grokConfig, settings.classifierModel.map(ModelKey(_)), env.get[Client])
+                  (instructions: String, metadata: String) =>
+                    infer(instructions, metadata).mapError {
+                      case GrokStepUpModel.Error.Unavailable     => StepUpClassifier.ModelError.Unavailable
+                      case GrokStepUpModel.Error.InvalidResponse => StepUpClassifier.ModelError.InvalidResponse
+                    }
+                case Left(_) => (_: String, _: String) => ZIO.fail(StepUpClassifier.ModelError.Unavailable)
+              StepUpClassifier.withModel(model, settings.classifierTimeout)
+            }
+          }
+
   private def approvalOrigin(config: ProcessConfig): Option[WatchOrigin] =
     config.listen match
-      case Listen.Http(_, _) if config.passkey.mcpStepUp && config.watchAuth.listener(config.access).nonEmpty =>
+      case Listen.Http(_, _)
+          if config.passkey.mcpStepUp.policy.enabled && config.watchAuth.listener(config.access).nonEmpty =>
         val policy        = config.passkey
         val accessOrigins =
           config.access.toList.flatMap(_ => policy.origins.toList.sorted.flatMap(WatchOrigin.from(_).toOption))

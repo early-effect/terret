@@ -8,9 +8,12 @@ import heddle.mcp.protocol.{CanonicalArgs, ToolName}
 import heddle.oauth.passkey.{PasskeyPolicy, PasskeyStore, UserVerification}
 import terret.Terret
 import terret.config.TerretConfig
+import terret.find.{Access, FindResult, Grant, Runner, ServerName}
+import terret.github.{GhAccess, GhGrant}
 import terret.hooks.Hooks
 import terret.memory.{InMemory, Script}
 import terret.milestone.Milestones
+import terret.workspace.Workspace
 import zio.json.*
 import zio.json.ast.Json
 import zio.test.*
@@ -28,9 +31,17 @@ object HttpStepUpSpec extends ZIOSpecDefault:
 
   def spec = suite("HTTP passkey step-up")(
     test("every mutating job requires approval before reaching its handler") {
-      withServer(StepUpSupport.registered) { (terret, served) =>
+      val server         = ServerName("fixture")
+      val runner: Runner = (_, _, _) => ZIO.dieMessage("delegated call ran before approval")
+      val tools          = ToolSurface.direct(
+        (_, _, _) => ZIO.succeed(FindResult.empty),
+        runner,
+        Access(zio.Chunk(Grant(server, None)), Set(server)),
+      )
+      withServer(StepUpSupport.registered, tools = tools, access = GhAccess(Set(GhGrant.Write))) { (terret, served) =>
         for
-          replies <- ZIO.foreach(mutations) { (path, args) =>
+          existing <- fixtureSession(terret)
+          replies  <- ZIO.foreach(mutations(existing)) { (path, args) =>
             served
               .routes(post(path, args))
               .merge
@@ -38,7 +49,11 @@ object HttpStepUpSpec extends ZIOSpecDefault:
           }
           sessions <- terret.list
           mcp      <- served.routes(Request.post("/mcp", Body.json("{}"))).merge
-        yield assertTrue(replies.forall(identity), sessions.isEmpty, mcp.status != Status.NotFound)
+        yield assertTrue(
+          replies.forall(identity),
+          sessions.map(_.id.value).toList == List(existing),
+          mcp.status != Status.NotFound,
+        )
       }
     },
     test("a real assertion opens once and HTTP reads retain their ordinary responses") {
@@ -94,6 +109,7 @@ object HttpStepUpSpec extends ZIOSpecDefault:
       withServer(StepUpSupport.registered) { (terret, served) =>
         val request = post("/sessions", open)
         for
+          existing  <- fixtureSession(terret)
           first     <- served.routes(request).merge
           id        <- field(first, "challenge")
           assertion <- StepUpSupport.assertion(id).mapError(Fault.Sign(_))
@@ -107,13 +123,13 @@ object HttpStepUpSpec extends ZIOSpecDefault:
             )
             .merge
           other <- served
-            .routes(signed(post("/sessions/cancel", Json.Obj("session" -> Json.Str("missing"))), id, assertion))
+            .routes(signed(post("/sessions/cancel", Json.Obj("session" -> Json.Str(existing))), id, assertion))
             .merge
           sessions <- terret.list
         yield assertTrue(
           code(changed).contains(StepUp.Mismatch),
           code(other).contains(StepUp.Mismatch),
-          sessions.isEmpty,
+          sessions.map(_.id.value).toList == List(existing),
         )
       }
     },
@@ -129,6 +145,27 @@ object HttpStepUpSpec extends ZIOSpecDefault:
             .mapError(_ => Fault.Body)
           replay <- served.routes(signed(request, id, assertion)).merge
         yield assertTrue(StepUpSupport.codeOf(opened).isEmpty, code(replay).contains(StepUp.Replay))
+      }
+    },
+    test("direct HTTP reads and mutations keep their own approval rules with a structured MCP policy") {
+      val layer = StepUpClassifier.layer >>> McpStepUpAuthorization.layer(
+        McpStepUpPolicy(enabled = true, alwaysRequire = Set(McpStepUpAction.Find)),
+        ApprovedReadRoots.empty,
+        1.second,
+      )
+      ZIO.service[McpStepUpAuthorization].provideLayer(layer).flatMap { authorization =>
+        withServer(StepUpSupport.registered, mcpStepUp = true, authorization = Some(authorization)) { (_, served) =>
+          val args = Json.Obj("query" -> Json.Str("search"), "k" -> Json.Num(1))
+          for
+            httpRead <- served.routes(post("/find", args)).merge
+            mcpRead  <- StepUpSupport.send(served.mcp, ToolName("find"), args, 1, Json.Obj()).mapError(_ => Fault.Body)
+            mutation <- served.routes(post("/sessions", open)).merge
+          yield assertTrue(
+            httpRead.status == Status.Ok,
+            StepUpSupport.codeOf(mcpRead).contains(StepUp.ApprovalRequired),
+            code(mutation).contains(StepUp.ApprovalRequired),
+          )
+        }
       }
     },
     test("malformed and duplicate approval headers fail closed") {
@@ -376,20 +413,35 @@ object HttpStepUpSpec extends ZIOSpecDefault:
     },
   )
 
-  private val open      = Json.Obj("workspace" -> Json.Str("/work"), "allow" -> Json.Arr())
-  private val session   = Json.Obj("session" -> Json.Str("missing"))
-  private val mutations = List(
-    "/sessions"         -> open,
-    "/sessions/run"     -> Json.Obj("session" -> Json.Str("missing"), "prompt" -> Json.Str("hello")),
-    "/sessions/cancel"  -> session,
-    "/call"             -> Json.Obj("server" -> Json.Str("x"), "tool" -> Json.Str("y"), "arguments" -> Json.Str("{}")),
-    "/gh/pr/create"     -> session,
-    "/gh/pr/comment"    -> session,
-    "/gh/pr/merge"      -> session,
-    "/gh/issue/create"  -> session,
-    "/gh/issue/comment" -> session,
-    "/gh/push"          -> session,
-  )
+  private val open = Json.Obj("workspace" -> Json.Str("/work"), "allow" -> Json.Arr())
+
+  private def fixtureSession(terret: Terret): ZIO[Any, Fault, String] =
+    ZIO.fromEither(Workspace.from("/work")).mapError(_ => Fault.Body).flatMap { workspace =>
+      terret.open(workspace).mapBoth(_ => Fault.Body, _.id.value)
+    }
+
+  private def mutations(id: String): List[(String, Json.Obj)] =
+    val session                                 = Json.Obj("session" -> Json.Str(id))
+    def fields(args: (String, Json)*): Json.Obj = Json.Obj(session.fields ++ zio.Chunk.fromIterable(args))
+    List(
+      "/sessions"        -> open,
+      "/sessions/run"    -> fields("prompt" -> Json.Str("hello")),
+      "/sessions/resume" -> session,
+      "/sessions/cancel" -> session,
+      "/call"            -> Json
+        .Obj("server" -> Json.Str("fixture"), "tool" -> Json.Str("example"), "arguments" -> Json.Str("{}")),
+      "/gh/pr/create"  -> fields("title" -> Json.Str("Test"), "body" -> Json.Str("Test")),
+      "/gh/pr/comment" -> fields("number" -> Json.Num(1), "body" -> Json.Str("Test")),
+      "/gh/pr/merge"   -> Json.Obj(
+        "session" -> Json.Str(id),
+        "number"  -> Json.Num(1),
+        "method"  -> GhMerge.Squash.toJsonAST.getOrElse(Json.Null),
+        "sha"     -> Json.Str("a" * 40),
+      ),
+      "/gh/issue/create"  -> fields("title" -> Json.Str("Test"), "body" -> Json.Str("Test")),
+      "/gh/issue/comment" -> fields("number" -> Json.Num(1), "body" -> Json.Str("Test")),
+      "/gh/push"          -> session,
+    )
 
   private def post(path: String, args: Json.Obj): Request = Request.post(path, Body.json(args.toJson))
 
@@ -410,6 +462,9 @@ object HttpStepUpSpec extends ZIOSpecDefault:
   private def withServer(
       layer: ZLayer[Any, StepUpSupport.Fault, StepUp.Env & PasskeyStore],
       mcpStepUp: Boolean = false,
+      tools: ToolSurface = ToolSurface.closed,
+      access: GhAccess = GhAccess.empty,
+      authorization: Option[McpStepUpAuthorization] = None,
   )(
       use: (Terret, Served) => ZIO[Env, Fault, TestResult]
   ): ZIO[Any, Fault, TestResult] =
@@ -417,8 +472,19 @@ object HttpStepUpSpec extends ZIOSpecDefault:
       for
         memory <- InMemory.make(Script.echo)
         terret <- Terret.make(memory, TerretConfig.closed, Hooks.identity)
-        served <- ZIO.fromEither(TerretMcp.served(terret, "test", mcpStepUp = mcpStepUp)).mapError(Fault.Build(_))
-        env    <- (served.mcp.eventsLayer ++ WebhookTransport.unavailable ++ Milestones.live ++ layer).build
+        served <- ZIO
+          .fromEither(
+            TerretMcp.served(
+              terret,
+              "test",
+              tools = tools,
+              access = access,
+              mcpStepUp = mcpStepUp,
+              authorization = authorization,
+            )
+          )
+          .mapError(Fault.Build(_))
+        env <- (served.mcp.eventsLayer ++ WebhookTransport.unavailable ++ Milestones.live ++ layer).build
           .mapError(Fault.Fixture(_))
         result <- use(terret, served).provideEnvironment(env)
       yield result

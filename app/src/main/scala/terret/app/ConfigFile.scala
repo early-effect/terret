@@ -1,10 +1,11 @@
 package terret.app
 
-import com.typesafe.config.{ConfigException, ConfigFactory, ConfigValueType}
+import com.typesafe.config.{ConfigException, ConfigFactory, ConfigList, ConfigObject, ConfigValueType}
 import zio.config.typesafe.TypesafeConfigProvider
 import zio.{Chunk, Config, ConfigProvider, IO, ZIO}
 
 import java.nio.file.{Files, Path}
+import scala.jdk.CollectionConverters.*
 
 /** Settings file. Read once at startup. There is no watcher.
   *
@@ -17,10 +18,15 @@ object ConfigFile:
   val FileName = "terret.conf"
 
   private val scalarSettings = List(
-    "terret.passkey.mcpStepUp" -> "expected a boolean value",
-    "terret.passkey.rpId"      -> PasskeySettings.IdentityError.RpId.detail,
-    "terret.passkey.origins"   -> PasskeySettings.IdentityError.Origin.detail,
-    "terret.grok.idleTimeout"  -> "expected a positive finite duration",
+    "terret.passkey.mcpStepUp.enabled"           -> "expected a boolean value",
+    "terret.passkey.mcpStepUp.autoAllowReads"    -> "expected a boolean value",
+    "terret.passkey.mcpStepUp.sessionGrantTtl"   -> "expected a duration value",
+    "terret.passkey.mcpStepUp.classifier"        -> "expected disabled, rules, or grok",
+    "terret.passkey.mcpStepUp.classifierModel"   -> "expected a Grok model key",
+    "terret.passkey.mcpStepUp.classifierTimeout" -> "expected a duration value",
+    "terret.passkey.rpId"                        -> PasskeySettings.IdentityError.RpId.detail,
+    "terret.passkey.origins"                     -> PasskeySettings.IdentityError.Origin.detail,
+    "terret.grok.idleTimeout"                    -> "expected a positive finite duration",
   ) ++ List(
     "passkey.approvalTimeout",
     "command.timeout",
@@ -65,15 +71,22 @@ object ConfigFile:
       open(chosen).mapError(fail).flatMap { file =>
         val provider = file.getOrElse(ConfigProvider.fromMap(Map.empty[String, String]))
         val env      = ConfigProvider.fromEnv().contramapPath {
-          case "mcpStepUp"       => "MCP_STEP_UP"
-          case "idleTimeout"     => "IDLE_TIMEOUT"
-          case "approvalTimeout" => "APPROVAL_TIMEOUT"
-          case name              => name
+          case "mcpStepUp"         => "MCP_STEP_UP"
+          case "autoAllowReads"    => "AUTO_ALLOW_READS"
+          case "approvedReadRoots" => "APPROVED_READ_ROOTS"
+          case "alwaysRequire"     => "ALWAYS_REQUIRE"
+          case "readOnlyCalls"     => "READ_ONLY_CALLS"
+          case "sessionGrantTtl"   => "SESSION_GRANT_TTL"
+          case "classifierModel"   => "CLASSIFIER_MODEL"
+          case "classifierTimeout" => "CLASSIFIER_TIMEOUT"
+          case "idleTimeout"       => "IDLE_TIMEOUT"
+          case "approvalTimeout"   => "APPROVAL_TIMEOUT"
+          case name                => name
         }
         val chained = env.orElse(provider)
         val checked = file.fold(ZIO.unit)(parsed => check(chosen.path, parsed))
         checked.mapError(fail) *>
-          readProcess(chained).zipWith(readService(chained))(Loaded(_, _))
+          readProcess(chained, home).zipWith(readService(chained))(Loaded(_, _))
       }
     }
 
@@ -120,7 +133,7 @@ object ConfigFile:
             hasShapeOrAbsent(config, "terret.command")(kind =>
               kind == ConfigValueType.STRING || kind == ConfigValueType.OBJECT
             )
-          ) *> ZIO.foreachDiscard(scalarSettings) { (key, detail) =>
+          ) *> stepUpShape(config, path) *> ZIO.foreachDiscard(scalarSettings) { (key, detail) =>
           ZIO
             .fail(ConfigFileError.Malformed(path, key, detail))
             .unless(hasShapeOrAbsent(config, key) {
@@ -129,6 +142,32 @@ object ConfigFile:
             })
         } *> ZIO.attempt(TypesafeConfigProvider.fromTypesafeConfig(config)).mapError(syntax(path, _))
       }
+
+  private def stepUpShape(config: com.typesafe.config.Config, path: Path): IO[ConfigFileError, Unit] =
+    val root = "terret.passkey.mcpStepUp"
+    ZIO
+      .fail(ConfigFileError.Malformed(path, root, "expected a boolean or a settings object"))
+      .unless(hasShapeOrAbsent(config, root) {
+        case ConfigValueType.OBJECT | ConfigValueType.BOOLEAN | ConfigValueType.STRING => true
+        case _                                                                         => false
+      }) *> ZIO.foreachDiscard(List("approvedReadRoots", "readOnlyCalls", "alwaysRequire")) { name =>
+      val key   = s"$root.$name"
+      val valid = if !config.hasPath(key) then !config.hasPathOrNull(key)
+      else
+        config.getValue(key) match
+          case list: ConfigList if name == "readOnlyCalls" =>
+            list.asScala.forall {
+              case row: ConfigObject =>
+                row.keySet().asScala.toSet == Set("server", "tool") &&
+                row.values().asScala.forall(_.valueType() == ConfigValueType.STRING)
+              case _ => false
+            }
+          case list: ConfigList => list.asScala.forall(_.valueType() == ConfigValueType.STRING)
+          case _                => false
+      val detail =
+        if name == "readOnlyCalls" then "expected a list of server/tool objects" else "expected a list of strings"
+      ZIO.fail(ConfigFileError.Malformed(path, key, detail)).unless(valid)
+    }
 
   private def hasShapeOrAbsent(config: com.typesafe.config.Config, key: String)(
       accepts: ConfigValueType => Boolean
@@ -180,12 +219,12 @@ object ConfigFile:
       case Config.Error.SourceUnavailable(path, _, _) => Chunk(path)
       case Config.Error.Unsupported(path, _)          => Chunk(path)
 
-  private def readProcess(provider: ConfigProvider): ZIO[Any, AppFailure, ProcessConfig] =
+  private def readProcess(provider: ConfigProvider, home: Path): ZIO[Any, AppFailure, ProcessConfig] =
     ZIO
       .config(ProcessConfig.raw)
       .withConfigProvider(provider)
       .mapError(error => AppFailure.Process(ProcessError.Config(error)))
-      .flatMap(raw => ProcessConfig.load(raw).mapError(AppFailure.Process(_)))
+      .flatMap(raw => ProcessConfig.load(raw, home).mapError(AppFailure.Process(_)))
 
   private def readService(provider: ConfigProvider): ZIO[Any, AppFailure, ServiceConfig] =
     ZIO

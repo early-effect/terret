@@ -14,7 +14,7 @@ final case class PasskeySettings(
     origins: Set[String],
     userVerification: UserVerification,
     file: Option[Path],
-    mcpStepUp: Boolean = false,
+    mcpStepUp: McpStepUpSettings = McpStepUpSettings(),
     approvalTimeout: Lifetime = Lifetime.default,
 )
 

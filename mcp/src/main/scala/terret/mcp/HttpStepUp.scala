@@ -1,17 +1,16 @@
 package terret.mcp
 
-import heddle.endpoint.{Api, BoundOp, Hint, OpArgs}
+import heddle.endpoint.{BoundOp, OpArgs}
 import heddle.http.{Body, MediaType, Method, Request, Response, Status}
 import heddle.http.header.Headers
-import heddle.mcp.McpBuildError
 import heddle.mcp.approval.StepUp
-import heddle.mcp.protocol.{CallToolResult, CanonicalArgs, Tool, ToolName}
-import heddle.mcp.server.ToolCall
+import heddle.mcp.protocol.{CanonicalArgs, ToolName}
 import heddle.oauth.passkey.{PasskeyPolicy, UserVerification}
 import heddle.route.{Route, Routes}
+import terret.milestone.Milestones
 import zio.json.*
 import zio.json.ast.Json
-import zio.{Chunk, NonEmptyChunk, ZIO}
+import zio.{Chunk, ZIO}
 
 import java.nio.charset.StandardCharsets.UTF_8
 
@@ -21,21 +20,20 @@ import java.nio.charset.StandardCharsets.UTF_8
 object HttpStepUp:
   val Header = "x-terret-step-up"
 
-  def routes[R](api: Api[R]): Either[NonEmptyChunk[McpBuildError], Routes[R & StepUp.Env, Response]] =
-    val operations = api.ops.foldLeft[Either[NonEmptyChunk[McpBuildError], Routes[R & StepUp.Env, Response]]](
-      Right(Routes.empty)
-    ) { (acc, op) =>
-      acc.flatMap { routes =>
-        if op.endpoint.doc.hints.contains(Hint.ReadOnly) then Right(routes ++ op)
-        else
-          ToolName
-            .from(op.endpoint.doc.toolName)
-            .left
-            .map(error => NonEmptyChunk(McpBuildError.InvalidToolName(op.endpoint.doc.toolName, error)))
-            .map(name => routes ++ guarded(op, name))
-      }
+  private[mcp] type Approve = (StepUpRequest, Json.Obj, Headers) => ZIO[StepUp.Env, Response, Unit]
+
+  private[mcp] def routes(
+      dispatch: Jobs.Dispatch,
+      approve: Approve,
+  ): Routes[Milestones & StepUp.Env, Response] =
+    val managed    = dispatch.jobs.map(job => job.name -> job).toMap
+    val operations = dispatch.api.ops.foldLeft[Routes[Milestones & StepUp.Env, Response]](Routes.empty) {
+      (routes, op) =>
+        managed.get(op.endpoint.doc.toolName) match
+          case Some(job) => routes ++ job.route(approve)
+          case None      => routes ++ op
     }
-    operations.map(routes => api.subscriptions.foldLeft(routes)(_ ++ _))
+    dispatch.api.subscriptions.foldLeft(operations)(_ ++ _)
 
   /** Form actions bind the exact method, path, query, and body, including the CSRF token. Policy metadata only
     * describes the browser ceremony; the shared verifier still decides approval.
@@ -79,29 +77,13 @@ object HttpStepUp:
       authorize(ToolName("watch_mutation"), args, request.headers).mapError(watchChallenge(_, policy))
 
   def authorize(name: ToolName, args: Json.Obj, headers: Headers): ZIO[StepUp.Env, Response, Unit] =
-    val inner = ToolCall(Tool(name, inputSchema = Json.Obj()))((_, _) => ZIO.succeed(CallToolResult(Chunk.empty)))
-    val guard = StepUp.guard(TerretMcp.name, inner)
-    for
-      meta   <- ZIO.fromEither(metadata(headers))
-      result <- guard.call(args, headers, meta)
-      _      <- ZIO
-        .fail(refused(result.structuredContent.getOrElse(Json.Obj("error" -> Json.Str(StepUp.Invalid)))))
-        .when(result.isError.contains(true))
-    yield ()
+    ZIO.fromEither(metadata(headers)).flatMap { meta =>
+      CardStepUp.verifyInline(name, args, headers, meta).mapError { result =>
+        refused(result.structuredContent.getOrElse(Json.Obj("error" -> Json.Str(StepUp.Invalid))))
+      }
+    }
 
-  private def guarded[R, In, Err, Out](op: BoundOp[R, In, Err, Out], name: ToolName): Routes[R & StepUp.Env, Response] =
-    Routes(
-      Route.from(
-        op.endpoint.method,
-        op.endpoint.path,
-        (_, request) =>
-          canonical(op, request).flatMap { (args, prepared) =>
-            authorize(name, args, request.headers) *> op(prepared)
-          },
-      )
-    )
-
-  private def canonical[R, In, Err, Out](
+  private[mcp] def canonical[R, In, Err, Out](
       op: BoundOp[R, In, Err, Out],
       request: Request,
   ): ZIO[Any, Response, (Json.Obj, Request)] =

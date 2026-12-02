@@ -141,7 +141,11 @@ object ConfigFileSpec extends ZIOSpecDefault:
             off  <- ConfigFile.loadFrom(Some(path.toString), None, home)
             _    <- TestSystem.putEnv("TERRET_PASSKEY_MCP_STEP_UP", "true")
             on   <- ConfigFile.loadFrom(None, None, home)
-          yield assertTrue(file.process.passkey.mcpStepUp, !off.process.passkey.mcpStepUp, on.process.passkey.mcpStepUp)
+          yield assertTrue(
+            file.process.passkey.mcpStepUp.policy.enabled,
+            !off.process.passkey.mcpStepUp.policy.enabled,
+            on.process.passkey.mcpStepUp.policy.enabled,
+          )
         }
       },
       test("the MCP approval timeout defaults to 120 seconds, honors overrides, and rejects out-of-range durations") {
@@ -202,19 +206,112 @@ object ConfigFileSpec extends ZIOSpecDefault:
           )
         }
       },
-      test("a non-scalar MCP step-up setting fails startup") {
+      test("an MCP step-up setting with an invalid shape fails startup") {
         withHome { home =>
           ZIO
-            .foreach(List("[true]", "{ enabled = true }", "null")) { value =>
+            .foreach(
+              List(
+                "[true]",
+                "null",
+                "{ enabled = [] }",
+                "{ approvedReadRoots = null }",
+                "{ alwaysRequire = [null] }",
+                "{ readOnlyCalls = [{ server = histos }] }",
+              )
+            ) { value =>
               for
                 path <- write(home, "step-up.conf", s"terret.passkey.mcpStepUp = $value\n")
                 load <- ConfigFile.loadFrom(Some(path.toString), None, home).exit
               yield fileError(load).exists {
-                case ConfigFileError.Malformed(_, "terret.passkey.mcpStepUp", _) => true
-                case _                                                           => false
+                case ConfigFileError.Malformed(_, key, _) => key.startsWith("terret.passkey.mcpStepUp")
+                case _                                    => false
               }
             }
             .map(results => assertTrue(results.forall(identity)))
+        }
+      },
+      test("the structured MCP policy decodes typed action names, roots, and exact tool pairs") {
+        withHome { home =>
+          for
+            project <- ZIO.attemptBlocking(Files.createDirectory(home.resolve("project"))).orDie
+            path    <- write(
+              home,
+              "scoped.conf",
+              s"""
+              terret.root = "$project"
+              terret.passkey.mcpStepUp {
+                enabled = true
+                autoAllowReads = true
+                approvedReadRoots = ["$project"]
+                readOnlyCalls = [{ server = "histos", tool = "version" }]
+                alwaysRequire = ["gh_pr_view"]
+                sessionGrantTtl = 45 seconds
+                classifier = rules
+                classifierTimeout = 2 seconds
+              }
+            """,
+            )
+            loaded <- ConfigFile.loadFrom(Some(path.toString), None, home)
+            _      <- TestSystem.putEnv("TERRET_PASSKEY_MCP_STEP_UP", "false")
+            off    <- ConfigFile.loadFrom(Some(path.toString), None, home)
+            stepUp = loaded.process.passkey.mcpStepUp
+          yield assertTrue(
+            stepUp.policy.enabled,
+            stepUp.policy.autoAllowReads,
+            stepUp.policy.sessionGrantTtl.toSeconds == 45,
+            stepUp.policy.alwaysRequire == Set(terret.mcp.McpStepUpAction.GhPrView),
+            stepUp.policy.readOnlyCalls.map(row => row.server.value -> row.tool.value) == Set("histos" -> "version"),
+            stepUp.approvedReadRoots.map(_.path).toList == List(project),
+            stepUp.classifier == McpStepUpSettings.Classifier.Rules,
+            stepUp.classifierTimeout.toSeconds == 2,
+            !off.process.passkey.mcpStepUp.policy.enabled,
+            off.process.passkey.mcpStepUp.policy.autoAllowReads,
+          )
+        }
+      },
+      test("step-up startup rejects broad and protected roots and symlink aliases to them") {
+        withHome { home =>
+          for
+            desktop <- ZIO.attemptBlocking(Files.createDirectory(home.resolve("Desktop"))).orDie
+            alias   <- ZIO.attemptBlocking(Files.createSymbolicLink(home.resolve("alias"), desktop)).orDie
+            invalid = List(
+              "/",
+              home.toString,
+              "/Users/another",
+              desktop.toString,
+              alias.toString,
+              s"$home/Library/Mobile Documents",
+              "/Volumes/network/project",
+              s"$home/Library/Application Support/Google/Chrome/Default",
+            )
+            denied <- ZIO.foreach(invalid) { root =>
+              for
+                path <- write(home, "blocked.conf", s"terret.passkey.mcpStepUp.approvedReadRoots = [\"$root\"]")
+                load <- ConfigFile.loadFrom(Some(path.toString), None, home).either
+              yield load.left.exists {
+                case AppFailure.Process(
+                      ProcessError.ApprovedReadRoot(terret.mcp.ApprovedReadRoots.Error.BroadOrProtected(_))
+                    ) =>
+                  true
+                case _ => false
+              }
+            }
+            path <- write(
+              home,
+              "tools.conf",
+              s"""
+              terret.root = "$home"
+              terret.passkey.mcpStepUp { enabled = true, autoAllowReads = true }
+            """,
+            )
+            tools <- ConfigFile.loadFrom(Some(path.toString), None, home).either
+          yield assertTrue(
+            denied.forall(identity),
+            tools.left.exists {
+              case AppFailure.Process(ProcessError.ApprovedReadRoot(_)) => true
+              case _                                                    => false
+            },
+          )
         }
       },
       test("invalid command and event duration literals fail in the file and in environment overrides") {
@@ -435,7 +532,7 @@ object ConfigFileSpec extends ZIOSpecDefault:
             bare.process.policy == PermissionPolicy.Closed,
             idleTimeoutOf(bare).contains(15.minutes),
             bare.process.mcp == McpPolicy.empty,
-            !bare.process.passkey.mcpStepUp,
+            !bare.process.passkey.mcpStepUp.policy.enabled,
             bare.process.readRoots.isEmpty,
             bare.process.key.isEmpty,
             bare.process.worktreeRoot == WorktreeRoot.default,
