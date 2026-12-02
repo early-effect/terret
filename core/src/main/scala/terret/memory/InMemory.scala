@@ -6,7 +6,7 @@ import terret.milestone.MilestoneSink
 import terret.model.ModelKey
 import terret.permission.{Ceiling, PermissionPolicy, SessionTools}
 import terret.prompt.Prompt
-import terret.session.SessionId
+import terret.session.{SessionId, SessionRow}
 import terret.transcript.{Entry, Journal, Page, Retain, Transcript}
 import terret.workspace.Workspace
 import zio.stream.ZStream
@@ -56,22 +56,18 @@ final class InMemory private (
       _ <- sessions.update(_.updated(id, InMemory.Slot(workspace, ceiling, policy, model, tools, id)))
     yield id
 
-  override def attach(
-      session: SessionId,
-      grok: SessionId,
-      workspace: Workspace,
-      ceiling: Ceiling,
-      policy: PermissionPolicy,
-      model: Option[ModelKey],
-      tools: SessionTools = SessionTools.Unset,
-  ): IO[HarnessFailure, Unit] =
+  override def attach(row: SessionRow, policy: PermissionPolicy): IO[HarnessFailure, Unit] =
     sessions.get.flatMap { rows =>
-      if rows.contains(session) then ZIO.unit
+      if rows.contains(row.session) then ZIO.unit
       else
-        journal.open(session) *>
+        journal.open(row.session) *>
           sessions.update { current =>
-            if current.contains(session) then current
-            else current.updated(session, InMemory.Slot(workspace, ceiling, policy, model, tools, grok))
+            if current.contains(row.session) then current
+            else
+              current.updated(
+                row.session,
+                InMemory.Slot(row.workspace, row.allow, policy, row.model, row.tools, row.session),
+              )
           }
     }
 

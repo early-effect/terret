@@ -35,7 +35,8 @@ object WorkspaceProblem:
 enum WireFault derives Schema, JsonCodec:
   case Malformed
   case BindMissing
-  case Rejected(code: Int)
+  // `data` contains compact JSON text; the RPC value may be any JSON type.
+  case Rejected(code: Int, message: String, data: Option[String])
   case Incomplete
   case Refused
   case PermissionDenied
@@ -45,7 +46,7 @@ object WireFault:
     fault match
       case ProtocolFault.Malformed        => Malformed
       case ProtocolFault.BindMissing      => BindMissing
-      case ProtocolFault.Rejected(code)   => Rejected(code)
+      case ProtocolFault.Rejected(reason) => Rejected(reason.code, reason.message, reason.data.map(_.toJson))
       case ProtocolFault.Incomplete       => Incomplete
       case ProtocolFault.Refused          => Refused
       case ProtocolFault.PermissionDenied => PermissionDenied

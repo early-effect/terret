@@ -40,7 +40,13 @@ object build extends HistosBuild:
         ScalacFlag.UnusedAll,
         ScalacFlag.ImplicitConversions,
       )
-      .libraryDependencies(zio, zioStreams, zioJson, dep"rocks.earlyeffect::heddle:0.16.0-SNAPSHOT")
+      .libraryDependencies(
+        zio,
+        zioStreams,
+        zioJson,
+        dep"dev.zio::zio-config-toml:4.1.0",
+        dep"rocks.earlyeffect::heddle:0.16.0-SNAPSHOT",
+      )
       .testDependencies(zioTest, zioTestSbt, dep"rocks.earlyeffect::slayer:0.3.0")
     val dsh = module("dsh", Jvm)(scala3)
       .dependsOn(core)
@@ -173,6 +179,7 @@ object build extends HistosBuild:
         dep"rocks.earlyeffect::heddle-oauth:0.16.0-SNAPSHOT",
         dep"rocks.earlyeffect::ascent-html:0.10.0",
       )
+      .jvmOptions(findJvm)
       .testDependencies(zioTest, zioTestSbt, dep"rocks.earlyeffect::slayer:0.3.0")
     val docs = module("docs", Jvm)(scala3)
       .dependsOn(app, dsh, github)

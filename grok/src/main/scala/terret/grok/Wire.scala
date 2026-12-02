@@ -1,13 +1,15 @@
 package terret.grok
 
-import terret.harness.ProtocolFault
+import terret.harness.{ProtocolFault, RpcRejection}
 import zio.json.ast.Json
+
+import scala.util.Try
 
 enum Wire:
   case Call(id: Json, method: String, params: Json)
   case Note(method: String, params: Json)
   case Ok(id: Json, result: Json)
-  case Err(id: Json, code: Int)
+  case Err(id: Json, reason: RpcRejection)
 
 object Wire:
   def request(id: Int, method: String, params: Json): Json =
@@ -54,11 +56,11 @@ object Wire:
         val result = JsonFields.field(obj, "result")
         val error  = JsonFields.field(obj, "error")
         (method, id, result, error) match
-          case (Some(name), Some(found), _, _)        => Right(Wire.Call(found, name, params))
-          case (Some(name), None, _, _)               => Right(Wire.Note(name, params))
-          case (None, Some(found), _, Some(err))      => Right(Wire.Err(found, codeOf(err)))
-          case (None, Some(found), Some(value), None) => Right(Wire.Ok(found, value))
-          case _                                      => Left(ProtocolFault.Malformed)
+          case (Some(name), Some(found), _, _)                => Right(Wire.Call(found, name, params))
+          case (Some(name), None, _, _)                       => Right(Wire.Note(name, params))
+          case (None, Some(found), None, Some(err: Json.Obj)) => rejection(found, err)
+          case (None, Some(found), Some(value), None)         => Right(Wire.Ok(found, value))
+          case _                                              => Left(ProtocolFault.Malformed)
       case _ => Left(ProtocolFault.Malformed)
 
   def sameId(left: Json, right: Json): Boolean =
@@ -72,11 +74,13 @@ object Wire:
       case "session/update" | "_x.ai/session/update" | "x.ai/session/update" => true
       case _                                                                 => false
 
-  private def codeOf(error: Json): Int =
-    error match
-      case obj: Json.Obj =>
-        JsonFields.field(obj, "code") match
-          case Some(Json.Num(number)) => number.intValue()
-          case _                      => 0
-      case _ => 0
+  private def rejection(id: Json, error: Json.Obj): Either[ProtocolFault, Wire] =
+    val code = JsonFields.field(error, "code").flatMap {
+      case Json.Num(number) => Try(number.intValueExact()).toOption
+      case _                => None
+    }
+    code.zip(JsonFields.str(error, "message")) match
+      case Some((found, message)) =>
+        Right(Wire.Err(id, RpcRejection.bounded(found, message, JsonFields.field(error, "data"))))
+      case None => Left(ProtocolFault.Malformed)
 end Wire

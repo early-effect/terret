@@ -4,7 +4,7 @@ import terret.Terret
 import terret.config.TerretConfig
 import terret.error.TerretError
 import terret.event.{CallId, Event, PlanStep, ToolCall, ToolName, ToolNameError, TurnOutcome}
-import terret.harness.{HarnessFailure, ProtocolFault}
+import terret.harness.{HarnessFailure, ProtocolFault, RpcRejection}
 import terret.hooks.Hooks
 import terret.memory.{InMemory, Script}
 import terret.prompt.Prompt
@@ -208,7 +208,7 @@ object MilestoneSpec extends ZIOSpecDefault:
           Notice(MilestoneKind.Error, "malformed", "error"),
         Milestones.failed(HarnessFailure.Protocol(ProtocolFault.BindMissing)) ==
           Notice(MilestoneKind.Error, "bind missing", "error"),
-        Milestones.failed(HarnessFailure.Protocol(ProtocolFault.Rejected(9))) ==
+        Milestones.failed(HarnessFailure.Protocol(ProtocolFault.Rejected(RpcRejection.bounded(9, "")))) ==
           Notice(MilestoneKind.Error, "rejected 9", "error"),
         Milestones.failed(HarnessFailure.Protocol(ProtocolFault.Incomplete)) ==
           Notice(MilestoneKind.Error, "incomplete", "error"),
@@ -216,6 +216,40 @@ object MilestoneSpec extends ZIOSpecDefault:
           Notice(MilestoneKind.Error, "refused", "error"),
         Milestones.failed(HarnessFailure.Protocol(ProtocolFault.PermissionDenied)) ==
           Notice(MilestoneKind.Error, "permission denied", "error"),
+      )
+    },
+    test("rejection summaries keep the code and redacted reason") {
+      val reason  = RpcRejection.bounded(-32603, "could not use Bearer token123")
+      val failure = HarnessFailure.Protocol(ProtocolFault.Rejected(reason))
+      val notice  = Notice(MilestoneKind.Error, "rejected -32603: could not use [redacted]", "error")
+      assertTrue(
+        Milestones.failed(failure) == notice,
+        Milestones.classify(Event.TurnFinished(TurnOutcome.Failed(failure))) == Chunk(notice),
+      )
+    },
+    test("rejection message and summary bounds keep supplementary characters whole") {
+      val symbol = "\ud834\udd1e"
+      val start  = "q" * (RpcRejection.MessageLimit - 2)
+      val reason = RpcRejection.bounded(9, start + symbol + " remainder")
+      val prefix = "rejected 9: "
+      val edge   = "q" * (Milestones.SummaryLimit - prefix.length - 1)
+      val fault  = ProtocolFault.Rejected(RpcRejection.bounded(9, edge + symbol + " remainder"))
+      assertTrue(
+        reason.message == start + "…",
+        Milestones.failed(HarnessFailure.Protocol(fault)).summary == prefix + edge,
+      )
+    },
+    test("oversized rejection data becomes a small JSON marker and nested diagnostics are redacted") {
+      val large   = Json.Arr(Json.Str("q" * (RpcRejection.DataLimit + 1)))
+      val escaped = Json.Str("\t" * (RpcRejection.DataLimit * 3 / 4))
+      val data    = Json.Obj("details" -> Json.Arr(Json.Str("x-terret-key=secret\\\"tail")))
+      val marker  = Json.Obj("truncated" -> Json.Bool(true))
+      val safe    = RpcRejection.bounded(9, "failed", Some(data))
+      assertTrue(
+        RpcRejection.bounded(9, "failed", Some(large)).data.contains(marker),
+        RpcRejection.bounded(9, "failed", Some(escaped)).data.contains(marker),
+        safe.data.contains(Json.Obj("details" -> Json.Arr(Json.Str("x-terret-key=[redacted]\"tail")))),
+        safe.data.exists(value => value.toJson.fromJson[Json] == Right(value)),
       )
     },
     test("latest keeps the newest N and a missing bound keeps the selection") {

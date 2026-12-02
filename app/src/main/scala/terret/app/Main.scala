@@ -1,10 +1,12 @@
 package terret.app
 
 import terret.dsh.DshHarness
-import terret.grok.{GrokHarness, GrokModels, SandboxError}
+import terret.grok.{GrokHarness, GrokHome, GrokModels, SandboxError}
 import terret.harness.Harness
 import terret.milestone.MilestoneGate
 import zio.{ExitCode, Scope, UIO, ZIO, ZIOAppArgs, ZIOAppDefault, ZLayer}
+
+import java.nio.file.Path
 
 object Main extends ZIOAppDefault:
   def run =
@@ -30,7 +32,7 @@ object Main extends ZIOAppDefault:
         )
         _ <- Process
           .listen(config, gate)
-          .provideSomeLayer(wired(config, gate) ++ GrokModels.layer(config.grokConfig))
+          .provideSomeLayer(wired(config, state, gate) ++ GrokModels.layer(config.grokConfig))
           .mapError {
             case error: ProcessError => AppFailure.Process(error)
             case error: SandboxError => AppFailure.Sandbox(error)
@@ -65,10 +67,14 @@ object Main extends ZIOAppDefault:
     ZIO.consoleWith(_.printLineError(message)).orDie *>
       exit(ExitCode.failure).as(ExitCode.failure)
 
-  private def wired(config: ProcessConfig, milestones: MilestoneGate): ZLayer[Scope, SandboxError, Harness] =
+  private def wired(
+      config: ProcessConfig,
+      state: Path,
+      milestones: MilestoneGate,
+  ): ZLayer[Scope, SandboxError, Harness] =
     config.harness match
       case ProcessHarness.Grok(grok) =>
-        GrokHarness.layer(
+        (ZLayer.environment[Scope] ++ GrokHome.layer(config.grokConfig, state)) >>> GrokHarness.layer(
           grok,
           config.writeRoots,
           config.mcp,

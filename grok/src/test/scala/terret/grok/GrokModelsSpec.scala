@@ -63,6 +63,8 @@ object GrokModelsSpec extends ZIOSpecDefault:
       assertTrue(
         GrokModels.resolve(Some("/var/terret/grok.toml")) == Right(Path.of("/var/terret/grok.toml")),
         GrokModels.resolve(Some("")) == Left(GrokModelsPathError.Empty),
+        GrokModels.resolve(Some("  ")) == Left(GrokModelsPathError.Empty),
+        GrokModels.resolve(Some("broken\u0000path")) == Left(GrokModelsPathError.Invalid),
         GrokModels.resolve(None) == Right(GrokModels.defaultPath),
       )
     },

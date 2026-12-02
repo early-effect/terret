@@ -625,7 +625,7 @@ object ProcessConfig:
       case Some(text) => NetworkPolicy.parse(text).left.map(ProcessError.NetworkGrant(_))
 
   private def grokConfigOf(raw: Option[String]): Either[ProcessError, Path] =
-    GrokModels.resolve(raw).left.map { case GrokModelsPathError.Empty =>
+    GrokModels.resolve(raw).left.map { case GrokModelsPathError.Empty | GrokModelsPathError.Invalid =>
       ProcessError.GrokConfigPath
     }
 
@@ -760,7 +760,7 @@ enum ProcessError:
     case Root(setting, error) => s"${setting.path}: ${error.render}"
     case WorktreeRoot(error)  => s"terret.worktreeRoot: ${error.render}"
     case Grok(error)          => s"grok ${error.toString}"
-    case GrokConfigPath       => "grok.config is empty"
+    case GrokConfigPath       => "terret.grok.config must name a TOML file"
     case Dsh(error)           => s"dsh ${error.toString}"
     case NetworkGrant(error)  => error.render
     case Mcp(error)           => s"mcp ${error.toString}"

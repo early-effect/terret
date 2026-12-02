@@ -90,7 +90,7 @@ object SessionLaunchSpec extends ZIOSpecDefault:
               for
                 parentTmp <- zio.System.env("TMPDIR").orElseSucceed(None)
                 spawned   <- ZIO.acquireRelease(
-                  Spawner.withEnv(ZIO.succeed(env)).spawn("/bin/sh", Chunk("-c", script), root)
+                  Spawner.withEnv(ZIO.succeed(env)).spawn("/bin/sh", Chunk("-c", script), root, root.path)
                 )(_.destroy)
                 code <- spawned.exit
                 text <- ZIO
@@ -108,7 +108,7 @@ object SessionLaunchSpec extends ZIOSpecDefault:
             }
           }
     },
-    test("an agent temp value does not replace terret's, and JAVA_TOOL_OPTIONS is removed") {
+    test("Terret pins the agent home and temp and removes inherited Grok overlays and JAVA_TOOL_OPTIONS") {
       AbsPath.from("/session/terret-1") match
         case Left(AbsPathError.NotAbsolute) => ZIO.succeed(assertTrue(false))
         case Left(AbsPathError.Illegal)     => ZIO.succeed(assertTrue(false))
@@ -121,13 +121,30 @@ object SessionLaunchSpec extends ZIOSpecDefault:
             agent.put("PATH", "/bin")
             val pinned = SessionLaunch.env(temp, Some("-Xmx32m")) +
               (SessionLaunch.JavaToolOptions -> "-Djava.io.tmpdir=/tmp/pinned")
-            SessionLaunch.install(agent, pinned)
+            agent.put(SessionLaunch.GrokHomeKey, "/home/ambient/.grok")
+            agent.put("GROK_CONFIG", "mcp_servers = {}")
+            agent.put("GROK_CONFIG_PATH", "/home/ambient/.grok/config.toml")
+            agent.put("GROK_WORKSPACE_HOME", "/home/ambient/.grok/workspace")
+            agent.put("GROK_SHARED_DAEMON", "true")
+            agent.put("GROK_CLAUDE_MCPS_ENABLED", "true")
+            agent.put("GROK_CURSOR_MCPS_ENABLED", "true")
+            agent.put("GROK_AUTH_PATH", "/credentials/auth.json")
+            val home = Path.of("/session/isolated-grok")
+            SessionLaunch.installChild(agent, pinned, home)
             val jdk  = Option(agent.get(SessionLaunch.JdkOptions)).getOrElse("")
             val flag = s"""-Djava.io.tmpdir="${temp.text}""""
             assertTrue(
               Option(agent.get(SessionLaunch.TmpDir)).contains(temp.text),
               jdk.endsWith(flag) && jdk.contains("-Xmx32m"),
               Option(agent.get(SessionLaunch.JavaToolOptions)).isEmpty,
+              Option(agent.get(SessionLaunch.GrokHomeKey)).contains(home.toString),
+              !agent.containsKey("GROK_CONFIG"),
+              !agent.containsKey("GROK_CONFIG_PATH"),
+              !agent.containsKey("GROK_WORKSPACE_HOME"),
+              Option(agent.get("GROK_SHARED_DAEMON")).contains("false"),
+              Option(agent.get("GROK_CLAUDE_MCPS_ENABLED")).contains("false"),
+              Option(agent.get("GROK_CURSOR_MCPS_ENABLED")).contains("false"),
+              Option(agent.get("GROK_AUTH_PATH")).contains("/credentials/auth.json"),
               Option(agent.get("PATH")).contains("/bin"),
             )
           }.orDie
@@ -198,7 +215,7 @@ object SessionLaunchSpec extends ZIOSpecDefault:
                     seen.update(dirs => env.get(SessionLaunch.TmpDir).fold(dirs)(dirs :+ _))
                   }
                 }
-            harness <- GrokHarness.build(GrokConfig.cli, Spawner.jdk, dead, sandboxes)
+            harness <- GrokHarness.build(GrokConfig.cli, Spawner.jdk, dead, sandboxes, homes = GrokHomeSpec.stub)
             root    <- workspace("session-launch-sessions")
             _       <- harness.open(root, Ceiling.closed, PermissionPolicy.Closed)
             _       <- harness.open(root, Ceiling.closed, PermissionPolicy.Closed)
@@ -278,7 +295,7 @@ object SessionLaunchSpec extends ZIOSpecDefault:
 
   private def sh(root: Workspace, script: String): ZIO[Scope, HarnessFailure, (Int, String)] =
     for
-      spawned <- ZIO.acquireRelease(Spawner.jdk.spawn("/bin/sh", Chunk("-c", script), root))(_.destroy)
+      spawned <- ZIO.acquireRelease(Spawner.jdk.spawn("/bin/sh", Chunk("-c", script), root, root.path))(_.destroy)
       code    <- spawned.exit
       text    <- ZIO.attemptBlocking(new String(spawned.stdout.readAllBytes(), StandardCharsets.UTF_8)).orDie
     yield (code, text)
@@ -291,7 +308,7 @@ object SessionLaunchSpec extends ZIOSpecDefault:
         mcp: McpPolicy,
         network: NetworkPolicy,
         model: Option[ModelKey] = None,
-        resume: Option[terret.session.SessionId] = None,
+        home: Option[GrokHome.Prepared] = None,
     ): ZIO[Scope, HarnessFailure, RpcPipe] =
       ZIO.fail(HarnessFailure.Protocol(ProtocolFault.Incomplete))
 end SessionLaunchSpec

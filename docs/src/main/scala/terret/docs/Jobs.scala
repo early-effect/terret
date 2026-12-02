@@ -45,12 +45,15 @@ single-use challenge. Retry with the same arguments and an `x-terret-step-up` he
 challenge and assertion. Read-only jobs retain their existing responses. See [Security](security.html)
 for challenge binding and replay protection.
 
-`resume` on `open` is a session id already in the index. An id that is not there is rejected, and
-it is not attached to the caller's workspace. `sessions.json` stores that id, the workspace, the
-effective allow list, the model, and the session MCP grant. The directory is mode 0700 and the file
-is mode 0600. It holds no transcript and no secrets, because Grok stores the conversation. After a
-restart, a CLI run uses `-r` and that id. An ACP run uses `session/load` and that id, and does not
-also pass `--resume`. The grant on that load is the grant stored for the session.
+`resume` on `open` reopens the indexed id on its saved workspace. `sessions.json` stores that id,
+the workspace, the effective allow list, the model, the session MCP grant, and the private history
+identity for a local Grok session. The state directory is mode 0700 and the index is mode 0600.
+Grok stores the conversation separately under `terret.state/grok-history/`.
+
+After a restart, a CLI run uses `-r` with the saved id. An ACP run uses `session/load` with the
+saved id and MCP grant. Both use a new private home backed by the same history. Unknown ids and
+old local rows without an isolated history identity return `BadResume` before launching a child.
+Existing history under `~/.grok` stays where it is.
 
 ## Worktree
 

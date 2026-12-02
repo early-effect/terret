@@ -11,7 +11,7 @@ import terret.mcp.{TerretMcp, ToolSurface}
 import terret.workspace.Workspace
 import zio.json.*
 import zio.json.ast.Json
-import zio.{Chunk, Exit, IO, Promise, Ref, Scope, ZIO, ZLayer}
+import zio.{Chunk, Exit, IO, Ref, Scope, Semaphore, ZIO, ZLayer}
 
 /** Search and call against the workspace `.mcp.json`.
   *
@@ -21,17 +21,20 @@ import zio.{Chunk, Exit, IO, Promise, Ref, Scope, ZIO, ZLayer}
 object ToolRuntime:
   def make(
       config: ProcessConfig,
-      open: ZIO[Scope, FindError, Embedder] = ZIO.service[Embedder].provide(ModelHome.live >>> BgeSmall.layer),
+      open: ZIO[Scope, FindError, Embedder] = (ModelHome.live >>> BgeSmall.layer).build.map(_.get[Embedder]),
   ): ZIO[Scope, Nothing, ToolSurface] =
     for
-      scope <- ZIO.scope
-      slot  <- Ref.make[Option[Promise[FindError, Embedder]]](None)
-    yield Live(config, scope, slot, open)
+      // Reserve the model lifetime before the listener registers its shutdown finalizer.
+      scope  <- ZIO.scopeWith(_.fork)
+      cached <- Ref.make(Option.empty[Embedder])
+      gate   <- Semaphore.make(1)
+    yield Live(config, scope, cached, gate, open)
 
   private final class Live(
       config: ProcessConfig,
       scope: Scope,
-      slot: Ref[Option[Promise[FindError, Embedder]]],
+      cached: Ref[Option[Embedder]],
+      gate: Semaphore,
       open: ZIO[Scope, FindError, Embedder],
   ) extends ToolSurface:
     private val settings = McpClient.Settings(Implementation(TerretMcp.name, config.version))
@@ -83,27 +86,18 @@ object ToolRuntime:
         yield found
       }
 
-    /** One opener. A failure clears the slot so the next find can try again. */
     private def model: IO[FindError, Embedder] =
-      Promise.make[FindError, Embedder].flatMap { created =>
-        slot
-          .modify {
-            case Some(existing) => (Left(existing), Some(existing))
-            case None           => (Right(created), Some(created))
-          }
-          .flatMap {
-            case Left(existing) => existing.await
-            case Right(fresh)   =>
-              scope.extend(open).onExit {
-                case Exit.Success(value) => fresh.succeed(value).unit
-                case Exit.Failure(cause) =>
-                  fresh.failCause(cause) *> slot.update {
-                    case Some(current) if current eq fresh => None
-                    case other                             => other
+      gate.withPermit:
+        cached.get.flatMap:
+          case Some(embedder) => ZIO.succeed(embedder)
+          case None           =>
+            ZIO.uninterruptibleMask: restore =>
+              scope.fork.flatMap: attempt =>
+                restore(attempt.extend(open))
+                  .onExit {
+                    case Exit.Success(embedder) => cached.set(Some(embedder))
+                    case failed                 => attempt.close(failed)
                   }
-              }
-          }
-      }
 
     private def listed(servers: Chunk[McpServer]): IO[FindError, Chunk[ToolRef]] =
       ZIO.foreach(servers)(listOne).map(_.flatten)

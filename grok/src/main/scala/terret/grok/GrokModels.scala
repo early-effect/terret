@@ -3,7 +3,7 @@ package terret.grok
 import terret.model.{CatalogError, ModelCatalog, ModelKey}
 import zio.{Chunk, Config, IO, ZIO, ZLayer}
 
-import java.nio.file.{Files, Path}
+import java.nio.file.{Files, InvalidPathException, Path}
 
 object GrokModels:
   def defaultPath: Path =
@@ -15,9 +15,11 @@ object GrokModels:
 
   def resolve(raw: Option[String]): Either[GrokModelsPathError, Path] =
     raw match
-      case None                       => Right(defaultPath)
-      case Some(text) if text.isEmpty => Left(GrokModelsPathError.Empty)
-      case Some(text)                 => Right(Path.of(text))
+      case None                            => Right(defaultPath)
+      case Some(text) if text.trim.isEmpty => Left(GrokModelsPathError.Empty)
+      case Some(text)                      =>
+        try Right(Path.of(text))
+        catch case _: InvalidPathException => Left(GrokModelsPathError.Invalid)
 
   def layer(file: Path): ZLayer[Any, Nothing, ModelCatalog] =
     ZLayer.succeed(read(file))
@@ -37,4 +39,4 @@ object GrokModels:
 end GrokModels
 
 enum GrokModelsPathError:
-  case Empty
+  case Empty, Invalid

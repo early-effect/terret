@@ -262,13 +262,25 @@ the verification rules.
 
 | Key | Env | Default | Meaning |
 | --- | --- | --- | --- |
-| `grok.config` | `TERRET_GROK_CONFIG` | `user.home` joined with `.grok/config.toml` | The file whose `[model.<name>]` tables name the models `open` may request. An empty path is rejected. A `~` written in the file is not expanded. Nested tables and the `[models]` settings table are not names. The file is read when `open` names a model. |
+| `grok.config` | `TERRET_GROK_CONFIG` | `user.home` joined with `.grok/config.toml` | Source TOML for local Grok launches and model lookup. `[model.<name>]` tables name the models `open` may request. An empty path is rejected. A `~` written in the setting is literal. |
 | `supervisor` | `TERRET_SUPERVISOR` | `none` | `launchd`, `foreground`, or `none`. `none` does not call a service manager. |
 | `launchd.labels` | `TERRET_LAUNCHD_LABELS` | unset | Comma-separated launchd job labels. There is no built-in job label. `launchd` also needs `launchd.plistDir`. |
 | `foreground.command` | | unset | One executable path for the `foreground` supervisor. |
 | `pidFile` | | the default pid path | Written when the server starts. `subscriptions.json` is stored beside it. |
-| `state` | `TERRET_STATE` | the pid file's directory | Absolute directory for `sessions.json`. When omitted, the server uses the pid file's directory. A relative path is rejected, including a pid file with no absolute parent. The directory is created at mode 0700 and the file is mode 0600. Each row is the session id, the workspace, the effective allow list, the model, and the session MCP grant (`narrowed` false keeps the harness grant, `narrowed` true is only those servers). A bad row is skipped. The file holds no transcript and no secrets. |
+| `state` | `TERRET_STATE` | the pid file's directory | Absolute directory for `sessions.json` and the `grok-history/` directory. The state directory is mode 0700 and the index is mode 0600. The index holds the workspace, effective allow list, model, MCP grant, and isolated history identity. A bad row is skipped. |
 | `restart.pace`, `restart.exit`, `restart.port`, `restart.listen` | | 250 ms, 20 s, 20 s, 2 min | Restart waits. |
+
+For `Cli` and `AcpStdio`, Terret reads this TOML when opening a session and writes a mode 0600
+copy in a private `GROK_HOME`. The source must be readable and valid TOML. Terret drops the
+root `mcp_servers` key in every TOML spelling and preserves other settings, including
+`[models]` and `[model.<name>]`. ACP receives the session's granted servers separately.
+The source file stays unchanged. The child uses its inherited authentication environment or
+authentication configured in the source TOML. For a file-backed Grok login, set `GROK_AUTH_PATH`
+on the Terret service to the credential file. Terret never copies the old home's credentials.
+Terret clears inherited `GROK_CONFIG`, `GROK_CONFIG_PATH`, and `GROK_WORKSPACE_HOME`, disables
+shared daemon mode, and turns off Grok's Claude and Cursor MCP compatibility imports for local launches.
+The scoped copy is removed when the session closes; its history stays under `terret.state`.
+`AcpWebSocket` uses the remote server's configuration.
 
 Restart and launchd install steps are on the [Operations](operations.html) page. Milestone and
 activity events are on the [Events](events.html) page.

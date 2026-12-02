@@ -2,7 +2,7 @@ package terret.grok
 
 import terret.config.CommandBudget
 import terret.event.{Event, ToolName, TurnOutcome}
-import terret.harness.{HarnessFailure, ProtocolFault}
+import terret.harness.{HarnessFailure, ProtocolFault, RpcRejection}
 import terret.permission.{Ceiling, PermissionPolicy}
 import terret.workspace.Workspace
 import zio.json.ast.Json
@@ -36,9 +36,9 @@ object AcpTurn:
       case None       => ZIO.fail(HarnessFailure.Protocol(ProtocolFault.Incomplete))
       case Some(json) =>
         ZIO.fromEither(Wire.parse(json)).mapError(HarnessFailure.Protocol(_)).flatMap {
-          case Wire.Ok(got, result) if Wire.sameId(got, expect) => ZIO.succeed(result)
-          case Wire.Err(got, code) if Wire.sameId(got, expect)  =>
-            ZIO.fail(HarnessFailure.Protocol(ProtocolFault.Rejected(code)))
+          case Wire.Ok(got, result) if Wire.sameId(got, expect)  => ZIO.succeed(result)
+          case Wire.Err(got, reason) if Wire.sameId(got, expect) =>
+            ZIO.fail(rejection(reason))
           case Wire.Call(requestId, _, _) =>
             pipe.write(Wire.fail(requestId, Wire.methodNotFound, "Method not found")) *> await(pipe, id)
           case _ => await(pipe, id)
@@ -52,8 +52,7 @@ object AcpTurn:
       scope,
       (requestId, method, params) => answer(pipe, requestId, method, params, scope),
       (result, cancelled) => AcpEvents.stop(result, cancelled).map(outcome => Chunk(Event.TurnFinished(outcome))),
-      code =>
-        Right(Chunk(Event.TurnFinished(TurnOutcome.Failed(HarnessFailure.Protocol(ProtocolFault.Rejected(code)))))),
+      failure => Right(Chunk(Event.TurnFinished(TurnOutcome.Failed(failure)))),
     )
 
   def load(pipe: RpcPipe, expect: Json, scope: Scope): ZStream[Any, HarnessFailure, Event] =
@@ -63,8 +62,11 @@ object AcpTurn:
       scope,
       (requestId, method, params) => answer(pipe, requestId, method, params, scope),
       (_, _) => Right(Chunk.empty),
-      code => Left(HarnessFailure.Protocol(ProtocolFault.Rejected(code))),
+      failure => Left(failure),
     )
+
+  private def rejection(reason: RpcRejection): HarnessFailure =
+    HarnessFailure.Protocol(ProtocolFault.Rejected(reason))
 
   private def answer(
       pipe: RpcPipe,
@@ -138,7 +140,7 @@ object AcpTurn:
       scope: Scope,
       onCall: (Json, String, Json) => IO[HarnessFailure, Chunk[Event]],
       onOk: (Json, Boolean) => Either[ProtocolFault, Chunk[Event]],
-      onErr: Int => Either[HarnessFailure, Chunk[Event]],
+      onErr: HarnessFailure => Either[HarnessFailure, Chunk[Event]],
   ): ZStream[Any, HarnessFailure, Event] =
     ZStream.unwrap {
       Ref.make(false).map { done =>
@@ -161,7 +163,7 @@ object AcpTurn:
       scope: Scope,
       onCall: (Json, String, Json) => IO[HarnessFailure, Chunk[Event]],
       onOk: (Json, Boolean) => Either[ProtocolFault, Chunk[Event]],
-      onErr: Int => Either[HarnessFailure, Chunk[Event]],
+      onErr: HarnessFailure => Either[HarnessFailure, Chunk[Event]],
   ): IO[HarnessFailure, Step] =
     pipe.read.flatMap {
       case None       => ZIO.fail(HarnessFailure.Protocol(ProtocolFault.Incomplete))
@@ -185,10 +187,9 @@ object AcpTurn:
             scope.hostCancel.get.flatMap { cancelled =>
               ZIO.fromEither(onOk(result, cancelled)).mapBoth(HarnessFailure.Protocol(_), Step.Done(_))
             }
-          case Wire.Err(got, code) if Wire.sameId(got, expect) =>
-            ZIO.fromEither(onErr(code)).map(Step.Done(_))
-          case Wire.Ok(_, _)  => ZIO.succeed(Step.Emit(Chunk.empty))
-          case Wire.Err(_, _) => ZIO.succeed(Step.Emit(Chunk.empty))
+          case Wire.Err(got, reason) if Wire.sameId(got, expect) =>
+            ZIO.fromEither(onErr(rejection(reason))).map(Step.Done(_))
+          case Wire.Ok(_, _) | Wire.Err(_, _) => ZIO.succeed(Step.Emit(Chunk.empty))
         }
     }
 

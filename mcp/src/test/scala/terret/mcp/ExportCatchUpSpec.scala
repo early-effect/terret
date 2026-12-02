@@ -7,6 +7,7 @@ import slayer.*
 import terret.Terret
 import terret.config.TerretConfig
 import terret.event.{CallId, Event, PlanStep, ToolCall, ToolName as EventTool, TurnOutcome}
+import terret.harness.{HarnessFailure, ProtocolFault, RpcRejection}
 import terret.hooks.Hooks
 import terret.memory.{InMemory, Script}
 import terret.milestone.{Milestones, Notice}
@@ -63,6 +64,26 @@ object ExportCatchUpSpec extends ZIOSpecDefault:
         )
       }
     },
+    test("status and milestone export carry the ACP rejection code, message, and JSON data") {
+      val data    = Json.Obj("detail" -> Json.Str("model is unavailable"), "retry" -> Json.Bool(false))
+      val message = "Cannot run the prompt"
+      val reason  = RpcRejection.bounded(-32603, message, Some(data))
+      val fault   = HarnessFailure.Protocol(ProtocolFault.Rejected(reason))
+      val source  = Script((_, _) => ZStream(Event.TurnFinished(TurnOutcome.Failed(fault))))
+      val wire    = WireFailure.Protocol(WireFault.Rejected(-32603, message, Some(data.toJson)))
+      val failed  = WireOutcome.Failed(wire)
+      val state   = WireState.Ended(failed)
+      served(Milestones.live, source) { (terret, mcp) =>
+        for
+          id       <- run(terret)
+          status   <- call(mcp, "status", SessionJob(id), 1)
+          exported <- call(mcp, "export", ExportJob(id, milestones = Some(true)), 2)
+        yield assertTrue(
+          structured(status).flatMap(_.as[StatusView]) == Right(StatusView(id, state)),
+          log(exported) == Right(Log(id, Chunk(WireEvent.TurnFinished(failed)), Some(0), state)),
+        )
+      }
+    },
     test("export asks the milestone service, and a miss still reports the tail") {
       served(stubbed[Milestones]) { (terret, mcp) =>
         for
@@ -87,12 +108,12 @@ object ExportCatchUpSpec extends ZIOSpecDefault:
     finished,
   )
 
-  private def served[R <: Milestones](layer: ZLayer[Any, Nothing, R])(
+  private def served[R <: Milestones](layer: ZLayer[Any, Nothing, R], source: Script = script)(
       use: (Terret, Mcp[Env]) => ZIO[R & Env, String, TestResult]
   ) =
     ZIO.scoped {
       for
-        memory <- InMemory.make(script)
+        memory <- InMemory.make(source)
         terret <- Terret.make(memory, TerretConfig.closed, Hooks.identity)
         mcp    <- ZIO.fromEither(TerretMcp.mcp(terret, "test")).mapError(_.toString)
         base   <- (mcp.eventsLayer ++ WebhookTransport.unavailable ++ StepUpSupport.present).build

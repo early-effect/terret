@@ -11,6 +11,7 @@ import java.io.IOException
 import java.nio.charset.StandardCharsets
 import java.nio.file.attribute.PosixFilePermissions
 import java.nio.file.{Files, Path, StandardCopyOption}
+import java.util.UUID
 
 /** What a restart needs to point grok at one session. Grok stores the conversation. */
 final case class SessionRow(
@@ -19,6 +20,7 @@ final case class SessionRow(
     allow: Ceiling,
     model: Option[ModelKey],
     tools: SessionTools,
+    grokHistory: Option[UUID] = None,
 )
 
 enum SessionIndexError:
@@ -60,6 +62,7 @@ object SessionIndex:
       allow: Chunk[String],
       model: Option[String],
       tools: StoredTools,
+      grokHistory: Option[UUID],
   ) derives JsonCodec
 
   private final case class Document(sessions: Chunk[Json]) derives JsonCodec
@@ -196,6 +199,7 @@ object SessionIndex:
       Chunk.fromIterable(Permission.values.filter(row.allow.allow.contains).map(_.productPrefix)),
       row.model.map(_.value),
       tools,
+      row.grokHistory,
     )
 
   private def decoded(entry: Json): Either[RowFault, SessionRow] =
@@ -209,7 +213,7 @@ object SessionIndex:
           case Some("")    => Left(RowFault.Model)
           case Some(value) => Right(Some(ModelKey(value)))
         tools <- toolsOf(found.tools)
-      yield SessionRow(session, workspace, Ceiling(allow), model, tools)
+      yield SessionRow(session, workspace, Ceiling(allow), model, tools, found.grokHistory)
     }
 
   private def toolsOf(tools: StoredTools): Either[RowFault, SessionTools] =
