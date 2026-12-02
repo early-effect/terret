@@ -11,5 +11,5 @@ final case class SessionStatus(session: String, phase: SessionPhase) derives Jso
 final case class SessionStates(sessions: Chunk[SessionStatus]) derives JsonCodec
 
 object SessionStates:
-  val uri = "terret://session-states"
+  val uri      = "terret://session-states"
   val mimeType = "application/json"
