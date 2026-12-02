@@ -11,8 +11,6 @@ import zio.{Chunk, Ref, Scope, UIO, ZIO}
 import java.io.IOException
 import java.nio.charset.StandardCharsets
 import java.nio.file.{Files, InvalidPathException, LinkOption, Path}
-import java.util.HashMap
-
 object SessionLaunchSpec extends ZIOSpecDefault:
   def spec = suite("session launch")(
     test("the launch env pins TMPDIR and JDK_JAVA_OPTIONS to the session temp") {
@@ -78,76 +76,67 @@ object SessionLaunchSpec extends ZIOSpecDefault:
             !lines.contains("""(allow file-write* (subpath "/var/folders"))"""),
           )
     },
-    test("the agent launcher overwrites an inherited temp location") {
-      val temp = AbsPath.from("/session/agent-temp")
-      temp match
-        case Left(_)     => ZIO.succeed(assertTrue(false))
-        case Right(path) =>
-          val env    = SessionLaunch.env(path, Some("-Xmx64m"))
-          val script = """printf '%s\n%s' "$TMPDIR" "$JDK_JAVA_OPTIONS""""
-          ZIO.scoped {
-            workspace("session-launch").flatMap { root =>
-              for
-                parentTmp <- zio.System.env("TMPDIR").orElseSucceed(None)
-                spawned   <- ZIO.acquireRelease(
-                  Spawner.withEnv(ZIO.succeed(env)).spawn("/bin/sh", Chunk("-c", script), root, root.path)
-                )(_.destroy)
-                code <- spawned.exit
-                text <- ZIO
-                  .attemptBlocking(
-                    new String(spawned.stdout.readAllBytes(), StandardCharsets.UTF_8)
-                  )
-                  .orDie
-                lines = text.split("\n", -1)
-              yield assertTrue(
-                code == 0,
-                lines.lift(0).contains(path.text),
-                lines.lift(1) == env.get(SessionLaunch.JdkOptions),
-                lines.lift(0) != parentTmp,
-              )
-            }
-          }
+    test("the agent launcher replaces the inherited temp and appends to inherited JDK options") {
+      writableTemp {
+        ZIO.scoped {
+          val parentTmp = "/session/ambient-temp"
+          val inherited = Map(SessionLaunch.TmpDir -> parentTmp, SessionLaunch.JdkOptions -> "-Xmx64m")
+          val script    = """printf '%s\n%s' "$TMPDIR" "$JDK_JAVA_OPTIONS""""
+          for
+            root     <- workspace("session-launch")
+            launcher <- ZIO.service[ProcessGroupLauncher].provideLayer(SystemPerlProcessGroup.layer)
+            spawner = Spawner.withEnv(launcher, ZIO.succeed(inherited))
+            ran <- sh(spawner, root, script)
+            (code, text) = ran
+            lines        = text.split("\n", -1)
+            temp         = lines.lift(0).filter(_.nonEmpty)
+          yield assertTrue(
+            code == 0,
+            temp.exists(_ != parentTmp),
+            lines.lift(1) == temp.map(path => SessionLaunch.appendJdk(Some("-Xmx64m"), path)),
+          )
+        }
+      }
     },
     test("Terret pins the agent home and temp and removes inherited Grok overlays and JAVA_TOOL_OPTIONS") {
       AbsPath.from("/session/terret-1") match
-        case Left(AbsPathError.NotAbsolute) => ZIO.succeed(assertTrue(false))
-        case Left(AbsPathError.Illegal)     => ZIO.succeed(assertTrue(false))
+        case Left(AbsPathError.NotAbsolute) => assertTrue(false)
+        case Left(AbsPathError.Illegal)     => assertTrue(false)
         case Right(temp)                    =>
-          ZIO.attemptBlocking {
-            val agent = new HashMap[String, String]
-            agent.put(SessionLaunch.TmpDir, "/tmp/agent")
-            agent.put(SessionLaunch.JdkOptions, "-Djava.io.tmpdir=/tmp/agent")
-            agent.put(SessionLaunch.JavaToolOptions, "-Djava.io.tmpdir=/tmp/agent -Xmx1m")
-            agent.put("PATH", "/bin")
-            val pinned = SessionLaunch.env(temp, Some("-Xmx32m")) +
-              (SessionLaunch.JavaToolOptions -> "-Djava.io.tmpdir=/tmp/pinned")
-            agent.put(SessionLaunch.GrokHomeKey, "/home/ambient/.grok")
-            agent.put("GROK_CONFIG", "mcp_servers = {}")
-            agent.put("GROK_CONFIG_PATH", "/home/ambient/.grok/config.toml")
-            agent.put("GROK_WORKSPACE_HOME", "/home/ambient/.grok/workspace")
-            agent.put("GROK_SHARED_DAEMON", "true")
-            agent.put("GROK_CLAUDE_MCPS_ENABLED", "true")
-            agent.put("GROK_CURSOR_MCPS_ENABLED", "true")
-            agent.put("GROK_AUTH_PATH", "/credentials/auth.json")
-            val home = Path.of("/session/isolated-grok")
-            SessionLaunch.installChild(agent, pinned, home)
-            val jdk  = Option(agent.get(SessionLaunch.JdkOptions)).getOrElse("")
-            val flag = s"""-Djava.io.tmpdir="${temp.text}""""
-            assertTrue(
-              Option(agent.get(SessionLaunch.TmpDir)).contains(temp.text),
-              jdk.endsWith(flag) && jdk.contains("-Xmx32m"),
-              Option(agent.get(SessionLaunch.JavaToolOptions)).isEmpty,
-              Option(agent.get(SessionLaunch.GrokHomeKey)).contains(home.toString),
-              !agent.containsKey("GROK_CONFIG"),
-              !agent.containsKey("GROK_CONFIG_PATH"),
-              !agent.containsKey("GROK_WORKSPACE_HOME"),
-              Option(agent.get("GROK_SHARED_DAEMON")).contains("false"),
-              Option(agent.get("GROK_CLAUDE_MCPS_ENABLED")).contains("false"),
-              Option(agent.get("GROK_CURSOR_MCPS_ENABLED")).contains("false"),
-              Option(agent.get("GROK_AUTH_PATH")).contains("/credentials/auth.json"),
-              Option(agent.get("PATH")).contains("/bin"),
-            )
-          }.orDie
+          val inherited = Map(
+            SessionLaunch.TmpDir          -> "/tmp/agent",
+            SessionLaunch.JdkOptions      -> "-Djava.io.tmpdir=/tmp/agent",
+            SessionLaunch.JavaToolOptions -> "-Djava.io.tmpdir=/tmp/agent -Xmx1m",
+            "PATH"                        -> "/bin",
+            SessionLaunch.GrokHomeKey     -> "/home/ambient/.grok",
+            "GROK_CONFIG"                 -> "mcp_servers = {}",
+            "GROK_CONFIG_PATH"            -> "/home/ambient/.grok/config.toml",
+            "GROK_WORKSPACE_HOME"         -> "/home/ambient/.grok/workspace",
+            "GROK_SHARED_DAEMON"          -> "true",
+            "GROK_CLAUDE_MCPS_ENABLED"    -> "true",
+            "GROK_CURSOR_MCPS_ENABLED"    -> "true",
+            "GROK_AUTH_PATH"              -> "/credentials/auth.json",
+          )
+          val pinned = SessionLaunch.env(temp, Some("-Xmx32m")) +
+            (SessionLaunch.JavaToolOptions -> "-Djava.io.tmpdir=/tmp/pinned")
+          val home  = Path.of("/session/isolated-grok")
+          val agent = SessionLaunch.child(inherited, pinned, home)
+          val jdk   = agent.get(SessionLaunch.JdkOptions).getOrElse("")
+          val flag  = s"""-Djava.io.tmpdir="${temp.text}""""
+          assertTrue(
+            agent.get(SessionLaunch.TmpDir).contains(temp.text),
+            jdk.endsWith(flag) && jdk.contains("-Xmx32m"),
+            !agent.contains(SessionLaunch.JavaToolOptions),
+            agent.get(SessionLaunch.GrokHomeKey).contains(home.toString),
+            !agent.contains("GROK_CONFIG"),
+            !agent.contains("GROK_CONFIG_PATH"),
+            !agent.contains("GROK_WORKSPACE_HOME"),
+            agent.get("GROK_SHARED_DAEMON").contains("false"),
+            agent.get("GROK_CLAUDE_MCPS_ENABLED").contains("false"),
+            agent.get("GROK_CURSOR_MCPS_ENABLED").contains("false"),
+            agent.get("GROK_AUTH_PATH").contains("/credentials/auth.json"),
+            agent.get("PATH").contains("/bin"),
+          )
     },
     test("each agent spawn has its own temp directory and no JAVA_TOOL_OPTIONS") {
       writableTemp {
@@ -215,7 +204,8 @@ object SessionLaunchSpec extends ZIOSpecDefault:
                     seen.update(dirs => env.get(SessionLaunch.TmpDir).fold(dirs)(dirs :+ _))
                   }
                 }
-            harness <- GrokHarness.build(GrokConfig.cli, Spawner.jdk, dead, sandboxes, homes = GrokHomeSpec.stub)
+            spawner <- liveSpawner
+            harness <- GrokHarness.build(GrokConfig.cli, spawner, dead, sandboxes, homes = GrokHomeSpec.stub)
             root    <- workspace("session-launch-sessions")
             _       <- harness.open(root, Ceiling.closed, PermissionPolicy.Closed)
             _       <- harness.open(root, Ceiling.closed, PermissionPolicy.Closed)
@@ -293,9 +283,14 @@ object SessionLaunchSpec extends ZIOSpecDefault:
         ZIO.fromEither(Workspace.from(path.toString)).orDieWith(_ => new IllegalArgumentException("workspace"))
       }
 
+  private val liveSpawner = ZIO.service[Spawner].provideLayer(SystemPerlProcessGroup.layer >>> Spawner.layer)
+
   private def sh(root: Workspace, script: String): ZIO[Scope, HarnessFailure, (Int, String)] =
+    liveSpawner.flatMap(sh(_, root, script))
+
+  private def sh(spawner: Spawner, root: Workspace, script: String): ZIO[Scope, HarnessFailure, (Int, String)] =
     for
-      spawned <- ZIO.acquireRelease(Spawner.jdk.spawn("/bin/sh", Chunk("-c", script), root, root.path))(_.destroy)
+      spawned <- ZIO.acquireRelease(spawner.spawn("/bin/sh", Chunk("-c", script), root, root.path))(_.destroy)
       code    <- spawned.exit
       text    <- ZIO.attemptBlocking(new String(spawned.stdout.readAllBytes(), StandardCharsets.UTF_8)).orDie
     yield (code, text)

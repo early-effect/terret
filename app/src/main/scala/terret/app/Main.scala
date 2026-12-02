@@ -1,7 +1,7 @@
 package terret.app
 
 import terret.dsh.DshHarness
-import terret.grok.{GrokHarness, GrokHome, GrokModels, SandboxError}
+import terret.grok.{GrokHarness, GrokHome, GrokModels, SandboxError, Spawner, SystemPerlProcessGroup}
 import terret.harness.Harness
 import terret.milestone.MilestoneGate
 import zio.{ExitCode, Scope, UIO, ZIO, ZIOAppArgs, ZIOAppDefault, ZLayer}
@@ -74,7 +74,8 @@ object Main extends ZIOAppDefault:
   ): ZLayer[Scope, SandboxError, Harness] =
     config.harness match
       case ProcessHarness.Grok(grok) =>
-        (ZLayer.environment[Scope] ++ GrokHome.layer(config.grokConfig, state)) >>> GrokHarness.layer(
+        val spawner = SystemPerlProcessGroup.layer >>> Spawner.layer
+        (ZLayer.environment[Scope] ++ GrokHome.layer(config.grokConfig, state) ++ spawner) >>> GrokHarness.layer(
           grok,
           config.writeRoots,
           config.mcp,

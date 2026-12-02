@@ -273,9 +273,8 @@ the verification rules.
 | `restart.pace`, `restart.exit`, `restart.port`, `restart.listen` | | 250 ms, 20 s, 20 s, 2 min | Restart waits. |
 
 For local `Cli` and `AcpStdio` launches, Terret decodes the source and writes a mode 0600
-`config.toml` in a mode 0700 `GROK_HOME`. Launches on macOS and Linux require system Perl at
-`/usr/bin/perl` with its POSIX module to own the entire child process group. Model lookup reads
-the same typed schema.
+`config.toml` in a mode 0700 `GROK_HOME`. The [Jobs page](jobs.html) describes the local Grok
+lifetime, the process-group launcher, and its system requirements. Model lookup reads the same typed schema.
 Quote names with dots, for example `[model."grok-4.7-bedrock"]`. The catalog comes from
 `[model.<name>]` tables. `[models].default` selects a default independently of catalog membership.
 

@@ -183,8 +183,9 @@ object LiveGrokSpec extends ZIOSpecDefault:
       root <- ZIO
         .fromEither(Workspace.from(dir.toString))
         .orDieWith(_ => new IllegalArgumentException("workspace"))
-      log <- wire.open
-      spawner = tee(Spawner.jdk, log)
+      log   <- wire.open
+      child <- ZIO.service[Spawner].provideLayer(SystemPerlProcessGroup.layer >>> Spawner.layer)
+      spawner = tee(child, log)
       harness <- GrokHarness.make(
         GrokConfig.stdio,
         spawner,
@@ -210,9 +211,10 @@ object LiveGrokSpec extends ZIOSpecDefault:
       root <- ZIO
         .fromEither(Workspace.from(dir.toString))
         .orDieWith(_ => new IllegalArgumentException("workspace"))
-      wire <- WireLog.make(scratch)
-      log  <- wire.open
-      spawner = teeBoth(Spawner.jdk, log)
+      wire  <- WireLog.make(scratch)
+      log   <- wire.open
+      child <- ZIO.service[Spawner].provideLayer(SystemPerlProcessGroup.layer >>> Spawner.layer)
+      spawner = teeBoth(child, log)
       harness <- GrokHarness.make(
         GrokConfig.stdio,
         spawner,

@@ -70,8 +70,9 @@ open with its metadata, journal cursors, and Terret-owned disk history. The next
 preserves the retained journal without appending duplicate history. Loading can fail if the
 saved history is unavailable; Terret never retries a prompt that may already have reached Grok.
 Server shutdown closes all owned scopes. CLI children are scoped to one turn, and WebSocket
-connects to an externally managed server. Neither uses the ACP stdio idle timer. Local launches
-on macOS and Linux require system Perl at `/usr/bin/perl` with its POSIX module.
+connects to an externally managed server. Neither uses the ACP stdio idle timer. The shipped
+local launcher on macOS and Linux uses `/usr/bin/perl` with its POSIX module. Its scope owns the
+process group, so shutdown also cleans up descendants after the worker has exited.
 
 ## Worktree
 

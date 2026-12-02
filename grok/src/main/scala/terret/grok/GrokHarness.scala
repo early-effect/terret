@@ -796,8 +796,8 @@ object GrokHarness:
       root: Option[Workspace] = None,
       budget: CommandBudget = CommandBudget.default,
       worktreeRoot: Option[Path] = None,
-  ): ZLayer[Scope & GrokHome, SandboxError, Harness] =
-    val services = ZLayer.succeed(config) ++ Spawner.layer
+  ): ZLayer[Scope & GrokHome & Spawner, SandboxError, Harness] =
+    val services = ZLayer.succeed(config) ++ ZLayer.service[Spawner]
     (services ++ (services >>> AcpOpen.layer) ++ ZLayer.service[GrokHome]) >>> ZLayer.scoped {
       for
         acp     <- ZIO.service[AcpOpen]

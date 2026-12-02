@@ -1,5 +1,6 @@
 package terret.grok
 
+import slayer.*
 import terret.harness.{HarnessFailure, ProtocolFault}
 import terret.permission.{Ceiling, PermissionPolicy}
 import terret.workspace.Workspace
@@ -8,7 +9,7 @@ import zio.test.*
 
 import java.io.{BufferedReader, IOException, InputStream, InputStreamReader, OutputStream}
 import java.nio.charset.StandardCharsets.UTF_8
-import java.nio.file.Path
+import java.nio.file.{Files, LinkOption, Path}
 import java.util.UUID
 import scala.util.Using
 
@@ -21,8 +22,8 @@ object ProcessGroupSpec extends ZIOSpecDefault:
           unrelated <- ZIO.acquireRelease(
             ZIO.attemptBlocking(new ProcessBuilder("/usr/bin/perl", "-e", "sleep 20").start())
           )(child => ZIO.attemptBlocking(child.destroyForcibly().waitFor()).ignore)
-          spawner = Spawner.withEnv(ZIO.succeed(Map.empty))
-          child <- ZIO.acquireRelease(
+          spawner <- ZIO.service[Spawner].provideLayer(SystemPerlProcessGroup.layer >>> Spawner.layer)
+          child   <- ZIO.acquireRelease(
             spawner.spawn("/usr/bin/perl", Chunk("-e", descendants), root, root.path)
           )(_.destroy)
           reader = new BufferedReader(new InputStreamReader(child.stdout, UTF_8))
@@ -45,30 +46,135 @@ object ProcessGroupSpec extends ZIOSpecDefault:
         )
       }
     },
-    test("a command that cannot be executed still fails during spawn") {
+    test("the Perl launcher gives the worker exactly the requested environment") {
       ZIO.scoped {
+        val environment = Map(
+          "TERRET_FIXTURE"    -> "value with spaces=kept",
+          "LANG"              -> "C",
+          "JAVA_TOOL_OPTIONS" -> "-Xmx64m",
+        )
         for
-          root <- workspace
-          spawner = Spawner.withEnv(ZIO.succeed(Map.empty))
-          result <- ZIO
-            .acquireRelease(
-              spawner.spawn(root.path.resolve("missing-command").toString, Chunk.empty, root, root.path)
-            )(_.destroy)
-            .either
-        yield assertTrue(result == Left(HarnessFailure.Protocol(ProtocolFault.Incomplete)))
+          root     <- workspace
+          launcher <- ZIO.service[ProcessGroupLauncher].provideLayer(SystemPerlProcessGroup.layer)
+          child <- launcher.launch(ProcessGroupLauncher.Request(Argv("/usr/bin/env", Chunk("-0")), root, environment))
+          code  <- child.exit
+          text  <- ZIO.attemptBlocking(new String(child.stdout.readAllBytes(), UTF_8))
+          actual   = text.split('\u0000').toSet
+          expected = environment.iterator.map((key, value) => s"$key=$value").toSet
+        yield assertTrue(code == 0, actual == expected)
       }
     },
-    test("a supervisor that never reports readiness fails scoped acquisition within its deadline") {
+    test("a worker exec failure is reported as a failed start") {
       ZIO.scoped {
         for
+          root     <- workspace
+          launcher <- ZIO.service[ProcessGroupLauncher].provideLayer(SystemPerlProcessGroup.layer)
+          argv = Argv(root.path.resolve("missing-command").toString, Chunk.empty)
+          result <- ZIO.scoped(launcher.launch(ProcessGroupLauncher.Request(argv, root, Map.empty))).either
+        yield assertTrue(result == Left(LaunchError.StartFailed))
+      }
+    },
+    test("a supervisor that never connects times out accepting its control socket") {
+      ZIO.scoped {
+        for
+          root   <- workspace
+          result <- startup("sleep 20;", root)
+        yield assertTrue(result == Left(LaunchError.NotReady))
+      }
+    },
+    test("a connected supervisor that never sends readiness times out reading its control socket") {
+      ZIO.scoped {
+        val script = """|use IO::Socket::UNIX;
+                         |my $s = IO::Socket::UNIX->new(Peer => $ARGV[0]) or die $!;
+                         |open(my $marker, '>', 'connected') or die $!;
+                         |close $marker;
+                         |sysread($s, my $byte, 1);
+                         |""".stripMargin
+        for
+          root      <- workspace
+          result    <- startup(script, root)
+          connected <- ZIO.attemptBlocking(Files.isRegularFile(root.path.resolve("connected")))
+        yield assertTrue(result == Left(LaunchError.NotReady), connected)
+      }
+    },
+    test("interrupting startup releases the connected control socket before the caller scope closes") {
+      ZIO.scoped {
+        val script = """|use IO::Socket::UNIX;
+                         |my $s = IO::Socket::UNIX->new(Peer => $ARGV[0]) or die $!;
+                         |open(my $marker, '>', 'control.tmp') or die $!;
+                         |print $marker $ARGV[0];
+                         |close $marker;
+                         |rename('control.tmp', 'control') or die $!;
+                         |sysread($s, my $byte, 1);
+                         |""".stripMargin
+        for
           root <- workspace
-          spawner = Spawner.withLauncher(
-            "use IO::Socket::UNIX; my $s = IO::Socket::UNIX->new(Peer => $ARGV[0]); " +
-              "sysread($s, my $byte, 1);",
-            250.millis,
-          )
-          result <- ZIO.acquireRelease(spawner.spawn("unused", Chunk.empty, root, root.path))(_.destroy).either
-        yield assertTrue(result == Left(HarnessFailure.Protocol(ProtocolFault.Incomplete)))
+          launcher = SystemPerlProcessGroup.withScript(script, 20.seconds)
+          request  = ProcessGroupLauncher.Request(Argv("unused", Chunk.empty), root, Map.empty)
+          marker   = root.path.resolve("control")
+          fiber <- launcher.launch(request).forkScoped
+          path  <- (ZIO.sleep(10.millis) *> ZIO.attemptBlocking {
+            Option.when(Files.isRegularFile(marker))(Path.of(Files.readString(marker)))
+          }).repeatUntil(_.isDefined).someOrFail(LaunchError.NotReady)
+          exit    <- fiber.interrupt
+          remains <- ZIO.attemptBlocking(Files.exists(path.getParent, LinkOption.NOFOLLOW_LINKS))
+        yield assertTrue(exit.isInterrupted, !remains)
+      }
+    },
+    test("parallel scope cleanup preserves worker status and never substitutes supervisor status") {
+      ZIO.scoped {
+        val script = """|use IO::Socket::UNIX;
+                         |my $s = IO::Socket::UNIX->new(Peer => $ARGV[0]) or die $!;
+                         |syswrite($s, "\x01");
+                         |sysread($s, my $byte, 1);
+                         |syswrite($s, pack('N', $ARGV[2])) if defined $ARGV[2];
+                         |exit 0;
+                         |""".stripMargin
+        val launcher                                     = SystemPerlProcessGroup.withScript(script, 5.seconds)
+        def status(root: Workspace, args: Chunk[String]) =
+          val request = ProcessGroupLauncher.Request(Argv("unused", args), root, Map.empty)
+          Scope.parallel.flatMap(_.use(launcher.launch(request))).flatMap(_.exit.either)
+
+        for
+          root     <- workspace
+          reported <- status(root, Chunk("23"))
+          missing  <- status(root, Chunk.empty)
+        yield assertTrue(reported == Right(23), missing == Left(ProcessGroupExitError.StatusUnavailable))
+      }
+    },
+    test("Spawner.layer gives a stub launcher the isolated request and closes its scope on failure") {
+      ZIO.scoped {
+        (for
+          root     <- workspace
+          spawner  <- ZIO.service[Spawner]
+          seen     <- Ref.make(Option.empty[(ProcessGroupLauncher.Request, Boolean)])
+          released <- Ref.make(0)
+          _        <- stub[ProcessGroupLauncher](_.launch(any[ProcessGroupLauncher.Request])) { request =>
+            val capture = checkTemp(request).flatMap(exists => seen.set(Some((request, exists))))
+            ZIO.acquireRelease(capture)(_ => released.update(_ + 1)) *> ZIO.fail(LaunchError.NotReady)
+          }
+          argv = Argv("fixture-agent", Chunk("--profile", "value with spaces"))
+          home = root.path.resolve("private-grok")
+          result   <- spawner.spawn(argv.command, argv.args, root, home).either
+          observed <- seen.get.someOrFail(HarnessFailure.Protocol(ProtocolFault.Incomplete))
+          (request, existed) = observed
+          remains <- checkTemp(request)
+          closed  <- released.get
+          env  = request.environment
+          temp = env.get(SessionLaunch.TmpDir)
+        yield assertTrue(
+          request.argv == argv,
+          request.workspace == root,
+          env.get(SessionLaunch.GrokHomeKey).contains(home.toString),
+          env.get(SessionLaunch.Tmp) == temp,
+          env.get(SessionLaunch.Temp) == temp,
+          env.get("GROK_SHARED_DAEMON").contains("false"),
+          !env.contains(SessionLaunch.JavaToolOptions),
+          existed,
+          !remains,
+          closed == 1,
+          result == Left(HarnessFailure.Protocol(ProtocolFault.Incomplete)),
+        )).provideSome[Scope](stubbed[ProcessGroupLauncher], Spawner.layer)
       }
     },
     test("explicit ACP pipe close and scope finalization share one physical cleanup") {
@@ -105,6 +211,20 @@ object ProcessGroupSpec extends ZIOSpecDefault:
   ) @@ TestAspect.withLiveClock @@ TestAspect.timeout(10.seconds)
 
   private val workspace = GrokHomeSpec.scratch.flatMap(path => ZIO.fromEither(Workspace.from(path.toString)))
+
+  private def startup(script: String, root: Workspace): UIO[Either[LaunchError, ProcessGroup]] =
+    val launcher = SystemPerlProcessGroup.withScript(script, 500.millis)
+    val request  = ProcessGroupLauncher.Request(Argv("unused", Chunk.empty), root, Map.empty)
+    ZIO.scoped(launcher.launch(request)).either
+
+  private def checkTemp(request: ProcessGroupLauncher.Request): IO[LaunchError, Boolean] =
+    ZIO
+      .attemptBlocking {
+        request.environment
+          .get(SessionLaunch.TmpDir)
+          .exists(path => Files.exists(Path.of(path), LinkOption.NOFOLLOW_LINKS))
+      }
+      .mapError(_ => LaunchError.SetupFailed)
 
   private def pids(line: Option[String]): Option[List[Long]] =
     line.map(_.split(" ").toList).flatMap {

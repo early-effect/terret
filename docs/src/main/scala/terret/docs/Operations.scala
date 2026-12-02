@@ -49,6 +49,13 @@ Use the MCP tool `remove_worktree` to retire a managed checkout. It leaves the b
 stale worktree metadata in the source repository. Terret does not migrate or remove old sibling
 worktrees; manage them separately with Git. See [Jobs](jobs.html#worktree) for the tool inputs.
 
+## Local Grok launcher
+
+The app wires `SystemPerlProcessGroup.layer` into `Spawner.layer` for local Grok launches.
+`Spawner` prepares the isolated environment and owns the launch scope. To embed Terret with a
+native supervisor or a test double, supply a different `ProcessGroupLauncher` layer to
+`Spawner.layer`. The Grok harness and its ACP adapter use the same injected spawner.
+
 ## Documentation
 
 `./histos test` proves the docs. Each page is a Scala program that asserts under the test run

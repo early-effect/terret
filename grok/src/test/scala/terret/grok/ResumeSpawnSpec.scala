@@ -208,23 +208,21 @@ object ResumeSpawnSpec extends ZIOSpecDefault:
       transport: GrokTransport,
       timeout: GrokIdleTimeout = GrokIdleTimeout.default,
   ) =
-    val child = Spawner.withEnv(
-      ZIO.succeed(
-        Map(
-          "GROK_HOME"        -> fixture.workspace.path.resolve("host/.grok").toString,
-          "GROK_CONFIG_PATH" -> fixture.source.toString,
-        )
-      )
+    val inherited = Map(
+      "GROK_HOME"        -> fixture.workspace.path.resolve("host/.grok").toString,
+      "GROK_CONFIG_PATH" -> fixture.source.toString,
     )
-    val spawner: Spawner = new:
-      def spawn(command: String, args: Chunk[String], cwd: Workspace, home: Path) =
-        fixture.calls.update(_ :+ SpawnedAt(args, home)) *> child.spawn(command, args, cwd, home)
     val disk            = GrokHome.live(fixture.source, fixture.state)
     val homes: GrokHome = new:
       def open(history: GrokHome.History) = ZIO.addFinalizer(fixture.released.offer(())) *> disk.open(history)
     for
-      config  <- ZIO.fromEither(GrokConfig.make(fixture.agent.toString, transport, GrokApproval.Ask, None, timeout))
-      index   <- SessionIndex.file(fixture.index)
+      config   <- ZIO.fromEither(GrokConfig.make(fixture.agent.toString, transport, GrokApproval.Ask, None, timeout))
+      index    <- SessionIndex.file(fixture.index)
+      launcher <- ZIO.service[ProcessGroupLauncher].provideLayer(SystemPerlProcessGroup.layer)
+      child   = Spawner.withEnv(launcher, ZIO.succeed(inherited))
+      spawner = new Spawner:
+        def spawn(command: String, args: Chunk[String], cwd: Workspace, home: Path) =
+          fixture.calls.update(_ :+ SpawnedAt(args, home)) *> child.spawn(command, args, cwd, home)
       harness <- GrokHarness.make(
         config,
         spawner,
