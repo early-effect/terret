@@ -35,9 +35,14 @@ object AcpOpen:
           val argv = Launch.stdio(config, policy, ceiling, mcp, network, model)
           for
             prepared <- ZIO.fromOption(home).orElseFail(HarnessFailure.Protocol(ProtocolFault.Incomplete))
-            spawned  <- ZIO.acquireRelease(spawner.spawn(argv.command, argv.args, workspace, prepared.path))(_.destroy)
-            _        <- Spawner.interruptOnClose(Spawner.drain(spawned.stderr))
-            pipe     <- LineRpc.make(LinePipe.streams(spawned.stdout, spawned.stdin), spawned.destroy)
+            opened   <- ZIO.acquireRelease {
+              spawner.spawn(argv.command, argv.args, workspace, prepared.path).flatMap { spawned =>
+                spawned.destroy.memoize.map(stop => (spawned, stop.uninterruptible))
+              }
+            }(_._2)
+            (spawned, stop) = opened
+            _    <- Spawner.interruptOnClose(Spawner.drain(spawned.stderr))
+            pipe <- LineRpc.make(LinePipe.streams(spawned.stdout, spawned.stdin), stop)
           yield pipe
         case GrokTransport.AcpWebSocket =>
           config.bind match

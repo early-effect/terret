@@ -6,7 +6,7 @@ import terret.proc.WritableTmp
 import terret.permission.{Ceiling, Permission, PermissionPolicy}
 import zio.json.*
 import zio.test.*
-import zio.{Chunk, Exit, ZIO}
+import zio.{Chunk, Config, Duration, Exit, ZIO, durationInt}
 
 import java.nio.file.{Files, Path}
 import scala.jdk.CollectionConverters.*
@@ -86,6 +86,48 @@ object ConfigFileSpec extends ZIOSpecDefault:
             _    <- TestSystem.putEnv("TERRET_WORKTREEROOT", envRoot.toString)
             env  <- ConfigFile.loadFrom(Some(path.toString), None, home)
           yield assertTrue(file.process.worktreeRoot.path == fileRoot, env.process.worktreeRoot.path == envRoot)
+        }
+      },
+      test("TERRET_GROK_IDLE_TIMEOUT overrides terret.grok.idleTimeout in the harness config") {
+        withHome { home =>
+          for
+            path <- write(home, "idle.conf", "terret.grok.idleTimeout = 30 seconds\n")
+            file <- ConfigFile.loadFrom(Some(path.toString), None, home)
+            _    <- TestSystem.putEnv("TERRET_GROK_IDLE_TIMEOUT", "2 minutes")
+            env  <- ConfigFile.loadFrom(Some(path.toString), None, home)
+          yield assertTrue(idleTimeoutOf(file).contains(30.seconds), idleTimeoutOf(env).contains(2.minutes))
+        }
+      },
+      test("an invalid Grok idle timeout override fails without exposing the value or falling back to the file") {
+        withHome { home =>
+          val invalid = List("private-duration-value", "", "Inf", "99999999999 days")
+          for
+            path    <- write(home, "idle.conf", "terret.grok.idleTimeout = 30 seconds\n")
+            results <- ZIO.foreach(invalid) { value =>
+              TestSystem.putEnv("TERRET_GROK_IDLE_TIMEOUT", value) *>
+                ConfigFile.loadFrom(Some(path.toString), None, home).either
+            }
+          yield assertTrue(results.forall(_.left.exists {
+            case AppFailure.Process(ProcessError.Config(Config.Error.InvalidData(path, detail))) =>
+              path == Chunk("terret", "grok", "idleTimeout") && detail == "expected a positive finite duration"
+            case _ => false
+          }))
+        }
+      },
+      test("a malformed Grok idle timeout in the file fails startup even with a valid override") {
+        withHome { home =>
+          val invalid = List("[\"private\"]", "{ private = true }", "null", "\"private-duration-value\"")
+          for
+            _       <- TestSystem.putEnv("TERRET_GROK_IDLE_TIMEOUT", "2 minutes")
+            results <- ZIO.foreach(invalid) { value =>
+              for
+                path <- write(home, "idle.conf", s"terret.grok.idleTimeout = $value\n")
+                load <- ConfigFile.loadFrom(Some(path.toString), None, home).exit
+              yield fileError(load).contains(
+                ConfigFileError.Malformed(path, "terret.grok.idleTimeout", "expected a positive finite duration")
+              )
+            }
+          yield assertTrue(results.forall(identity))
         }
       },
       test("TERRET_PASSKEY_MCP_STEP_UP overrides terret.passkey.mcpStepUp") {
@@ -197,6 +239,7 @@ object ConfigFileSpec extends ZIOSpecDefault:
             fileError(flag) == Some(ConfigFileError.Missing(missing.normalize)),
             fileError(env) == Some(ConfigFileError.Missing(missing.normalize)),
             bare.process.policy == PermissionPolicy.Closed,
+            idleTimeoutOf(bare).contains(15.minutes),
             bare.process.mcp == McpPolicy.empty,
             !bare.process.passkey.mcpStepUp,
             bare.process.readRoots.isEmpty,
@@ -243,6 +286,11 @@ object ConfigFileSpec extends ZIOSpecDefault:
     listen match
       case Listen.Http(_, port) => Some(port)
       case Listen.Stdio         => None
+
+  private def idleTimeoutOf(loaded: ConfigFile.Loaded): Option[Duration] =
+    loaded.process.harness match
+      case ProcessHarness.Grok(config) => Some(config.idleTimeout.duration)
+      case ProcessHarness.Dsh(_)       => None
 
   private def fileError(exit: Exit[AppFailure, ConfigFile.Loaded]): Option[ConfigFileError] =
     exit.causeOption.flatMap(_.failureOption).flatMap {

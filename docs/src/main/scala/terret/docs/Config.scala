@@ -105,6 +105,7 @@ terret {
     limit = 4096
   }
   # grok.config = "/absolute/home/.grok/config.toml"
+  grok.idleTimeout = "15 minutes"
   passkey {
     rpId = localhost
     origins = ""
@@ -263,6 +264,7 @@ the verification rules.
 | Key | Env | Default | Meaning |
 | --- | --- | --- | --- |
 | `grok.config` | `TERRET_GROK_CONFIG` | `user.home` joined with `.grok/config.toml` | Source TOML for local Grok launches and model lookup. `[model.<name>]` tables name the models `open` may request. An empty path is rejected. A `~` written in the setting is literal. |
+| `grok.idleTimeout` | `TERRET_GROK_IDLE_TIMEOUT` | `15 minutes` | Positive finite duration for an idle local ACP stdio process. For example, `30 seconds`. Invalid values fail startup. |
 | `supervisor` | `TERRET_SUPERVISOR` | `none` | `launchd`, `foreground`, or `none`. `none` does not call a service manager. |
 | `launchd.labels` | `TERRET_LAUNCHD_LABELS` | unset | Comma-separated launchd job labels. There is no built-in job label. `launchd` also needs `launchd.plistDir`. |
 | `foreground.command` | | unset | One executable path for the `foreground` supervisor. |
@@ -270,8 +272,10 @@ the verification rules.
 | `state` | `TERRET_STATE` | the pid file's directory | Absolute directory for `sessions.json` and the `grok-history/` directory. The state directory is mode 0700 and the index is mode 0600. The index holds the workspace, effective allow list, model, MCP grant, and isolated history identity. A bad row is skipped. |
 | `restart.pace`, `restart.exit`, `restart.port`, `restart.listen` | | 250 ms, 20 s, 20 s, 2 min | Restart waits. |
 
-For `Cli` and `AcpStdio`, Terret decodes the source on each session open and writes a mode
-0600 `config.toml` in a mode 0700 `GROK_HOME`. Model lookup reads the same typed schema.
+For local `Cli` and `AcpStdio` launches, Terret decodes the source and writes a mode 0600
+`config.toml` in a mode 0700 `GROK_HOME`. Launches on macOS and Linux require system Perl at
+`/usr/bin/perl` with its POSIX module to own the entire child process group. Model lookup reads
+the same typed schema.
 Quote names with dots, for example `[model."grok-4.7-bedrock"]`. The catalog comes from
 `[model.<name>]` tables. `[models].default` selects a default independently of catalog membership.
 
@@ -322,9 +326,10 @@ use its inherited authentication environment. For a file-backed Grok login, set
 `GROK_AUTH_PATH` on the Terret service to the credential file. Terret never copies the old home's
 credentials. Terret clears inherited `GROK_CONFIG`, `GROK_CONFIG_PATH`, and `GROK_WORKSPACE_HOME`,
 disables shared daemon mode, and turns off Grok's Claude and Cursor MCP compatibility imports for
-local launches. The launch home is removed when the session closes. Session history persists
-under `terret.state/grok-history/` and is available on resume. `AcpWebSocket` uses the remote
-server's own configuration and does not create a local launch home.
+local launches. The private launch home is removed when its process scope closes, including at
+ACP stdio idle expiry. Session history persists under `terret.state/grok-history/` and is available
+on resume. `AcpWebSocket` uses the remote server's own configuration and does not create a local
+launch home. See [Jobs](jobs.html) for the session lifecycle.
 
 Restart and launchd install steps are on the [Operations](operations.html) page. Milestone and
 activity events are on the [Events](events.html) page.

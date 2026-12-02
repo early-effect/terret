@@ -10,7 +10,7 @@ import terret.prompt.Prompt
 import terret.session.{SessionId, SessionIndex, SessionRow}
 import terret.workspace.Workspace
 import zio.test.*
-import zio.{Chunk, Ref, ZIO, durationInt}
+import zio.{Chunk, Queue, Ref, ZIO, durationInt}
 
 import java.nio.file.attribute.PosixFilePermissions
 import java.nio.file.{Files, Path}
@@ -18,6 +18,39 @@ object ResumeSpawnSpec extends ZIOSpecDefault:
   def spec = suite("resume spawn")(
     restart(GrokTransport.Cli),
     restart(GrokTransport.AcpStdio),
+    test("idle ACP replay and run reopen disk history in fresh processes without moving old cursors") {
+      ZIO.scoped {
+        for
+          fixture  <- setup
+          timeout  <- ZIO.fromEither(GrokIdleTimeout.from(1.second))
+          terret   <- server(fixture, GrokTransport.AcpStdio, timeout)
+          session  <- terret.open(fixture.workspace, tools = SessionTools.refused)
+          initial  <- terret.run(session.id, Prompt("first")).runCollect
+          before   <- terret.page(session.id, None)
+          _        <- fixture.released.take
+          first    <- fixture.calls.get
+          replayed <- terret.resume(session.id).runCollect
+          retained <- terret.page(session.id, None)
+          second   <- fixture.calls.get
+          _        <- fixture.released.take
+          next     <- terret.run(session.id, Prompt("continue")).runCollect
+          after    <- terret.page(session.id, before.cursor)
+          _        <- terret.shutdown
+          all      <- fixture.calls.get
+          gone     <- ZIO.attemptBlocking(all.forall(call => !Files.exists(call.home))).orDie
+        yield assertTrue(
+          initial == Chunk(Event.Assistant("memory from first turn"), Event.TurnFinished(TurnOutcome.Completed)),
+          replayed == initial,
+          retained == before,
+          next == initial,
+          after.events.map(_.event) == next,
+          first.size == 1,
+          second.size == 2,
+          all.map(_.home).distinct.size == 3,
+          gone,
+        )
+      }
+    } @@ TestAspect.withLiveClock @@ TestAspect.timeout(15.seconds),
     test("an ACP child that fails the handshake leaves no private launch home") {
       ZIO.scoped {
         for
@@ -140,6 +173,7 @@ object ResumeSpawnSpec extends ZIOSpecDefault:
       agent: Path,
       legacy: Path,
       calls: Ref[Chunk[SpawnedAt]],
+      released: Queue[Unit],
   ):
     def index: Path = state.resolve(SessionIndex.FileName)
 
@@ -166,9 +200,14 @@ object ResumeSpawnSpec extends ZIOSpecDefault:
       (source, executable, legacy) = fixture
       workspace <- ZIO.fromEither(Workspace.from(root.toString))
       calls     <- Ref.make(Chunk.empty[SpawnedAt])
-    yield Fixture(workspace, root.resolve("state"), source, executable, legacy, calls)
+      released  <- Queue.unbounded[Unit]
+    yield Fixture(workspace, root.resolve("state"), source, executable, legacy, calls, released)
 
-  private def server(fixture: Fixture, transport: GrokTransport) =
+  private def server(
+      fixture: Fixture,
+      transport: GrokTransport,
+      timeout: GrokIdleTimeout = GrokIdleTimeout.default,
+  ) =
     val child = Spawner.withEnv(
       ZIO.succeed(
         Map(
@@ -180,9 +219,11 @@ object ResumeSpawnSpec extends ZIOSpecDefault:
     val spawner: Spawner = new:
       def spawn(command: String, args: Chunk[String], cwd: Workspace, home: Path) =
         fixture.calls.update(_ :+ SpawnedAt(args, home)) *> child.spawn(command, args, cwd, home)
-    val homes = GrokHome.live(fixture.source, fixture.state)
+    val disk            = GrokHome.live(fixture.source, fixture.state)
+    val homes: GrokHome = new:
+      def open(history: GrokHome.History) = ZIO.addFinalizer(fixture.released.offer(())) *> disk.open(history)
     for
-      config  <- ZIO.fromEither(GrokConfig.make(fixture.agent.toString, transport, GrokApproval.Ask, None))
+      config  <- ZIO.fromEither(GrokConfig.make(fixture.agent.toString, transport, GrokApproval.Ask, None, timeout))
       index   <- SessionIndex.file(fixture.index)
       harness <- GrokHarness.make(
         config,
@@ -242,13 +283,11 @@ object ResumeSpawnSpec extends ZIOSpecDefault:
        |    *'"method":"session/load"'*'"sessionId":"disk-fixture"'*)
        |      read_memory
        |      restored=yes
+       |      printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"disk-fixture","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"memory from first turn"}}}}'
        |      printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{}}' ;;
        |    *'"method":"session/prompt"'*)
-       |      if [ "${restored-}" = yes ]; then
-       |        printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"disk-fixture","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"memory from first turn"}}}}'
-       |      else
-       |        write_memory
-       |      fi
+       |      if [ "${restored-}" != yes ]; then write_memory; fi
+       |      printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"disk-fixture","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"memory from first turn"}}}}'
        |      printf '%s\n' '{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}' ;;
        |    *'"method":"session/cancel"'*) exit 0 ;;
        |  esac

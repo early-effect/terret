@@ -5,7 +5,7 @@ import terret.harness.{HarnessFailure, ProtocolFault}
 import zio.json.*
 import zio.json.ast.Json
 import zio.stm.{STM, TPromise, TQueue}
-import zio.{IO, Scope, Task, UIO, ZIO}
+import zio.{IO, Promise, Queue, Scope, Task, UIO, ZIO}
 
 trait RpcPipe:
   def read: IO[HarnessFailure, Option[Json]]
@@ -29,7 +29,22 @@ end LineRpc
 
 object LineRpc:
   def make(pipe: LinePipe, shutdown: UIO[Unit]): ZIO[Scope, Nothing, RpcPipe] =
-    buffered(pipe).map(LineRpc(_, shutdown))
+    for
+      input  <- buffered(pipe)
+      writes <- Queue.bounded[(String, Promise[Throwable, Unit])](1)
+      _      <- Spawner.interruptOnClose {
+        writes.take.flatMap { (line, result) => pipe.writeLine(line).intoPromise(result) }.forever
+      }
+    yield LineRpc(
+      new LinePipe:
+        def readLine: Task[Option[String]] = input.readLine
+
+        // The process may stop reading stdin. Interrupt the caller's wait before scope cleanup releases the writer.
+        def writeLine(line: String): Task[Unit] =
+          Promise.make[Throwable, Unit].flatMap(result => writes.offer(line -> result) *> result.await)
+      ,
+      shutdown,
+    )
 
   // The blocking reader exits when the child is destroyed. A turn can interrupt its queue take first.
   private[grok] def buffered(pipe: LinePipe): ZIO[Scope, Nothing, LinePipe] =

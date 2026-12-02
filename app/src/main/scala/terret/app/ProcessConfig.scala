@@ -12,6 +12,7 @@ import terret.grok.{
   GrokApproval,
   GrokConfig,
   GrokConfigError,
+  GrokIdleTimeout,
   GrokModels,
   GrokModelsPathError,
   GrokTransport,
@@ -170,6 +171,11 @@ object ProcessConfig:
       EventRaw(verification, floor, default, cap)
     }
 
+  private final case class GrokRaw(config: Option[String], idleTimeout: GrokIdleTimeout)
+
+  private val grokRaw: Config[GrokRaw] =
+    (GrokModels.config ++ GrokIdleTimeout.config).map { (config, idleTimeout) => GrokRaw(config, idleTimeout) }
+
   val raw: Config[Raw] =
     (
       Config.string("listen").withDefault("http") ++
@@ -191,7 +197,7 @@ object ProcessConfig:
         optInRaw ++
         eventRaw ++
         boundRaw ++
-        GrokModels.config ++
+        grokRaw ++
         passkeyRaw ++ WatchAuthSettings.raw
     ).nested("terret").map {
       (
@@ -214,7 +220,7 @@ object ProcessConfig:
           optIn,
           events,
           bound,
-          grokConfig,
+          grok,
           passkey,
           watchAuth,
       ) =>
@@ -253,7 +259,8 @@ object ProcessConfig:
           bound.audience,
           bound.owner,
           bound.port,
-          grokConfig,
+          grok.config,
+          grokIdleTimeout = grok.idleTimeout,
           commandTimeout = bound.commandTimeout,
           commandStall = bound.commandStall,
           commandProgress = bound.commandProgress,
@@ -466,7 +473,7 @@ object ProcessConfig:
           transport <- transportOf(raw.transport, approval, policy)
           bind      <- bindOf(transport, raw.bindHost, raw.bindPort, raw.bindSecret)
           config    <- GrokConfig
-            .make(raw.command.getOrElse("grok"), transport, approval, bind)
+            .make(raw.command.getOrElse("grok"), transport, approval, bind, idleTimeout = raw.grokIdleTimeout)
             .left
             .map(ProcessError.Grok(_))
         yield config
@@ -599,6 +606,7 @@ object ProcessConfig:
       worktreeRoot: Option[String] = None,
       watchAuth: WatchAuthSettings.Raw = WatchAuthSettings.Raw(),
       passkeyMcpStepUp: Boolean = PasskeySettings.closed.mcpStepUp,
+      grokIdleTimeout: GrokIdleTimeout = GrokIdleTimeout.default,
   )
 
   private def grantsOf(raw: Option[String]): Either[ProcessError, McpPolicy] =

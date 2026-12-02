@@ -153,7 +153,7 @@ object CliHarnessSpec extends ZIOSpecDefault:
         )
       }
     },
-    test("a cancelled end line is a permission denial unless terret cancelled") {
+    test("cancelling an idle session cannot change the next turn's permission denial") {
       ZIO.scoped {
         for
           calls   <- Ref.make(Chunk.empty[SpawnCall])
@@ -164,12 +164,12 @@ object CliHarnessSpec extends ZIOSpecDefault:
             sandbox = ShellSandbox.missing,
             homes = GrokHomeSpec.stub,
           )
-          root      <- workspace
-          denied    <- harness.open(root, Ceiling.closed, PermissionPolicy.Closed)
-          stopped   <- harness.prompt(denied, Prompt("go")).runCollect
-          hosted    <- harness.open(root, Ceiling.closed, PermissionPolicy.Closed)
-          _         <- harness.cancel(hosted)
-          cancelled <- harness.prompt(hosted, Prompt("go")).runCollect
+          root            <- workspace
+          denied          <- harness.open(root, Ceiling.closed, PermissionPolicy.Closed)
+          stopped         <- harness.prompt(denied, Prompt("go")).runCollect
+          hosted          <- harness.open(root, Ceiling.closed, PermissionPolicy.Closed)
+          _               <- harness.cancel(hosted)
+          afterIdleCancel <- harness.prompt(hosted, Prompt("go")).runCollect
         yield assertTrue(
           stopped == Chunk(
             Event.ToolStarted(
@@ -181,14 +181,7 @@ object CliHarnessSpec extends ZIOSpecDefault:
             ),
             Event.TurnFinished(TurnOutcome.Failed(HarnessFailure.Protocol(ProtocolFault.PermissionDenied))),
           ),
-          cancelled.exists {
-            case Event.TurnFinished(TurnOutcome.Cancelled) => true
-            case _                                         => false
-          },
-          !cancelled.exists {
-            case Event.TurnFinished(TurnOutcome.Failed(_)) => true
-            case _                                         => false
-          },
+          afterIdleCancel == stopped,
         )
       }
     },

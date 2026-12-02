@@ -15,7 +15,7 @@ import zio.{Chunk, IO, Ref, Scope, ZIO}
 
 object ShutdownSpec extends ZIOSpecDefault:
   def spec = suite("shutdown")(
-    test("shutdown cancels the session and then closes the ACP child") {
+    test("shutdown closes the idle ACP child without cancelling a turn") {
       ZIO.scoped {
         (for
           pipe    <- ZIO.service[RpcPipe]
@@ -34,7 +34,7 @@ object ShutdownSpec extends ZIOSpecDefault:
               any[Option[GrokHome.Prepared]],
             )
           ) { (_, _, _, _, _, _, _) =>
-            ZIO.succeed(pipe)
+            ZIO.acquireRelease(ZIO.succeed(pipe))(_.close)
           }
           _       <- stub[RpcPipe](_.read)(pull(pending))
           _       <- stub[RpcPipe](_.write(any[Json]))(json => record(trace, json))
@@ -46,9 +46,7 @@ object ShutdownSpec extends ZIOSpecDefault:
           _      <- terret.open(root)
           _      <- terret.shutdown
           seen   <- trace.get
-          cancelAt = seen.indexOf("session/cancel")
-          closeAt  = seen.indexOf("close")
-        yield assertTrue(cancelAt >= 0, closeAt > cancelAt))
+        yield assertTrue(seen == Chunk("initialize", "session/new", "close")))
           .provideSome[Scope](stubbed[RpcPipe], stubbed[AcpOpen], stubbed[Spawner])
       }
     },

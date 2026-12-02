@@ -50,10 +50,28 @@ the workspace, the effective allow list, the model, the session MCP grant, and t
 identity for a local Grok session. The state directory is mode 0700 and the index is mode 0600.
 Grok stores the conversation separately under `terret.state/grok-history/`.
 
-After a restart, a CLI run uses `-r` with the saved id. An ACP run uses `session/load` with the
-saved id and MCP grant. Both use a new private home backed by the same history. Unknown ids and
-old local rows without an isolated history identity return `BadResume` before launching a child.
-Existing history under `~/.grok` stays where it is.
+Indexed `open(resume = ...)` attaches saved metadata. The next CLI `run` uses `-r` with the saved
+id. The next local ACP `run` or explicit `resume` loads that id and its MCP grant in a fresh
+private home backed by the same history. Unknown ids and old local rows without an isolated
+history identity return `BadResume` before launching a child. Existing history under `~/.grok`
+stays where it is.
+
+## Local Grok lifetime
+
+Each local ACP stdio process and its owned process group have a scope. The idle timer starts
+when `open` finishes creating the ACP session, including sessions that never receive a prompt.
+An active turn stays alive through permission handling and journal flush. A full new interval
+starts after the producer finishes. Configure the interval with
+[`terret.grok.idleTimeout`](config.html), which defaults to 15 minutes.
+
+Expiry closes the process group and removes its private launch home. The logical session stays
+open with its metadata, journal cursors, and Terret-owned disk history. The next `run` or explicit
+`resume` launches a fresh child and sends `session/load` for the original ACP session. Replay
+preserves the retained journal without appending duplicate history. Loading can fail if the
+saved history is unavailable; Terret never retries a prompt that may already have reached Grok.
+Server shutdown closes all owned scopes. CLI children are scoped to one turn, and WebSocket
+connects to an externally managed server. Neither uses the ACP stdio idle timer. Local launches
+on macOS and Linux require system Perl at `/usr/bin/perl` with its POSIX module.
 
 ## Worktree
 
