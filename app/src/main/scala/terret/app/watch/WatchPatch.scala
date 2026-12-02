@@ -20,12 +20,18 @@ object WatchPatch:
   val Modes: Set[String]    = Set("outer", "inner", "replace", "append", "prepend", "before", "after", "remove")
 
   def elements(html: String, index: Long): ServerSentEvent =
-    // A raw newline ends the field. Each line of the feed is its own `elements` field so the client can join them back.
+    patch("#feed", html, "useViewTransition true\n", Some(SseField.of(index)))
+
+  private[watch] def approvals(html: String): ServerSentEvent =
+    patch("#mcp-approvals", html, "", None)
+
+  private def patch(selector: String, html: String, transition: String, id: Option[SseField]): ServerSentEvent =
+    // A raw newline ends the field. The client joins the `elements` lines back into one fragment.
     val body = html.split("\n", -1).map(line => s"elements $line").mkString("\n")
     ServerSentEvent(
-      data = s"selector #feed\nmode outer\nuseViewTransition true\n$body",
+      data = s"selector $selector\nmode outer\n$transition$body",
       event = Some(SseField("datastar-patch-elements")),
-      id = Some(SseField.of(index)),
+      id = id,
     )
 
   def signals(follow: String): ServerSentEvent =

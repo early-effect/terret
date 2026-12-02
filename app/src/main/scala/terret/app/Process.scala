@@ -4,9 +4,9 @@ import heddle.Server
 import heddle.client.Client
 import heddle.crypto.{Digest, P256}
 import heddle.http.Response
-import heddle.mcp.approval.{ChallengeStore, StepUp}
+import heddle.mcp.approval.{ChallengeStore, StepUp, WebAuthnVerifier}
 import heddle.mcp.events.{Events, StoreError, SubscriptionStore, WebhookTransport}
-import heddle.oauth.passkey.{PasskeyPolicy, PasskeyStoreError, Passkeys}
+import heddle.oauth.passkey.{PasskeyPolicy, PasskeyStoreError, Passkeys, UserVerification}
 import heddle.route.Routes
 import heddle.server.Port
 import terret.Terret
@@ -22,6 +22,7 @@ import terret.app.watch.{
   PasskeyEnrollment,
   PasskeyLogin,
   Steer,
+  WatchApprovals,
   WatchAuth,
   WatchBootstrap,
   WatchEnrollment,
@@ -30,7 +31,7 @@ import terret.app.watch.{
   WatchStreams,
 }
 import terret.github.Gh
-import terret.mcp.{EventKeep, EventsKey, HttpStepUp, MilestoneEvents, Served, TerretMcp}
+import terret.mcp.{EventKeep, EventsKey, HttpStepUp, McpApprovalQueue, MilestoneEvents, Served, TerretMcp}
 import terret.milestone.{MilestoneGate, Milestones}
 import zio.{Chunk, Scope, UIO, ULayer, ZIO, ZLayer}
 
@@ -61,6 +62,7 @@ object Process:
                 port,
                 config,
                 key,
+                prepared.approvals,
               ) *> ZIO.never
       // Join the turn while this scope is still open. Joining a fiber forked into the
       // scope from that scope's finalizer waits forever.
@@ -81,7 +83,7 @@ object Process:
           prepared <- assemble(config, harness, gate)
           key      <- ZIO.fromEither(prepared.key.toRight(ProcessError.KeyMissing))
           server   <- armed(prepared.served, prepared.terret, gate, config)(
-            http(prepared.served, prepared.terret, host, port, config, key)
+            http(prepared.served, prepared.terret, host, port, config, key, prepared.approvals)
           )
         yield server
 
@@ -92,6 +94,7 @@ object Process:
       port: Int,
       config: ProcessConfig,
       key: EventsKey,
+      approvals: Option[McpApprovalQueue],
   ): ZIO[Gate & Scope, ProcessError, Server] =
     for
       local <- bind(Ingress.local(served.routes, key), host, port)
@@ -102,15 +105,25 @@ object Process:
           steer      <- Steer.make(terret, Chunk.from(config.root))
           enrollment <- ZIO.service[PasskeyEnrollment]
           browser    <- browserLogin(config.watchAuth, enrollment)
+          decisions  <- ZIO.foreach(approvals) { queue =>
+            val policy = enrollment.policy.copy(userVerification = UserVerification.Required)
+            val layer  = ZLayer.make[WebAuthnVerifier](
+              Digest.live,
+              P256.live,
+              ZLayer.succeed(enrollment.store),
+              Passkeys.verifier(policy),
+            )
+            ZIO.service[WebAuthnVerifier].provide(layer).map(WatchApprovals(queue, policy.rpId, _))
+          }
           (login, setup) = browser
           auth           = WatchAuth(config.access.nonEmpty, login, csrf, enrollment.policy.origins)
           routes         = HttpStepUp.watch(
-            WatchRoutes.routes(terret, streams, steer, csrf, enrollment.state),
+            WatchRoutes.routes(terret, streams, steer, csrf, enrollment.state, approvals),
             enrollment.policy,
-          ) ++
-            WatchEnrollment.routes(enrollment, csrf)
+          ) ++ WatchEnrollment.routes(enrollment, csrf)
+          watch = decisions.fold(routes)(controls => routes ++ controls.routes(streams, csrf))
           _ <- bind(
-            Ingress.tunnel(served.routes, routes, WatchRoutes.assets, key, auth),
+            Ingress.tunnel(served.routes, watch, WatchRoutes.assets, key, auth),
             AccessConfig.TunnelHost,
             watchPort,
           )
@@ -191,6 +204,9 @@ object Process:
       removalAccess = config.listen match
         case Listen.Stdio   => TerretMcp.RemovalAccess.TrustedStdio
         case _: Listen.Http => TerretMcp.RemovalAccess.RequireKey
+      approvals <- ZIO.foreach(approvalOrigin(config)) { origin =>
+        McpApprovalQueue.make(config.passkey.approvalTimeout, s"${origin.value}/watch")
+      }
       served <- ZIO
         .fromEither(
           TerretMcp.served(
@@ -203,10 +219,21 @@ object Process:
             config.gh,
             removalAccess = removalAccess,
             mcpStepUp = config.passkey.mcpStepUp,
+            approvals = approvals,
           )
         )
         .mapError(ProcessError.Mcp(_))
-    yield Prepared(served, terret, key)
+    yield Prepared(served, terret, key, approvals)
+
+  private def approvalOrigin(config: ProcessConfig): Option[WatchOrigin] =
+    config.listen match
+      case Listen.Http(_, _) if config.passkey.mcpStepUp && config.watchAuth.listener(config.access).nonEmpty =>
+        val policy        = config.passkey
+        val accessOrigins =
+          config.access.toList.flatMap(_ => policy.origins.toList.sorted.flatMap(WatchOrigin.from(_).toOption))
+        (config.watchAuth.origin.toList ++ accessOrigins)
+          .find(origin => policy.origins.contains(origin.value) && origin.acceptsRpId(policy.rpId))
+      case Listen.Http(_, _) | Listen.Stdio => None
 
   /** Stdio with a source still reads it, so a world-readable file fails before the pipe opens. */
   private def loadKey(config: ProcessConfig): ZIO[Any, ProcessError, Option[EventsKey]] =
@@ -289,5 +316,6 @@ object Process:
       served: Served,
       terret: Terret,
       key: Option[EventsKey],
+      approvals: Option[McpApprovalQueue],
   )
 end Process

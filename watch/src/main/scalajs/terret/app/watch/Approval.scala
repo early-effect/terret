@@ -24,7 +24,16 @@ private[watch] enum ApprovalError:
     case UnsafeTarget => "The watch action or destination is not allowed."
 end ApprovalError
 
-private[watch] final case class Submission(url: String, body: String, form: HTMLFormElement)
+private[watch] final case class Submission(
+    url: String,
+    body: String,
+    form: HTMLFormElement,
+    action: SubmissionAction = SubmissionAction.Steer,
+)
+
+private[watch] enum SubmissionAction:
+  case Steer, ApproveMcp, DenyMcp
+
 private[watch] enum Verification(val wire: String):
   case Required  extends Verification("required")
   case Preferred extends Verification("preferred")
@@ -77,16 +86,39 @@ private[watch] final class Approval(browser: BrowserPorts):
   import Approval.*
 
   def submit(request: Submission, open: () => Boolean): IO[ApprovalError, Unit] =
+    request.action match
+      case SubmissionAction.Steer      => steer(request, open)
+      case SubmissionAction.ApproveMcp => approveMcp(request, open)
+      case SubmissionAction.DenyMcp    =>
+        post(request.url, request.body, None, open).flatMap(requireOk)
+
+  private def approveMcp(request: Submission, open: () => Boolean): IO[ApprovalError, Unit] =
     for
-      supported <- ZIO.attempt(browser.supported).mapError(_ => ApprovalError.Unsupported)
-      _         <- ZIO.fail(ApprovalError.Unsupported).unless(supported)
-      initial   <- post(request.url, request.body, None, open)
-      _         <- ZIO.fail(ApprovalError.Refused).unless(initial.status == 403)
-      approved  <- retry(request.url, request.body, initial.body, open)
-      _         <- ZIO.fail(refusal(approved.body)).unless(approved.status == 200)
-      location  <- decodeLocation(approved.body, request.url)
-      _         <- active(open)
-      _         <- ZIO.attempt(if open() then browser.navigate(location)).mapError(_ => ApprovalError.Network)
+      _       <- supported
+      initial <- post(request.url, request.body, None, open)
+      _       <- ZIO.fail(refusal(initial.body)).unless(initial.status == 403)
+      signed  <- assertAndPost(request.url, request.body, initial.body, open, Vector.empty, ChallengeUse.Mcp)
+      _       <- requireOk(signed)
+    yield ()
+
+  private def requireOk(reply: Reply): IO[ApprovalError, Unit] =
+    ZIO.fail(refusal(reply.body)).unless(reply.status == 200).unit
+
+  private def supported: IO[ApprovalError, Unit] =
+    ZIO.attempt(browser.supported).mapError(_ => ApprovalError.Unsupported).flatMap { available =>
+      ZIO.fail(ApprovalError.Unsupported).unless(available).unit
+    }
+
+  private def steer(request: Submission, open: () => Boolean): IO[ApprovalError, Unit] =
+    for
+      _        <- supported
+      initial  <- post(request.url, request.body, None, open)
+      _        <- ZIO.fail(ApprovalError.Refused).unless(initial.status == 403)
+      approved <- retry(request.url, request.body, initial.body, open)
+      _        <- ZIO.fail(refusal(approved.body)).unless(approved.status == 200)
+      location <- decodeLocation(approved.body, request.url)
+      _        <- active(open)
+      _        <- ZIO.attempt(if open() then browser.navigate(location)).mapError(_ => ApprovalError.Network)
     yield ()
 
   def retry(
@@ -96,10 +128,18 @@ private[watch] final class Approval(browser: BrowserPorts):
       open: () => Boolean,
       allowed: Vector[Vector[Byte]] = Vector.empty,
   ): IO[ApprovalError, Reply] =
+    supported *> assertAndPost(url, body, challengeBody, open, allowed, ChallengeUse.Mutation)
+
+  private def assertAndPost(
+      url: String,
+      body: String,
+      challengeBody: String,
+      open: () => Boolean,
+      allowed: Vector[Vector[Byte]],
+      use: ChallengeUse,
+  ): IO[ApprovalError, Reply] =
     for
-      supported <- ZIO.attempt(browser.supported).mapError(_ => ApprovalError.Unsupported)
-      _         <- ZIO.fail(ApprovalError.Unsupported).unless(supported)
-      challenge <- decodeChallenge(challengeBody)
+      challenge <- decodeChallenge(challengeBody, use)
       _         <- fresh(challenge)
       assertion <- credential(challenge, open, allowed)
       _         <- fresh(challenge)
@@ -112,8 +152,7 @@ private[watch] final class Approval(browser: BrowserPorts):
       fields.foreach((name, value) => params.append(name, value))
       params.toString
     for
-      supported <- ZIO.attempt(browser.supported).mapError(_ => ApprovalError.Unsupported)
-      _         <- ZIO.fail(ApprovalError.Unsupported).unless(supported)
+      _         <- supported
       started   <- post("/watch/login/begin", body("csrf" -> csrf), None, open)
       _         <- ZIO.fail(ApprovalError.Refused).unless(started.status == 200)
       challenge <- decodeChallenge(started.body, ChallengeUse.Login)
@@ -203,7 +242,16 @@ private[watch] object Approval:
   private val page     = s"/watch(?:/$segment)?".r
   private val uuid     = "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}".r
 
-  def action(raw: String, base: String): Option[String]      = safeUrl(raw, base, mutation)
+  private val approve = s"/watch/mcp/approvals/${uuid.regex}/approve".r
+  private val deny    = s"/watch/mcp/approvals/${uuid.regex}/deny".r
+
+  private def target(raw: String, base: String): Option[(String, SubmissionAction)] =
+    safeUrl(raw, base, mutation)
+      .map(_ -> SubmissionAction.Steer)
+      .orElse(safeUrl(raw, base, approve).map(_ -> SubmissionAction.ApproveMcp))
+      .orElse(safeUrl(raw, base, deny).map(_ -> SubmissionAction.DenyMcp))
+
+  def action(raw: String, base: String): Option[String]      = target(raw, base).map(_._1)
   def destination(raw: String, base: String): Option[String] = safeUrl(raw, base, page)
 
   private def lexicalUrl(raw: String): Boolean =
@@ -223,22 +271,23 @@ private[watch] object Approval:
       .flatten
 
   def snapshot(form: HTMLFormElement, submitter: Option[HTMLElement], base: String): Either[ApprovalError, Submission] =
-    val target  = submitter.flatMap(_.getAttribute("formaction")).getOrElse(form.getAttribute("action").getOrElse(base))
+    val raw     = submitter.flatMap(_.getAttribute("formaction")).getOrElse(form.getAttribute("action").getOrElse(base))
     val method  = submitter.flatMap(_.getAttribute("formmethod")).getOrElse(form.method)
     val enctype = submitter.flatMap(_.getAttribute("formenctype")).getOrElse(form.enctype)
     val browsingTarget = submitter.flatMap(_.getAttribute("formtarget")).getOrElse(form.target)
-    val resolved       = Option.when(URL.canParse(target, document.baseURI))(new URL(target, document.baseURI).href)
+    val resolved       = Option.when(URL.canParse(raw, document.baseURI))(new URL(raw, document.baseURI).href)
     for
-      _   <- Either.cond(lexicalUrl(target), (), ApprovalError.UnsafeTarget)
-      url <- resolved.flatMap(action(_, base)).toRight(ApprovalError.UnsafeTarget)
-      _   <- Either.cond(
+      _        <- Either.cond(lexicalUrl(raw), (), ApprovalError.UnsafeTarget)
+      selected <- resolved.flatMap(target(_, base)).toRight(ApprovalError.UnsafeTarget)
+      (url, action) = selected
+      _ <- Either.cond(
         method.equalsIgnoreCase("post") && enctype == "application/x-www-form-urlencoded" &&
           (browsingTarget.isEmpty || browsingTarget.equalsIgnoreCase("_self")),
         (),
         ApprovalError.UnsafeTarget,
       )
       body <- encodeForm(form, submitter)
-    yield Submission(url, body, form)
+    yield Submission(url, body, form, action)
 
   private def encodeForm(form: HTMLFormElement, submitter: Option[HTMLElement]): Either[ApprovalError, String] =
     val data  = submitter.fold(new FormData(form))(button => new FormData(form, button))
@@ -258,9 +307,9 @@ private[watch] object Approval:
   private def newlines(text: String): String = text.replaceAll("\r\n|\r|\n", "\r\n")
 
   private enum ChallengeUse:
-    case Mutation, Login
+    case Mutation, Login, Mcp
 
-  private def decodeChallenge(text: String, use: ChallengeUse = ChallengeUse.Mutation): IO[ApprovalError, Challenge] =
+  private def decodeChallenge(text: String, use: ChallengeUse): IO[ApprovalError, Challenge] =
     ZIO
       .attempt {
         val value       = js.JSON.parse(text)
@@ -269,6 +318,7 @@ private[watch] object Approval:
         val expiry      = value.selectDynamic("expiresAt")
         val isChallenge = use match
           case ChallengeUse.Login    => true
+          case ChallengeUse.Mcp      => value.selectDynamic("error").toString == "approval_required"
           case ChallengeUse.Mutation =>
             val hash = value.selectDynamic("argsHash")
             value.selectDynamic("error").toString == "approval_required" && js.typeOf(

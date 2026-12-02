@@ -117,6 +117,65 @@ object ApprovalSpec extends ZIOSpecDefault:
         )
       }
     },
+    test("a live MCP approval form requests Touch ID and submits its proof without navigation") {
+      ZIO.scoped {
+        val path            = s"/watch/mcp/approvals/$challengeId/approve"
+        val queuedChallenge = challenge.replace("\"argsHash\":\"bound-args\",", "").replace("preferred", "required")
+        for
+          fixture <- mounted("/watch/open", None)
+          (page, _, browser) = fixture
+          _ <- ZIO.succeed(
+            page.applyPatch(
+              s"""selector #host
+               |mode inner
+               |elements <form method="post" action="$path" data-watch-mcp-form><input name="csrf" value="fresh"><button>Approve</button></form>""".stripMargin
+            )
+          )
+          form    <- currentForm
+          blocked <- ZIO.succeed(submit(form, None))
+          first   <- browser.first.await
+          _       <- ZIO.succeed(browser.initial.resolve(json(403, queuedChallenge)))
+          options <- browser.ceremony.await
+          _       <- ZIO.succeed(browser.credential.resolve(validCredential()))
+          second  <- browser.second.await
+          _       <- ZIO.succeed(browser.approved.resolve(json(200, "{}")))
+          _       <- page.awaitIdle
+        yield assertTrue(
+          blocked,
+          first.url == s"http://localhost$path",
+          second.url == first.url,
+          second.options.body.contains("csrf=fresh"),
+          headers(second.options).get("x-terret-step-up").contains(expectedHeader),
+          options.publicKey.userVerification.contains("required"),
+          browser.ceremonyCount() == 1,
+          browser.navigationCount() == 0,
+        )
+      }
+    },
+    test("Deny makes one CSRF-protected POST without requesting a credential") {
+      ZIO.scoped {
+        val path = s"/watch/mcp/approvals/$challengeId"
+        for
+          fixture <- mounted(s"$path/approve", None, supported = false)
+          (page, form, browser) = fixture
+          blocked <- ZIO.succeed {
+            form.querySelector("[value='stop']").foreach(_.setAttribute("formaction", s"$path/deny"))
+            submit(form, Some("stop"))
+          }
+          first <- browser.first.await
+          _     <- ZIO.succeed(browser.initial.resolve(json(200, "{}")))
+          _     <- page.awaitIdle
+        yield assertTrue(
+          blocked,
+          first.url == s"http://localhost$path/deny",
+          first.options.body.toOption.exists(_.toString.contains("csrf=token%2B%26")),
+          headers(first.options).get("x-terret-step-up").isEmpty,
+          browser.requestCount() == 1,
+          browser.ceremonyCount() == 0,
+          browser.navigationCount() == 0,
+        )
+      }
+    },
     test("GET forms stay native and a POST submitter cannot bypass interception with GET") {
       for
         fixture <- mounted("/watch/open", None)

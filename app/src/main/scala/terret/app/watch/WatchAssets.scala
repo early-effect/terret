@@ -537,6 +537,18 @@ object WatchAssets:
     }
     [data-steer="turn"] [data-queue="prompts"] { grid-column: 1 / -1; grid-row: 3; }
     [data-queue="prompts"]:empty { display: none; }
+    [data-approval-stream]:not(:has(article, [role="alert"]:not(:empty))) { display: none; }
+    #mcp-approvals { display: grid; gap: 0.45rem; }
+    #mcp-approvals h2 { font-size: 0.9rem; margin: 0; }
+    [data-mcp-approval] {
+      border: 1px solid var(--warn);
+      padding: 0.5rem 0.7rem;
+      border-radius: 0.5rem;
+      overflow-wrap: anywhere;
+    }
+    [data-mcp-approval] p { margin: 0.25rem 0; }
+    [data-mcp-approval] p:empty, [data-watch-mcp-error]:empty { display: none; }
+    [data-mcp-approval] form { display: flex; flex-wrap: wrap; gap: 0.45rem; margin-top: 0.4rem; }
     [data-actions] { display: flex; flex-wrap: wrap; gap: 0.45rem; align-items: center; }
     [data-actions="send"] { justify-content: flex-end; }
     [data-actions] form { display: inline-flex; margin: 0; }

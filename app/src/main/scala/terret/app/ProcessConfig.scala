@@ -23,6 +23,7 @@ import terret.grok.{
 import terret.git.{WorktreeRoot, WorktreeRootError}
 import terret.github.{GhAccess, GhCoordinates, GhGrantError}
 import terret.mcp.{EventPolicy, EventPolicyError}
+import terret.mcp.McpApprovalQueue.Lifetime
 import terret.permission.{Ceiling, Permission, PermissionPolicy}
 import terret.transcript.{JournalBound, JournalBoundError}
 import terret.workspace.{Workspace, WorkspaceError}
@@ -263,6 +264,7 @@ object ProcessConfig:
           passkeyUserVerification = passkey.userVerification,
           passkeyFile = passkey.file,
           passkeyMcpStepUp = passkey.mcpStepUp,
+          passkeyApprovalTimeout = passkey.approvalTimeout,
           watchAuth = watchAuth,
         )
     }
@@ -273,6 +275,7 @@ object ProcessConfig:
       userVerification: String,
       file: Option[String],
       mcpStepUp: Boolean,
+      approvalTimeout: Duration,
   )
 
   // Parse after source selection so a malformed environment override cannot fall back to the file.
@@ -285,10 +288,9 @@ object ProcessConfig:
         Config.string("origins").withDefault("") ++
         Config.string("userVerification").withDefault("required") ++
         Config.string("file").optional ++
-        mcpStepUpRaw
-    ).nested("passkey").map { (rpId, origins, userVerification, file, mcpStepUp) =>
-      PasskeyRaw(rpId, origins, userVerification, file, mcpStepUp)
-    }
+        mcpStepUpRaw ++
+        Config.string.mapOrFail(Config.Duration.parse).nested("approvalTimeout").withDefault(Lifetime.default.duration)
+    ).nested("passkey").map(PasskeyRaw.apply)
 
   def load(raw: Raw): IO[ProcessError, ProcessConfig] =
     ZIO.fromEither(decode(raw)).flatMap { config =>
@@ -380,7 +382,12 @@ object ProcessConfig:
             val path = Path.of(text)
             if path.isAbsolute then Right(Some(path.normalize)) else Left(ProcessError.Passkey(PasskeyError.File))
           catch case _: java.nio.file.InvalidPathException => Left(ProcessError.Passkey(PasskeyError.File))
-    yield PasskeySettings(id, origins, uv, file, mcpStepUp = raw.passkeyMcpStepUp)
+      timeout <- Lifetime
+        .from(raw.passkeyApprovalTimeout)
+        .toRight(
+          ProcessError.Passkey(PasskeyError.ApprovalTimeout(raw.passkeyApprovalTimeout))
+        )
+    yield PasskeySettings(id, origins, uv, file, mcpStepUp = raw.passkeyMcpStepUp, approvalTimeout = timeout)
 
   private def listenOf(raw: Raw): Either[ProcessError, Listen] =
     raw.listen match
@@ -599,6 +606,7 @@ object ProcessConfig:
       worktreeRoot: Option[String] = None,
       watchAuth: WatchAuthSettings.Raw = WatchAuthSettings.Raw(),
       passkeyMcpStepUp: Boolean = PasskeySettings.closed.mcpStepUp,
+      passkeyApprovalTimeout: Duration = Lifetime.default.duration,
   )
 
   private def grantsOf(raw: Option[String]): Either[ProcessError, McpPolicy] =
@@ -794,7 +802,9 @@ enum ProcessError:
       case PasskeyError.RpId                    => "terret.passkey.rpId is empty"
       case PasskeyError.UserVerification(value) =>
         s"terret.passkey.userVerification is required or preferred, got $value"
-      case PasskeyError.File => "terret.passkey.file must be an absolute path"
+      case PasskeyError.File                   => "terret.passkey.file must be an absolute path"
+      case PasskeyError.ApprovalTimeout(value) =>
+        s"terret.passkey.approvalTimeout must be between 1 second and 5 minutes, got $value"
 
   private def passkeyStoreMessage(error: heddle.oauth.passkey.PasskeyStoreError): String =
     error match

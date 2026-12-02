@@ -100,6 +100,34 @@ object ConfigFileSpec extends ZIOSpecDefault:
           yield assertTrue(file.process.passkey.mcpStepUp, !off.process.passkey.mcpStepUp, on.process.passkey.mcpStepUp)
         }
       },
+      test("the MCP approval timeout defaults to 120 seconds, honors overrides, and rejects out-of-range durations") {
+        withHome { home =>
+          for
+            bare      <- ConfigFile.loadFrom(None, None, home)
+            path      <- write(home, "approval.conf", "terret.passkey.approvalTimeout = 45 seconds\n")
+            file      <- ConfigFile.loadFrom(Some(path.toString), None, home)
+            _         <- TestSystem.putEnv("TERRET_PASSKEY_APPROVAL_TIMEOUT", "30 seconds")
+            env       <- ConfigFile.loadFrom(Some(path.toString), None, home)
+            _         <- TestSystem.putEnv("TERRET_PASSKEY_APPROVAL_TIMEOUT", "6 minutes")
+            bad       <- ConfigFile.loadFrom(Some(path.toString), None, home).either
+            _         <- TestSystem.putEnv("TERRET_PASSKEY_APPROVAL_TIMEOUT", "invalid")
+            malformed <- ConfigFile.loadFrom(Some(path.toString), None, home).either
+          yield assertTrue(
+            bare.process.passkey.approvalTimeout.duration.toSeconds == 120,
+            file.process.passkey.approvalTimeout.duration.toSeconds == 45,
+            env.process.passkey.approvalTimeout.duration.toSeconds == 30,
+            bad.left.exists {
+              case AppFailure.Process(ProcessError.Passkey(PasskeyError.ApprovalTimeout(_))) => true
+              case _                                                                         => false
+            },
+            malformed.left.exists {
+              case AppFailure.Process(ProcessError.Config(error)) =>
+                error.toString.contains("terret.passkey.approvalTimeout")
+              case _ => false
+            },
+          )
+        }
+      },
       test("a malformed MCP step-up environment override fails even when the file has a valid value") {
         withHome { home =>
           for

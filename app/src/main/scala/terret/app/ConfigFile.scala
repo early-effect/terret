@@ -50,8 +50,9 @@ object ConfigFile:
       open(chosen).mapError(fail).flatMap { file =>
         val provider = file.getOrElse(ConfigProvider.fromMap(Map.empty[String, String]))
         val env      = ConfigProvider.fromEnv().contramapPath {
-          case "mcpStepUp" => "MCP_STEP_UP"
-          case name        => name
+          case "mcpStepUp"       => "MCP_STEP_UP"
+          case "approvalTimeout" => "APPROVAL_TIMEOUT"
+          case name              => name
         }
         val chained = env.orElse(provider)
         val checked = file.fold(ZIO.unit)(parsed => check(chosen.path, parsed))
@@ -86,15 +87,17 @@ object ConfigFile:
 
   private def hocon(path: Path, text: String): IO[ConfigFileError, ConfigProvider] =
     ZIO.attempt(ConfigFactory.parseString(text).resolve()).mapError(syntax(path, _)).flatMap { config =>
-      val key = "terret.passkey.mcpStepUp"
       // Flattening can turn a list or object into child keys and hide the malformed setting.
-      val scalar =
+      def scalar(key: String): Boolean =
         if config.hasPath(key) then
           config.getValue(key).valueType() match
             case ConfigValueType.BOOLEAN | ConfigValueType.NUMBER | ConfigValueType.STRING => true
             case ConfigValueType.LIST | ConfigValueType.OBJECT | ConfigValueType.NULL      => false
         else !config.hasPathOrNull(key)
-      ZIO.fail(ConfigFileError.Malformed(path, key, "expected a boolean value")).unless(scalar) *>
+      val keys = List("terret.passkey.mcpStepUp" -> "boolean", "terret.passkey.approvalTimeout" -> "duration")
+      ZIO.foreachDiscard(keys) { (key, kind) =>
+        ZIO.fail(ConfigFileError.Malformed(path, key, s"expected a $kind value")).unless(scalar(key))
+      } *>
         ZIO.attempt(TypesafeConfigProvider.fromTypesafeConfig(config)).mapError(syntax(path, _))
     }
 

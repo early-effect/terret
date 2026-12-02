@@ -71,6 +71,28 @@ is the style. Both are `script-src 'self'` and
 `style-src 'self'`. The document adds a per-response nonce for its own style. The page does not
 inline the client.
 
+## MCP approvals
+
+With `terret.passkey.mcpStepUp = true`, authenticated HTTP MCP calls that need approval can wait
+while you review them in `/watch`. A headless MCP client can make its normal tool call; the browser
+handles WebAuthn. Open `/watch` on the configured passkey origin, for example
+[terret.earlyeffect.rocks/watch](https://terret.earlyeffect.rocks/watch), and sign in as the owner.
+
+**Pending MCP approvals** shows each tool, its workspace or session when present, a short argument
+preview, and when the request expires. Large values are shortened and arbitrary downstream tool
+arguments are hidden. The page renders the current queue on load and uses a server-sent event stream
+for changes; it works even with no session selected.
+
+- **Approve (Touch ID)** asks the browser to verify an enrolled passkey for that one call. The
+  waiting MCP client receives the normal tool result after execution. The watch page stays open.
+- **Deny** ends the call with `approval_denied` and requires no passkey ceremony.
+- Expiry ends the call with `approval_timeout` and a `watchUrl`. Open the watch page and retry the
+  call to create a fresh request. The server defaults to 120 seconds; see [Config](config.html#passkey).
+
+The queue holds up to 32 pending calls. When full it returns `approval_queue_full`. Calls and
+approvals are held in memory for the lifetime of the running process. Each call must be approved
+separately. See [Security](security.html#mcp-passkey-step-up) for inline clients and challenge binding.
+
 ## Steering
 
 Steering is POST, on the tunnel listener only. Each request requires a fresh passkey assertion
