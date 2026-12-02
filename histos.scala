@@ -194,6 +194,7 @@ object build extends HistosBuild:
       .testDependencies(zioTest, zioTestSbt)
       .note(PluginId("dev.earlyeffect.specular"), NoteKey("library"), shipNote(library.released.revision))
     Projects.scalafmt
+      .runnerTools(RunnerTools(Some(NodeFloor(25)), None, None))
       .organization(organization"rocks.earlyeffect")
       .license(License(license"Apache-2.0", MetadataUri("https://www.apache.org/licenses/LICENSE-2.0.txt")))
       .developer(Developer(developer"russwyte", pom"Russ White"))
