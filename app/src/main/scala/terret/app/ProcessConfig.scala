@@ -31,6 +31,7 @@ import terret.workspace.{Workspace, WorkspaceError}
 import zio.{Chunk, Config, Duration, IO, ZIO}
 
 import java.nio.file.Path
+import scala.util.Try
 
 enum ProcessHarness:
   case Grok(config: GrokConfig)
@@ -119,13 +120,13 @@ object ProcessConfig:
 
   /** One value so the process config product stays inside what `Config.++` flattens. */
   private val commandTimeout: Config[Duration] =
-    Config.duration("timeout").withDefault(CommandBudget.commandDefault).nested("command")
+    duration("timeout", CommandBudget.commandDefault).nested("command")
 
   private val commandStall: Config[Duration] =
-    Config.duration("stall").withDefault(CommandBudget.stallDefault).nested("command")
+    duration("stall", CommandBudget.stallDefault).nested("command")
 
   private val commandProgress: Config[Duration] =
-    Config.duration("progress").withDefault(CommandBudget.progressDefault).nested("command")
+    duration("progress", CommandBudget.progressDefault).nested("command")
 
   private val boundRaw: Config[BoundRaw] =
     (
@@ -165,9 +166,9 @@ object ProcessConfig:
   private val eventRaw: Config[EventRaw] =
     (
       Config.string("verification").withDefault(EventPolicy.name(EventPolicy.terret.verification)) ++
-        Config.duration("floor").withDefault(EventPolicy.terret.floor) ++
-        Config.duration("default").withDefault(EventPolicy.terret.default) ++
-        Config.duration("cap").withDefault(EventPolicy.terret.cap)
+        duration("floor", EventPolicy.terret.floor) ++
+        duration("default", EventPolicy.terret.default) ++
+        duration("cap", EventPolicy.terret.cap)
     ).nested("events").map { (verification, floor, default, cap) =>
       EventRaw(verification, floor, default, cap)
     }
@@ -178,6 +179,15 @@ object ProcessConfig:
     (GrokModels.config ++ GrokIdleTimeout.config).map { (config, idleTimeout) => GrokRaw(config, idleTimeout) }
 
   val raw: Config[Raw] =
+    fileFields.mapOrFail { found =>
+      PasskeySettings
+        .identity(found.passkeyRpId, found.passkeyOrigins)
+        .left
+        .map(error => PasskeySettings.identityError(error, Chunk("terret", "passkey")))
+        .map(_ => found)
+    }
+
+  private[app] def fileFields: Config[Raw] =
     (
       Config.string("listen").withDefault("http") ++
         Config.string("host").withDefault(WarpLocal.Host) ++
@@ -285,25 +295,31 @@ object ProcessConfig:
       approvalTimeout: Duration,
   )
 
-  // Parse after source selection so a malformed environment override cannot fall back to the file.
+  // Validate scalar text after provider selection so invalid overrides cannot fall back to the file.
+  private def duration(name: String, default: Duration): Config[Duration] =
+    Config.string
+      .mapOrFail { raw =>
+        val invalid = Config.Error.InvalidData(message = "expected a duration value")
+        Try(Config.Duration.parse(raw.trim)).toEither.left.map(_ => invalid).flatMap(_.left.map(_ => invalid))
+      }
+      .nested(name)
+      .withDefault(default)
+
   private val mcpStepUpRaw: Config[Boolean] =
-    Config.string.mapOrFail(Config.Bool.parse).nested("mcpStepUp").withDefault(PasskeySettings.closed.mcpStepUp)
-
-  private val approvalTimeoutRaw: Config[Duration] =
-    Config.string.mapOrFail(parseApprovalTimeout).nested("approvalTimeout").withDefault(Lifetime.default.duration)
-
-  private def parseApprovalTimeout(raw: String): Either[Config.Error, Duration] =
-    val invalid = Config.Error.InvalidData(message = "expected a duration value")
-    try Config.Duration.parse(raw).left.map(_ => invalid)
-    catch case _: IllegalArgumentException => Left(invalid)
+    Config.string
+      .mapOrFail(raw =>
+        Config.Bool.parse(raw).left.map(_ => Config.Error.InvalidData(message = "expected a boolean value"))
+      )
+      .nested("mcpStepUp")
+      .withDefault(PasskeySettings.closed.mcpStepUp)
 
   private val passkeyRaw: Config[PasskeyRaw] =
     (
-      Config.string("rpId").withDefault(PasskeySettings.closed.rpId) ++
-        Config.string("origins").withDefault("") ++
+      PasskeySettings.rpIdConfig ++
+        PasskeySettings.originsConfig ++
         Config.string("userVerification").withDefault("required") ++
         Config.string("file").optional ++
-        mcpStepUpRaw ++ approvalTimeoutRaw
+        mcpStepUpRaw ++ duration("approvalTimeout", Lifetime.default.duration)
     ).nested("passkey").map(PasskeyRaw.apply)
 
   def load(raw: Raw): IO[ProcessError, ProcessConfig] =
@@ -380,11 +396,15 @@ object ProcessConfig:
     )
 
   private def passkeyOf(raw: Raw): Either[ProcessError, PasskeySettings] =
-    val rp           = raw.passkeyRpId.trim
     val verification = raw.passkeyUserVerification.trim.toLowerCase(java.util.Locale.ROOT)
-    val origins      = raw.passkeyOrigins.split(',').iterator.map(_.trim).filter(_.nonEmpty).toSet
     for
-      id <- if rp.isEmpty then Left(ProcessError.Passkey(PasskeyError.RpId)) else Right(rp)
+      identity <- PasskeySettings.identity(raw.passkeyRpId, raw.passkeyOrigins).left.map { error =>
+        ProcessError.Passkey(error match
+          case PasskeySettings.IdentityError.RpId         => PasskeyError.RpId
+          case PasskeySettings.IdentityError.Origin       => PasskeyError.Origins
+          case PasskeySettings.IdentityError.RpIdMismatch => PasskeyError.RpIdMismatch)
+      }
+      (id, origins) = identity
       uv <- verification match
         case "required"  => Right(heddle.oauth.passkey.UserVerification.Required)
         case "preferred" => Right(heddle.oauth.passkey.UserVerification.Preferred)
@@ -814,7 +834,9 @@ enum ProcessError:
 
   private def passkeyMessage(error: PasskeyError): String =
     error match
-      case PasskeyError.RpId                    => "terret.passkey.rpId is empty"
+      case PasskeyError.RpId         => "terret.passkey.rpId: " + PasskeySettings.IdentityError.RpId.detail
+      case PasskeyError.Origins      => "terret.passkey.origins: " + PasskeySettings.IdentityError.Origin.detail
+      case PasskeyError.RpIdMismatch => "terret.passkey.origins: " + PasskeySettings.IdentityError.RpIdMismatch.detail
       case PasskeyError.UserVerification(value) =>
         s"terret.passkey.userVerification is required or preferred, got $value"
       case PasskeyError.File                   => "terret.passkey.file must be an absolute path"

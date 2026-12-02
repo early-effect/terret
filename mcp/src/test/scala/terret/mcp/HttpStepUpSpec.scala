@@ -14,7 +14,7 @@ import terret.milestone.Milestones
 import zio.json.*
 import zio.json.ast.Json
 import zio.test.*
-import zio.{Ref, ULayer, ZIO, durationInt}
+import zio.{Ref, ZIO, ZLayer, durationInt}
 
 object HttpStepUpSpec extends ZIOSpecDefault:
   private type Env = Milestones & Events.Env & StepUp.Env & PasskeyStore
@@ -24,6 +24,7 @@ object HttpStepUpSpec extends ZIOSpecDefault:
     case Missing(field: String)
     case Body
     case Sign(error: StepUpSupport.Fault)
+    case Fixture(error: StepUpSupport.Fault)
 
   def spec = suite("HTTP passkey step-up")(
     test("every mutating job requires approval before reaching its handler") {
@@ -406,7 +407,10 @@ object HttpStepUpSpec extends ZIOSpecDefault:
       .fromOption(json(response).flatMap(_.get(name)).collect { case Json.Str(value) => value })
       .orElseFail(Fault.Missing(name))
 
-  private def withServer(layer: ULayer[StepUp.Env & PasskeyStore], mcpStepUp: Boolean = false)(
+  private def withServer(
+      layer: ZLayer[Any, StepUpSupport.Fault, StepUp.Env & PasskeyStore],
+      mcpStepUp: Boolean = false,
+  )(
       use: (Terret, Served) => ZIO[Env, Fault, TestResult]
   ): ZIO[Any, Fault, TestResult] =
     ZIO.scoped {
@@ -415,6 +419,7 @@ object HttpStepUpSpec extends ZIOSpecDefault:
         terret <- Terret.make(memory, TerretConfig.closed, Hooks.identity)
         served <- ZIO.fromEither(TerretMcp.served(terret, "test", mcpStepUp = mcpStepUp)).mapError(Fault.Build(_))
         env    <- (served.mcp.eventsLayer ++ WebhookTransport.unavailable ++ Milestones.live ++ layer).build
+          .mapError(Fault.Fixture(_))
         result <- use(terret, served).provideEnvironment(env)
       yield result
     }

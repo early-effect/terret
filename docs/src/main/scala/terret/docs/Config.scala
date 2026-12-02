@@ -209,8 +209,8 @@ the challenge contract.
 | --- | --- | --- | --- |
 | `passkey.mcpStepUp` | `TERRET_PASSKEY_MCP_STEP_UP` | `false` | Boolean. Set to `true` to require a fresh passkey assertion for mutating MCP tool calls on HTTP and stdio. With no enrolled credential or allowed origin, those calls cannot be approved. |
 | `passkey.approvalTimeout` | `TERRET_PASSKEY_APPROVAL_TIMEOUT` | `120 seconds` | How long an HTTP MCP call can wait for `/watch` approval. Accepts durations from 1 second through 5 minutes. The caller and any proxy also need enough time to keep the request open. |
-| `passkey.rpId` | `TERRET_PASSKEY_RPID` | `localhost` | WebAuthn relying-party ID. An empty value is rejected. |
-| `passkey.origins` | `TERRET_PASSKEY_ORIGINS` | empty | Comma-separated allowed origins. Empty denies enrollment and every assertion. |
+| `passkey.rpId` | `TERRET_PASSKEY_RPID` | `localhost` | Lowercase WebAuthn relying-party domain or `localhost`. |
+| `passkey.origins` | `TERRET_PASSKEY_ORIGINS` | empty | Comma-separated exact HTTPS origins or loopback HTTP origins. Each host must match or be a subdomain of the relying-party ID. Empty denies enrollment and every assertion. |
 | `passkey.userVerification` | `TERRET_PASSKEY_USERVERIFICATION` | `required` | `required` or `preferred`, for enrollment and inline assertions. Queued approvals always require user verification. |
 | `passkey.file` | `TERRET_PASSKEY_FILE` | unset | Absolute public credential file path. Terret loads it at startup and writes it after enrollment. Unset keeps the store in memory until the process exits. |
 
@@ -240,8 +240,11 @@ the process environment is not a source.
 | `events.cap` | `TERRET_EVENTS_CAP` | 24 hours | A longer ttl, including an unbounded ttl, is the cap. |
 | `journal.limit` | `TERRET_JOURNAL_LIMIT` | 4096 | How many events one session log keeps. Past that, the oldest entries drop and the indexes that remain do not move. Zero or a negative limit is rejected. |
 | `command.timeout` | `TERRET_COMMAND_TIMEOUT` | 15 minutes | How long one sandboxed command may run. This kill timer is the real limit. A command still running then is killed, and `terminal/wait_for_exit` returns that timeout to the model. The watch check is a best-effort deny-list. Zero or a negative duration is rejected. |
-| `command.stall` | `TERRET_COMMAND_STALL` | 10 minutes | How long a turn may go without new output before one `Stalled` milestone. A live terminal command does not emit one. Zero or a negative duration is rejected. |
-| `command.progress` | `TERRET_COMMAND_PROGRESS` | 5 minutes | How often a running turn may emit a `Progress` milestone. Zero or a negative duration is rejected. |
+| `command.stall` | `TERRET_COMMAND_STALL` | 10 minutes | How long a turn may go without new output before one `Stalled` milestone. A live terminal command does not emit one. Minimum: 1 millisecond. |
+| `command.progress` | `TERRET_COMMAND_PROGRESS` | 5 minutes | How often a running turn may emit a `Progress` milestone. Minimum: 1 millisecond. |
+
+All command durations and event TTLs must be finite and shorter than `Long.MaxValue` nanoseconds.
+Event TTLs have a minimum of one millisecond.
 
 ## Watch authentication
 

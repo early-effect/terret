@@ -419,7 +419,8 @@ object WatchPage:
   private def approvalList(rows: Chunk[Pending], csrf: String): UI[Any] =
     val heading = if rows.isEmpty then Chunk.empty else Chunk(el("h2")(t("Pending MCP approvals")))
     val cards   = rows.map { row =>
-      val path = s"/watch/mcp/approvals/${row.id}"
+      val approve = McpDecision.Approve.path(row.id)
+      val deny    = McpDecision.Deny.path(row.id)
       el("article", "data-mcp-approval" -> row.id)(
         el("strong")(t(row.tool)),
         el("p")(t(row.target)),
@@ -430,10 +431,10 @@ object WatchPage:
           t(" · Expires "),
           el("time", "datetime" -> row.expiresAt.toString)(t(row.expiresAt.toString)),
         ),
-        el("form", "method" -> "post", "action" -> s"$path/approve", "data-watch-mcp-form" -> "")(
+        el("form", "method" -> "post", "action" -> approve, "data-watch-mcp-form" -> "")(
           el("input", "type" -> "hidden", "name" -> "csrf", "value" -> csrf)(),
           el("button", "type" -> "submit")(t("Approve (Touch ID)")),
-          el("button", "type" -> "submit", "formaction" -> s"$path/deny")(t("Deny")),
+          el("button", "type" -> "submit", "formaction" -> deny)(t("Deny")),
         ),
       )
     }

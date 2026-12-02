@@ -242,8 +242,8 @@ private[watch] object Approval:
   private val page     = s"/watch(?:/$segment)?".r
   private val uuid     = "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}".r
 
-  private val approve = s"/watch/mcp/approvals/${uuid.regex}/approve".r
-  private val deny    = s"/watch/mcp/approvals/${uuid.regex}/deny".r
+  private val approve = McpDecision.Approve.pattern
+  private val deny    = McpDecision.Deny.pattern
 
   private def target(raw: String, base: String): Option[(String, SubmissionAction)] =
     safeUrl(raw, base, mutation)

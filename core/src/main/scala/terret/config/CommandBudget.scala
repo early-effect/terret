@@ -25,9 +25,9 @@ object CommandBudget:
       stall: Duration,
       progress: Duration,
   ): Either[CommandBudgetError, CommandBudget] =
-    positive("command.timeout", command).flatMap { timeout =>
-      positive("command.stall", stall).flatMap { quiet =>
-        positive("command.progress", progress).map(pace => CommandBudget(timeout, quiet, pace))
+    bounded("command.timeout", command, Duration.fromNanos(1)).flatMap { timeout =>
+      bounded("command.stall", stall, 1.millis).flatMap { quiet =>
+        bounded("command.progress", progress, 1.millis).map(pace => CommandBudget(timeout, quiet, pace))
       }
     }
 
@@ -42,15 +42,21 @@ object CommandBudget:
     val name = if count == 1 then unit else unit + "s"
     s"$count $name"
 
-  private def positive(name: String, value: Duration): Either[CommandBudgetError, Duration] =
+  private def bounded(name: String, value: Duration, min: Duration): Either[CommandBudgetError, Duration] =
     if value.isZero || value.isNegative then Left(CommandBudgetError.NonPositive(name))
+    else if value.compareTo(min) < 0 then Left(CommandBudgetError.SubMillisecond(name))
+    else if value.compareTo(Duration.Infinity) >= 0 then Left(CommandBudgetError.Oversized(name))
     else Right(value)
 end CommandBudget
 
 enum CommandBudgetError:
   case NonPositive(name: String)
+  case SubMillisecond(name: String)
+  case Oversized(name: String)
 
   def render: String =
     this match
-      case NonPositive(name) => s"$name must be positive"
+      case NonPositive(name)    => s"$name must be positive"
+      case SubMillisecond(name) => s"$name must be at least one millisecond"
+      case Oversized(name)      => s"$name must be finite and shorter than Long.MaxValue nanoseconds"
 end CommandBudgetError

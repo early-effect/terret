@@ -17,10 +17,19 @@ object ConfigFile:
   val FileName = "terret.conf"
 
   private val scalarSettings = List(
-    "terret.passkey.mcpStepUp"       -> "expected a boolean value",
-    "terret.grok.idleTimeout"        -> "expected a positive finite duration",
-    "terret.passkey.approvalTimeout" -> "expected a duration value",
-  )
+    "terret.passkey.mcpStepUp" -> "expected a boolean value",
+    "terret.passkey.rpId"      -> PasskeySettings.IdentityError.RpId.detail,
+    "terret.passkey.origins"   -> PasskeySettings.IdentityError.Origin.detail,
+    "terret.grok.idleTimeout"  -> "expected a positive finite duration",
+  ) ++ List(
+    "passkey.approvalTimeout",
+    "command.timeout",
+    "command.stall",
+    "command.progress",
+    "events.floor",
+    "events.default",
+    "events.cap",
+  ).map(name => s"terret.$name" -> "expected a duration value")
 
   final case class Loaded(process: ProcessConfig, service: ServiceConfig)
 
@@ -93,19 +102,38 @@ object ConfigFile:
     else Read.Text(Files.readString(path))
 
   private def hocon(path: Path, text: String): IO[ConfigFileError, ConfigProvider] =
-    ZIO.attempt(ConfigFactory.parseString(text).resolve()).mapError(syntax(path, _)).flatMap { config =>
-      ZIO.foreachDiscard(scalarSettings) { (key, detail) =>
-        ZIO.fail(ConfigFileError.Malformed(path, key, detail)).unless(scalarOrAbsent(config, key))
-      } *>
-        ZIO.attempt(TypesafeConfigProvider.fromTypesafeConfig(config)).mapError(syntax(path, _))
-    }
+    ZIO
+      .attempt {
+        val document = ConfigFactory.parseString(text)
+        document.withOnlyPath("terret").resolveWith(document)
+      }
+      .mapError(syntax(path, _))
+      .flatMap { config =>
+        // Flattening can erase a null or a section of the wrong shape before a descriptor sees it.
+        ZIO.foreachDiscard(List("terret", "terret.passkey", "terret.events")) { key =>
+          ZIO
+            .fail(ConfigFileError.Malformed(path, key, "expected a settings object"))
+            .unless(hasShapeOrAbsent(config, key)(_ == ConfigValueType.OBJECT))
+        } *> ZIO
+          .fail(ConfigFileError.Malformed(path, "terret.command", "expected an executable or a settings object"))
+          .unless(
+            hasShapeOrAbsent(config, "terret.command")(kind =>
+              kind == ConfigValueType.STRING || kind == ConfigValueType.OBJECT
+            )
+          ) *> ZIO.foreachDiscard(scalarSettings) { (key, detail) =>
+          ZIO
+            .fail(ConfigFileError.Malformed(path, key, detail))
+            .unless(hasShapeOrAbsent(config, key) {
+              case ConfigValueType.BOOLEAN | ConfigValueType.NUMBER | ConfigValueType.STRING => true
+              case ConfigValueType.LIST | ConfigValueType.OBJECT | ConfigValueType.NULL      => false
+            })
+        } *> ZIO.attempt(TypesafeConfigProvider.fromTypesafeConfig(config)).mapError(syntax(path, _))
+      }
 
-  // Flattening can hide a list, object, or null before its descriptor reads the setting.
-  private def scalarOrAbsent(config: com.typesafe.config.Config, key: String): Boolean =
-    if config.hasPath(key) then
-      config.getValue(key).valueType() match
-        case ConfigValueType.BOOLEAN | ConfigValueType.NUMBER | ConfigValueType.STRING => true
-        case ConfigValueType.LIST | ConfigValueType.OBJECT | ConfigValueType.NULL      => false
+  private def hasShapeOrAbsent(config: com.typesafe.config.Config, key: String)(
+      accepts: ConfigValueType => Boolean
+  ): Boolean =
+    if config.hasPath(key) then accepts(config.getValue(key).valueType())
     else !config.hasPathOrNull(key)
 
   private def syntax(path: Path, error: Throwable): ConfigFileError =
@@ -117,10 +145,13 @@ object ConfigFile:
           case _                             => ConfigFileError.Unreadable(path)
 
   private def message(error: ConfigException): String =
-    Option(error.getMessage).getOrElse("could not parse")
+    val detail = error match
+      case _: ConfigException.UnresolvedSubstitution => "unresolved HOCON substitution"
+      case _                                         => "invalid HOCON"
+    Option(error.origin()).map(_.lineNumber()).filter(_ > 0).fold(detail)(line => s"line $line: $detail")
 
   private def check(path: Path, provider: ConfigProvider): IO[ConfigFileError, Unit] =
-    accept(path, ProcessConfig.raw, provider) *> accept(path, ServiceConfig.raw, provider)
+    accept(path, ProcessConfig.fileFields, provider) *> accept(path, ServiceConfig.raw, provider)
 
   private def accept[A](path: Path, config: Config[A], provider: ConfigProvider): IO[ConfigFileError, Unit] =
     ZIO.config(config).withConfigProvider(provider).mapError(error => malformed(path, error)).unit

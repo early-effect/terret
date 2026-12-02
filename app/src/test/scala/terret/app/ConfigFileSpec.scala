@@ -1,6 +1,8 @@
 package terret.app
 
+import terret.config.CommandBudgetError
 import terret.git.{WorktreeRoot, WorktreeRootError}
+import terret.mcp.EventPolicyError
 import terret.grok.{McpGrant, McpPolicy}
 import terret.proc.WritableTmp
 import terret.permission.{Ceiling, Permission, PermissionPolicy}
@@ -172,16 +174,32 @@ object ConfigFileSpec extends ZIOSpecDefault:
           )
         }
       },
-      test("a malformed MCP step-up environment override fails even when the file has a valid value") {
+      test("a malformed MCP step-up value is redacted in both file and environment diagnostics") {
         withHome { home =>
+          val secret = "private-malformed-boolean"
           for
-            path <- write(home, "step-up.conf", "terret.passkey.mcpStepUp = true\n")
-            _    <- TestSystem.putEnv("TERRET_PASSKEY_MCP_STEP_UP", "invalid")
-            load <- ConfigFile.loadFrom(Some(path.toString), None, home).either
-          yield assertTrue(load.left.exists {
-            case AppFailure.Process(ProcessError.Config(error)) => error.toString.contains("terret.passkey.mcpStepUp")
-            case _                                              => false
-          })
+            invalid    <- write(home, "invalid.conf", s"terret.passkey.mcpStepUp = $secret\n")
+            file       <- ConfigFile.loadFrom(Some(invalid.toString), None, home).exit
+            syntax     <- write(home, "unresolved.conf", "terret.passkey.mcpStepUp = ${" + secret + "}\n")
+            unresolved <- ConfigFile.loadFrom(Some(syntax.toString), None, home).exit
+            path       <- write(home, "step-up.conf", "terret.passkey.mcpStepUp = true\n")
+            _          <- TestSystem.putEnv("TERRET_PASSKEY_MCP_STEP_UP", secret)
+            load       <- ConfigFile.loadFrom(Some(path.toString), None, home).either
+          yield assertTrue(
+            fileError(file).contains(
+              ConfigFileError.Malformed(invalid, "terret.passkey.mcpStepUp", "expected a boolean value")
+            ),
+            fileError(unresolved).exists {
+              case ConfigFileError.Syntax(_, detail) =>
+                detail.contains("unresolved HOCON substitution") && !detail.contains(secret)
+              case _ => false
+            },
+            load.left.exists {
+              case AppFailure.Process(ProcessError.Config(error)) =>
+                error.toString.contains("terret.passkey.mcpStepUp") && !error.toString.contains(secret)
+              case _ => false
+            },
+          )
         }
       },
       test("a non-scalar MCP step-up setting fails startup") {
@@ -197,6 +215,152 @@ object ConfigFileSpec extends ZIOSpecDefault:
               }
             }
             .map(results => assertTrue(results.forall(identity)))
+        }
+      },
+      test("invalid command and event duration literals fail in the file and in environment overrides") {
+        withHome { home =>
+          val settings =
+            List("COMMAND_TIMEOUT", "COMMAND_STALL", "COMMAND_PROGRESS", "EVENTS_FLOOR", "EVENTS_DEFAULT", "EVENTS_CAP")
+          ZIO
+            .foreach(settings) { setting =>
+              val key = s"terret.${setting.toLowerCase.replace('_', '.')}"
+              ZIO
+                .foreach(List("invalid duration", "99999999999 days")) { value =>
+                  for
+                    good <- write(home, "good.conf", s"$key = 2 minutes\n")
+                    bad  <- write(home, "bad.conf", s"$key = $value\n")
+                    file <- ConfigFile.loadFrom(Some(bad.toString), None, home).exit
+                    _    <- TestSystem.putEnv(s"TERRET_$setting", value)
+                    env  <- ConfigFile.loadFrom(Some(good.toString), None, home).either
+                    _    <- TestSystem.clearEnv(s"TERRET_$setting")
+                  yield assertTrue(
+                    fileError(file).contains(ConfigFileError.Malformed(bad, key, "expected a duration value")),
+                    env.left.exists {
+                      case AppFailure.Process(ProcessError.Config(Config.Error.InvalidData(path, detail))) =>
+                        path.mkString(".") == key && detail == "expected a duration value"
+                      case _ => false
+                    },
+                  )
+                }
+                .map(_.reduce(_ && _))
+            }
+            .map(_.reduce(_ && _))
+        }
+      },
+      test("command and event durations must fit the scheduler precision and range") {
+        withHome { home =>
+          val cases = List(
+            ("command.timeout", "Inf", ProcessError.Command(CommandBudgetError.Oversized("command.timeout"))),
+            (
+              "command.timeout",
+              "PT9223372036.854775807S",
+              ProcessError.Command(CommandBudgetError.Oversized("command.timeout")),
+            ),
+            ("command.stall", "PT9223372037S", ProcessError.Command(CommandBudgetError.Oversized("command.stall"))),
+            (
+              "command.progress",
+              "100 microseconds",
+              ProcessError.Command(CommandBudgetError.SubMillisecond("command.progress")),
+            ),
+            ("events.cap", "PT9223372037S", ProcessError.Events(EventPolicyError.Duration("cap"))),
+            ("events.cap", "PT9223372036854776S", ProcessError.Events(EventPolicyError.Duration("cap"))),
+          )
+          ZIO
+            .foreach(cases) { (key, value, error) =>
+              for
+                path   <- write(home, "bound.conf", s"terret.$key = $value\n")
+                result <- ConfigFile.loadFrom(Some(path.toString), None, home).either
+              yield assertTrue(result == Left(AppFailure.Process(error)))
+            }
+            .map(_.reduce(_ && _))
+        }
+      },
+      test("a malformed passkey section does not revert step-up to the default") {
+        withHome { home =>
+          ZIO
+            .foreach(List("null", "false", "[]")) { value =>
+              for
+                path   <- write(home, "bad-section.conf", s"terret.passkey = $value\n")
+                result <- ConfigFile.loadFrom(Some(path.toString), None, home).exit
+              yield assertTrue(
+                fileError(result)
+                  .contains(ConfigFileError.Malformed(path, "terret.passkey", "expected a settings object"))
+              )
+            }
+            .map(_.reduce(_ && _))
+        }
+      },
+      test("only the Terret namespace is resolved, along with the values it references") {
+        withHome { home =>
+          val input = """|other.unused = ${unresolved.value}
+                         |shared.port = 4012
+                         |terret.port = ${shared.port}
+                         |terret.version = "preview"
+                         |terret.harness = dsh
+                         |terret.command = "/usr/bin/true"
+                         |""".stripMargin
+          for
+            path   <- write(home, "shared.conf", input)
+            result <- ConfigFile.loadFrom(Some(path.toString), None, home)
+          yield assertTrue(
+            portOf(result.process.listen).contains(4012),
+            result.process.version == "preview",
+            result.process.harness match
+              case ProcessHarness.Dsh(config) => config.command == "/usr/bin/true"
+              case ProcessHarness.Grok(_)     => false,
+          )
+        }
+      },
+      test("passkey config accepts only valid relying-party domains and exact compatible browser origins") {
+        withHome { home =>
+          val invalid = List(
+            "rpId"    -> "https://terret.earlyeffect.rocks",
+            "rpId"    -> "terret.earlyeffect.rocks:443",
+            "rpId"    -> "-terret.earlyeffect.rocks",
+            "rpId"    -> "terret..earlyeffect.rocks",
+            "rpId"    -> "127.0.0.1",
+            "origins" -> "https://terret.earlyeffect.rocks/",
+            "origins" -> "https://terret.earlyeffect.rocks:443",
+            "origins" -> "https://terret.earlyeffect.rocks?x=1",
+            "origins" -> "https://user@terret.earlyeffect.rocks",
+            "origins" -> "http://terret.earlyeffect.rocks",
+            "origins" -> "https://terret.earlyeffect.rocks,",
+          )
+          for
+            bad <- ZIO.foreach(invalid) { (key, literal) =>
+              for
+                path   <- write(home, "bad-passkey.conf", s"terret.passkey.$key = ${literal.toJson}\n")
+                result <- ConfigFile.loadFrom(Some(path.toString), None, home).exit
+              yield fileError(result).exists {
+                case ConfigFileError.Malformed(_, field, detail) =>
+                  field == s"terret.passkey.$key" && !detail.contains(literal)
+                case _ => false
+              }
+            }
+            path <- write(
+              home,
+              "origins.conf",
+              "terret.passkey.origins = \"https://terret.earlyeffect.rocks, https://nightly.earlyeffect.rocks:8443\"\n",
+            )
+            _         <- TestSystem.putEnv("TERRET_PASSKEY_RPID", "earlyeffect.rocks")
+            valid     <- ConfigFile.loadFrom(Some(path.toString), None, home)
+            _         <- TestSystem.putEnv("TERRET_PASSKEY_ORIGINS", "https://notearlyeffect.rocks")
+            mismatch  <- ConfigFile.loadFrom(Some(path.toString), None, home).either
+            _         <- TestSystem.putEnv("TERRET_PASSKEY_ORIGINS", "https://terret.earlyeffect.rocks/path")
+            malformed <- ConfigFile.loadFrom(Some(path.toString), None, home).either
+          yield assertTrue(
+            bad.forall(identity),
+            valid.process.passkey.rpId == "earlyeffect.rocks",
+            valid.process.passkey.origins == Set(
+              "https://terret.earlyeffect.rocks",
+              "https://nightly.earlyeffect.rocks:8443",
+            ),
+            List(mismatch, malformed).forall(_.left.exists {
+              case AppFailure.Process(ProcessError.Config(Config.Error.InvalidData(path, _))) =>
+                path == Chunk("terret", "passkey", "origins")
+              case _ => false
+            }),
+          )
         }
       },
       test("watch provider environment variables enable all three providers on the configured port") {

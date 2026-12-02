@@ -1,18 +1,20 @@
 package terret.app.watch
 
+import heddle.crypto.{Digest, P256}
 import heddle.http.{Body, Method, Request, Response, Status}
 import heddle.mcp.approval.{StepUp, WebAuthnVerifier}
+import heddle.oauth.passkey.{PasskeyPolicy, PasskeyStore, Passkeys, UserVerification}
 import heddle.route.{Handler, PathDsl, Routes}
 import heddle.sse.Sse
 import terret.app.AuthLog
 import terret.mcp.{HttpStepUp, McpApprovalQueue}
 import zio.json.*
 import zio.json.ast.Json
-import zio.{ZIO, durationInt}
+import zio.{URLayer, ZIO, ZLayer, durationInt}
 
-private[app] final class WatchApprovals(
+private[app] final class WatchApprovals private (
     queue: McpApprovalQueue,
-    rpId: String,
+    policy: PasskeyPolicy,
     verifier: WebAuthnVerifier,
 ):
   def routes(streams: WatchStreams, csrf: CsrfTokens): Routes[AuthLog & WatchViewer, Nothing] =
@@ -22,18 +24,20 @@ private[app] final class WatchApprovals(
       Method.GET / "watch" / "mcp" / "approvals" / "events" -> Handler.fromFunctionZIO(_ =>
         WatchRoutes.identified { events(streams, csrf) }
       ),
-      (Method.POST / "watch" / "mcp" / "approvals" / string("id") / "approve").handle { (id, request) =>
-        WatchRoutes.identified { decide(csrf, request)(approve(id, request)) }
+      (Method.POST / "watch" / "mcp" / "approvals" / string("id") / McpDecision.Approve.segment).handle {
+        (id, request) => WatchRoutes.identified { decide(csrf, id, request)(approve(id, request)) }
       },
-      (Method.POST / "watch" / "mcp" / "approvals" / string("id") / "deny").handle { (id, request) =>
-        WatchRoutes.identified { decide(csrf, request)(queue.deny(id).fold(problem, _ => accepted)) }
+      (Method.POST / "watch" / "mcp" / "approvals" / string("id") / McpDecision.Deny.segment).handle { (id, request) =>
+        WatchRoutes.identified { decide(csrf, id, request)(queue.deny(id).fold(problem, _ => accepted)) }
       },
     )
 
-  private def decide(csrf: CsrfTokens, request: Request)(action: => ZIO[Any, Nothing, Response])(using
+  private def decide(csrf: CsrfTokens, id: String, request: Request)(action: => ZIO[Any, Nothing, Response])(using
       viewer: WatchViewer
   ): ZIO[AuthLog, Nothing, Response] =
     if !viewer.signedIn then ZIO.succeed(WatchSecurity.denied)
+    else if !request.header("Origin").exists(policy.origins.contains) then ZIO.succeed(WatchSecurity.forbidden)
+    else if !McpDecision.validId(id) then ZIO.succeed(Response(Status.NotFound))
     else WatchRoutes.mutate(csrf, request)(_ => action)
 
   private def approve(id: String, request: Request): ZIO[Any, Nothing, Response] =
@@ -84,7 +88,7 @@ private[app] final class WatchApprovals(
         "error"            -> Json.Str(StepUp.ApprovalRequired),
         "challenge"        -> Json.Str(row.id),
         "expiresAt"        -> Json.Num(row.expiresAt.toEpochMilli),
-        "rpId"             -> Json.Str(rpId),
+        "rpId"             -> Json.Str(policy.rpId),
         "userVerification" -> Json.Str("required"),
       ),
     )
@@ -100,3 +104,11 @@ private[app] final class WatchApprovals(
   private def json(status: Status, body: Json.Obj): Response =
     Response(status).withBody(Body.json(body.toJson)).withHeader("Cache-Control", "no-store")
 end WatchApprovals
+
+private[app] object WatchApprovals:
+  def layer(policy: PasskeyPolicy): URLayer[McpApprovalQueue & PasskeyStore & Digest & P256, WatchApprovals] =
+    val required = policy.copy(userVerification = UserVerification.Required)
+    (ZLayer.service[McpApprovalQueue] ++ Passkeys.verifier(required)) >>>
+      ZLayer.fromFunction((queue: McpApprovalQueue, verifier: WebAuthnVerifier) =>
+        new WatchApprovals(queue, required, verifier)
+      )

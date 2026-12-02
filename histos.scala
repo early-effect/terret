@@ -1,6 +1,6 @@
 import dev.earlyeffect.specular.{Site, SiteCi, Specular}
 import histos.*
-import histos.plugin.{BuildServices, NoteKey, NoteText, PluginId, RepoPath, SourceSet, Site as _, SitePublish}
+import histos.plugin.{Site as _, *}
 import zio.*
 
 import java.nio.file.{Files, Path}
@@ -237,6 +237,7 @@ object build extends HistosBuild:
     BuildServices.default
       .add[Specular](ZLayer.succeed(site) >>> Specular.layer)
       .tasks[Specular](ZLayer.succeed(site) >>> Specular.layer)
+      .tasks[WatchBundle](WatchBundle.layer)
 
   /** The suite child does not receive `JDK_JAVA_OPTIONS`, so its `java.io.tmpdir` stays the denied default.
     *
@@ -270,3 +271,54 @@ object build extends HistosBuild:
       case Right(text) => text
       case Left(_)     => NoteText("not-a-ship")
 end build
+
+final class WatchBundle extends HistosPlugin:
+  val id: PluginId   = PluginId("rocks.earlyeffect.terret-watch")
+  private val task   = TaskName("watch-bundle")
+  private val watch  = ProjectName("watch")
+  private val output = OutputName("watch-script")
+  private val path   = RepoPath("target/generated/watch/watch.js")
+
+  val contribute: Contribution = Contribution(
+    List(
+      DeclaredTask(
+        task,
+        Seal.Hermetic,
+        Set.empty,
+        List(DeclaredInput.File(RepoPath("histos.scala"))),
+        List(DeclaredOutput.File(output, path)),
+        List(
+          TaskDep.Link(watch, None, Some(JsOptimize.Full)),
+          TaskDep.EmitScoped(
+            ProjectName("app"),
+            SourceSet.Main,
+            PlatformSelection.only(Jvm),
+            EmittedContent.ResourceFile(ResourceName("terret/watch-client.js")),
+            output,
+          ),
+        ),
+      )
+    ),
+    Nil,
+    Nil,
+  )
+
+  def run(request: RunRequest): ZIO[Scope & PluginScopes, PluginRunError, PluginOutput] =
+    if request.id.plugin != id || request.id.name != task then ZIO.fail(PluginRunError.Unknown(request.id))
+    else
+      for
+        source <- request.linked.filter(link => link.module == watch && link.optimize == JsOptimize.Full) match
+          case link :: Nil => ZIO.succeed(link.script)
+          case _           => ZIO.fail(PluginRunError.Failed(PluginDetail("expected one full watch client link")))
+        destination <- ZIO.fromEither(request.file(output))
+        _           <- ZIO
+          .attemptBlocking {
+            Files.createDirectories(destination.getParent)
+            Files.copy(source, destination, java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+          }
+          .mapError(_ => PluginRunError.Failed(PluginDetail("could not stage the linked watch client")))
+      yield PluginOutput("watch client staged", List(WrittenFile(output, path)))
+end WatchBundle
+
+object WatchBundle:
+  val layer: ULayer[WatchBundle] = ZLayer.succeed(new WatchBundle)

@@ -58,10 +58,8 @@ its verified Access JWT. Closing the stream releases the slot. Interrupting the 
 `cancel` is still the only stop.
 
 `/watch.js` is the linked Scala.js client for this page, built with ascent's DOM on the same
-Scala.js toolchain as the session card, and linked as its own bundle. The link is build output
-and is not stored in the repository. The route reads classpath resource `terret/watch.js`. Until
-that file is copied, the response is 404 and the body is `watch script is missing`, which is not
-a script. The client scrolls the feed, moves focus, and calls `location.assign` only for a picker
+Scala.js toolchain as the session card. The app build links the client and packages it as the
+classpath resource `terret/watch-client.js`. The client scrolls the feed, moves focus, and calls `location.assign` only for a picker
 value that starts with `/watch`, for the current URL with the `q` parameter set or removed, or
 for the `href` of the selected row, or for a validated watch destination after approval. It opens
 an `EventSource` on the feed's `data-stream`

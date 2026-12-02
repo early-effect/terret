@@ -4,8 +4,6 @@ import heddle.mcp.events.{TtlPolicy, VerificationPolicy}
 import zio.Duration
 import zio.durationInt
 
-import scala.util.Try
-
 final case class EventPolicy(
     verification: VerificationPolicy,
     floor: Duration,
@@ -48,7 +46,9 @@ object EventPolicy:
     positiveMillis(duration).toRight(EventPolicyError.Duration(name))
 
   private def positiveMillis(duration: Duration): Option[Long] =
-    Try(duration.toMillis).toOption.filter(_ > 0L)
+    Option.when(duration.compareTo(1.millis) >= 0 && duration.compareTo(Duration.Infinity) < 0)(
+      duration.toMillis
+    )
 
   private def order(floor: Long, default: Long, cap: Long): Either[EventPolicyError, Unit] =
     if floor <= default && default <= cap then Right(())
@@ -62,6 +62,6 @@ enum EventPolicyError:
 
   def render: String = this match
     case Verification(value) => s"events.verification is Skip or Required, got $value"
-    case Duration(name)      => s"events.$name must be greater than zero"
-    case Order               => "events.floor, events.default, and events.cap must be in order"
+    case Duration(name) => s"events.$name must be at least one millisecond and shorter than Long.MaxValue nanoseconds"
+    case Order          => "events.floor, events.default, and events.cap must be in order"
 end EventPolicyError

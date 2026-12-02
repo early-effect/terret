@@ -316,22 +316,27 @@ object McpJobsSpec extends ZIOSpecDefault:
             id     <- sessionId(served.mcp)
             _      <- invoke(served.mcp, "run", RunJob(id, "go"), 2, sse = false)
             _      <- caught.await
-            bad    <- supply(served.mcp)(served.routes(Request.get(s"/sessions/$id/events?after=-1")))
-              .mapError(Fail.Http(_))
+            bad    <- supply(served.mcp)(
+              served.routes(Request.get(s"/sessions/$id/events?after=-1")).mapError(Fail.Http(_))
+            )
             badId <- supply(served.mcp)(
-              served.routes(Request.get(s"/sessions/$id/events").withHeader("Last-Event-ID", "-1"))
-            ).mapError(Fail.Http(_))
+              served
+                .routes(Request.get(s"/sessions/$id/events").withHeader("Last-Event-ID", "-1"))
+                .mapError(Fail.Http(_))
+            )
             denied <- bad.body.utf8
               .mapError(Fail.Failed(_))
               .timeoutFail(Fail.Decode("the bad-cursor body did not end"))(5.seconds)
             streamed <- ZIO.scoped {
               for
-                res   <- supply(served.mcp)(served.routes(Request.get(s"/sessions/$id/events"))).mapError(Fail.Http(_))
+                res   <- supply(served.mcp)(served.routes(Request.get(s"/sessions/$id/events")).mapError(Fail.Http(_)))
                 queue <- wireEvents(res)
                 _     <- awaitWire(queue, "0", "ToolStarted")
                 resumed <- supply(served.mcp)(
-                  served.routes(Request.get(s"/sessions/$id/events").withHeader("Last-Event-ID", "0"))
-                ).mapError(Fail.Http(_))
+                  served
+                    .routes(Request.get(s"/sessions/$id/events").withHeader("Last-Event-ID", "0"))
+                    .mapError(Fail.Http(_))
+                )
                 later <- wireEvents(resumed)
                 _     <- release.succeed(())
                 _     <- awaitWire(queue, "1", "ToolUpdated")
@@ -1007,11 +1012,10 @@ object McpJobsSpec extends ZIOSpecDefault:
       res     <- supply(mcp)(mcp.routes(callRequest(tool, encoded, id, sse)))
     yield res
 
-  private def supply[E, A](mcp: Mcp[Env])(effect: ZIO[Env, E, A]): ZIO[Scope, E, A] =
-    (mcp.eventsLayer ++ WebhookTransport.unavailable ++ Milestones.live ++ StepUpSupport.registered).build.flatMap {
-      environment =>
-        effect.provideEnvironment(environment)
-    }
+  private def supply[E, A](mcp: Mcp[Env])(effect: ZIO[Env, E, A]): ZIO[Scope, E | Fail, A] =
+    (mcp.eventsLayer ++ WebhookTransport.unavailable ++ Milestones.live ++ StepUpSupport.registered).build
+      .mapError(Fail.Fixture(_))
+      .flatMap(environment => effect.provideEnvironment(environment))
 
   private def callRequest(
       tool: ToolName,
@@ -1150,6 +1154,7 @@ object McpJobsSpec extends ZIOSpecDefault:
 
   enum Fail:
     case Build(error: TerretMcpError)
+    case Fixture(error: StepUpSupport.Fault)
     case Closed
     case TooMuch
     case Unexpected(message: Message)

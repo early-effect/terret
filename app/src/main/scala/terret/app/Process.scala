@@ -6,7 +6,7 @@ import heddle.crypto.{Digest, P256}
 import heddle.http.Response
 import heddle.mcp.approval.{ChallengeStore, StepUp, WebAuthnVerifier}
 import heddle.mcp.events.{Events, StoreError, SubscriptionStore, WebhookTransport}
-import heddle.oauth.passkey.{PasskeyPolicy, PasskeyStoreError, Passkeys, UserVerification}
+import heddle.oauth.passkey.{PasskeyPolicy, PasskeyStoreError, Passkeys}
 import heddle.route.Routes
 import heddle.server.Port
 import terret.Terret
@@ -106,14 +106,15 @@ object Process:
           enrollment <- ZIO.service[PasskeyEnrollment]
           browser    <- browserLogin(config.watchAuth, enrollment)
           decisions  <- ZIO.foreach(approvals) { queue =>
-            val policy = enrollment.policy.copy(userVerification = UserVerification.Required)
-            val layer  = ZLayer.make[WebAuthnVerifier](
-              Digest.live,
-              P256.live,
-              ZLayer.succeed(enrollment.store),
-              Passkeys.verifier(policy),
-            )
-            ZIO.service[WebAuthnVerifier].provide(layer).map(WatchApprovals(queue, policy.rpId, _))
+            ZIO
+              .service[WatchApprovals]
+              .provide(
+                ZLayer.succeed(queue),
+                Digest.live,
+                P256.live,
+                ZLayer.succeed(enrollment.store),
+                WatchApprovals.layer(enrollment.policy),
+              )
           }
           (login, setup) = browser
           auth           = WatchAuth(config.access.nonEmpty, login, csrf, enrollment.policy.origins)

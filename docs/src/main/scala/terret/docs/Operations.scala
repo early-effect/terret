@@ -129,16 +129,13 @@ for all settings.
 
 ## Watch bundle assembly and the session card
 
-Link both browser mains before running a local instance for passkey or MCP Apps testing:
+The app build packages the current `/watch.js` automatically. For local MCP Apps testing, link the session card:
 
-    CI=true ./histos run watch --platform js
     CI=true ./histos run card --platform js
 
-Histos writes each optimized product under `.histos/run/<module>/<scala>/js/full/<link-id>/linked/full.js`.
-Copy the `watch` product to `app/src/main/resources/terret/watch.js` and the `card` product to
-`mcp/src/main/resources/terret/session-card.js`. The linker products and assembled resources are
-gitignored. The current build keeps assembly separate. Without those files, `/watch.js` reports
-`watch script is missing`, and the card shell cannot mount its view. For a physical passkey test,
+Copy the optimized `card` product from `.histos/run/card/<scala>/js/full/<link-id>/linked/full.js`
+to `mcp/src/main/resources/terret/session-card.js`. The product and assembled resource are
+gitignored. Without it, the card shell cannot mount its view. For a physical passkey test,
 configure the watch origin and relying-party ID, then enroll using the setup steps above.
 Use Touch ID or a WebAuthn hardware key that supports discoverable credentials.
 Then submit a watch action to verify the new passkey. Use your existing key to approve enrollment
