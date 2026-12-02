@@ -328,11 +328,20 @@ credential file is configured, one Terret process owns it and persists the enrol
 and stdio still trusts the owner of the pipe.
 
 With `true`, mutating MCP tools, including `open` and `remove_worktree`, require a fresh assertion
-on both transports. The initial call without an assertion returns an approval challenge without
-running the tool. Retry with the same arguments and send the challenge and assertion under
-`_meta.rocks.earlyeffect/stepUp`. Read-only tools do not require step-up. Mutating calls fail closed
-if the passkey store is empty or no origin is allowed by `terret.passkey.origins`. Enroll discoverable
-passkeys from [Watch](watch.html).
+on both transports. On HTTP with a configured watch listener and compatible origin, a call without
+an assertion waits for a decision in [Watch](watch.html#mcp-approvals). The authenticated owner sees
+a bounded preview. Decision requests also need a trusted browser origin and a CSRF token. Approval
+requires user verification from an enrolled passkey. The random challenge identifies a single
+waiting call, including its original arguments. It cannot approve another call, even with identical
+arguments. Approval, denial, expiry, and interruption remove the pending request. A verified
+assertion releases only that caller; Terret issues no reusable grant.
+
+For an inline ceremony on HTTP, send `_meta` with `"terret/stepUpMode": "inline"` to request the
+challenge. Stdio and HTTP without an eligible watch listener issue an inline challenge by default.
+Retry with the same arguments and send the challenge and assertion under
+`_meta.rocks.earlyeffect/stepUp`. Calls with that assertion field go directly to inline verification.
+Read-only tools need no step-up. Enrollment and verification still require a configured relying
+party and allowed origin.
 
 HTTP job approval and `/watch` verification apply independently of this flag. That includes native
 passkey sign-in, steering, and additional passkey enrollment.

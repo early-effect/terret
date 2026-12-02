@@ -1,6 +1,8 @@
 package terret.app
 
 import heddle.oauth.passkey.UserVerification
+import terret.mcp.McpApprovalQueue.Lifetime
+import zio.Duration
 
 import java.nio.file.Path
 
@@ -13,6 +15,7 @@ final case class PasskeySettings(
     userVerification: UserVerification,
     file: Option[Path],
     mcpStepUp: Boolean = false,
+    approvalTimeout: Lifetime = Lifetime.default,
 )
 
 object PasskeySettings:
@@ -23,3 +26,4 @@ enum PasskeyError:
   case RpId
   case UserVerification(value: String)
   case File
+  case ApprovalTimeout(value: Duration)

@@ -5,6 +5,7 @@ import heddle.route.{Handler, PathDsl, Routes}
 import heddle.sse.Sse
 import terret.Terret
 import terret.app.{AuthLog, AuthReason}
+import terret.mcp.McpApprovalQueue
 import terret.session.SessionId
 import zio.durationInt
 import zio.stream.ZStream
@@ -18,16 +19,17 @@ object WatchRoutes:
       steer: Steer,
       csrf: CsrfTokens,
       enrollment: ZIO[Any, Nothing, EnrollmentState] = ZIO.succeed(EnrollmentState.Disabled),
+      approvals: Option[McpApprovalQueue] = None,
   ): Routes[AuthLog & WatchViewer, Nothing] =
     import PathDsl.*
     import heddle.route.string
     assets ++ Routes(
       Method.GET / "watch" -> Handler.fromFunctionZIO(request =>
-        identified { enrollment.flatMap(state => page(terret, steer, csrf, state, None, request)) }
+        identified { enrollment.flatMap(state => page(terret, steer, csrf, state, approvals, None, request)) }
       ),
       Method.POST / "watch" / "open" -> Handler.fromFunctionZIO(request => identified { open(steer, csrf, request) }),
       (Method.GET / "watch" / string("id")).handle((id, request) =>
-        identified { enrollment.flatMap(state => page(terret, steer, csrf, state, Some(id), request)) }
+        identified { enrollment.flatMap(state => page(terret, steer, csrf, state, approvals, Some(id), request)) }
       ),
       (Method.GET / "watch" / string("id") / "events").handle((id, request) =>
         identified { events(terret, streams, id, request) }
@@ -66,6 +68,7 @@ object WatchRoutes:
       steer: Steer,
       csrf: CsrfTokens,
       enrollment: EnrollmentState,
+      approvals: Option[McpApprovalQueue],
       id: Option[String],
       request: Request,
   )(using WatchViewer): ZIO[AuthLog, Nothing, Response] =
@@ -73,7 +76,7 @@ object WatchRoutes:
       case Left(_)      => ZIO.succeed(WatchSecurity.seal(WatchSecurity.badQuery, hsts = true))
       case Right(query) =>
         id match
-          case None      => render(terret, csrf, enrollment, None, Chunk.empty, None, query)
+          case None      => render(terret, csrf, enrollment, approvals, None, Chunk.empty, None, query)
           case Some(raw) =>
             SessionId.from(raw) match
               case Left(_)        => deny(request)
@@ -91,7 +94,7 @@ object WatchRoutes:
                             val rows   = WatchFeed.shape(found.events, query)
                             val stream = Some(WatchQuery.events(raw, query, found.cursor))
                             steer.queue(session).flatMap { queue =>
-                              render(terret, csrf, enrollment, Some(raw), rows, stream, query, queue)
+                              render(terret, csrf, enrollment, approvals, Some(raw), rows, stream, query, queue)
                             },
                         ),
                   )
@@ -100,6 +103,7 @@ object WatchRoutes:
       terret: Terret,
       csrf: CsrfTokens,
       enrollment: EnrollmentState,
+      approvals: Option[McpApprovalQueue],
       selected: Option[String],
       feedRows: Chunk[WatchRow],
       stream: Option[String],
@@ -107,10 +111,11 @@ object WatchRoutes:
       queue: Chunk[Queued] = Chunk.empty,
   )(using who: WatchViewer): ZIO[Any, Nothing, Response] =
     for
-      nonce <- Nonce.next
-      token <- csrf.issue(summon[WatchViewer].id)
-      rows  <- WatchPage.listed(terret)
-      body  <- WatchPage.render(
+      nonce   <- Nonce.next
+      token   <- csrf.issue(summon[WatchViewer].id)
+      rows    <- WatchPage.listed(terret)
+      pending <- ZIO.foreach(approvals.filter(_ => who.signedIn))(_.snapshot)
+      body    <- WatchPage.render(
         rows,
         selected,
         feedRows,
@@ -122,6 +127,7 @@ object WatchRoutes:
         showLogout = who match
           case WatchViewer.Session(_)                           => true
           case WatchViewer.Access(_) | WatchViewer.Bootstrap(_) => false,
+        approvals = pending,
       )
     yield WatchSecurity.seal(WatchSecurity.html(WatchPage.document(body, nonce, query), nonce), hsts = true)
 

@@ -111,6 +111,7 @@ terret {
     origins = ""
     userVerification = required
     mcpStepUp = false
+    approvalTimeout = 120 seconds
     # file = "/absolute/passkeys.json"
   }
   supervisor = none
@@ -193,7 +194,11 @@ grant that other path.
 
 `terret.passkey.mcpStepUp` controls approval for mutating MCP tools only. Mutating HTTP job routes,
 watch steering, and enrollment after the first passkey still require fresh WebAuthn approval.
-Native passkey sign-in is unchanged.
+Native passkey sign-in is unchanged. HTTP MCP calls without an assertion wait in the `/watch`
+approval queue when a watch listener and a compatible allowed origin are configured. The timeout
+link uses `terret.watch.origin` when it is compatible. With Cloudflare Access, it can also use the
+first compatible allowed origin in sorted order. Stdio and HTTP without an eligible watch listener
+use inline challenges.
 
 Enroll discoverable passkeys from `/watch`. The relying-party ID must be valid for the watch hostname
 and match the credentials. `passkey.origins` must include the exact browser origin: scheme, host,
@@ -203,9 +208,10 @@ the challenge contract.
 | Key | Env | Default | Meaning |
 | --- | --- | --- | --- |
 | `passkey.mcpStepUp` | `TERRET_PASSKEY_MCP_STEP_UP` | `false` | Boolean. Set to `true` to require a fresh passkey assertion for mutating MCP tool calls on HTTP and stdio. With no enrolled credential or allowed origin, those calls cannot be approved. |
+| `passkey.approvalTimeout` | `TERRET_PASSKEY_APPROVAL_TIMEOUT` | `120 seconds` | How long an HTTP MCP call can wait for `/watch` approval. Accepts durations from 1 second through 5 minutes. The caller and any proxy also need enough time to keep the request open. |
 | `passkey.rpId` | `TERRET_PASSKEY_RPID` | `localhost` | WebAuthn relying-party ID. An empty value is rejected. |
 | `passkey.origins` | `TERRET_PASSKEY_ORIGINS` | empty | Comma-separated allowed origins. Empty denies enrollment and every assertion. |
-| `passkey.userVerification` | `TERRET_PASSKEY_USERVERIFICATION` | `required` | `required` or `preferred`, for enrollment and assertions. |
+| `passkey.userVerification` | `TERRET_PASSKEY_USERVERIFICATION` | `required` | `required` or `preferred`, for enrollment and inline assertions. Queued approvals always require user verification. |
 | `passkey.file` | `TERRET_PASSKEY_FILE` | unset | Absolute public credential file path. Terret loads it at startup and writes it after enrollment. Unset keeps the store in memory until the process exits. |
 
 ## Key

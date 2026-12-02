@@ -30,6 +30,10 @@ object TerretMcp:
   enum RemovalAccess:
     case RequireKey, TrustedStdio
 
+  private[mcp] enum StepUpMode:
+    case Disabled, Inline
+    case Watch(queue: McpApprovalQueue)
+
   def mcp(
       terret: Terret,
       version: String,
@@ -57,38 +61,39 @@ object TerretMcp:
       access: GhAccess = GhAccess.empty,
       removalAccess: RemovalAccess = RemovalAccess.RequireKey,
       mcpStepUp: Boolean = false,
+      approvals: Option[McpApprovalQueue] = None,
   ): Either[TerretMcpError, Served] =
+    val mode =
+      if !mcpStepUp then StepUpMode.Disabled else approvals.fold[StepUpMode](StepUpMode.Inline)(StepUpMode.Watch(_))
     api(terret, version, tools, gh, access).flatMap { built =>
-      Mcp.from(built).left.map(TerretMcpError.Rejected(_)).flatMap { raw =>
-        raw
-          .instructions(summary)
-          .withTool(removalTool(terret, key, removalAccess))
-          .flatMap(
-            _.event[MilestoneFilter, MilestoneData]("session.milestone", "A session milestone")
-              .pollAndWebhook(MilestoneEvents.accept)
-          )
-          .flatMap { milestones =>
-            milestones
-              .event[ActivityFilter, ActivityData]("session.activity", "Fine-grained session activity")
-              .pollAndWebhook(ActivityEvents.accept)
-          }
-          .left
-          .map(TerretMcpError.Rejected(_))
-          .flatMap { declared =>
-            val keyed    = declared.principal(EventsKey.principal(key))
-            val tuned    = keyed.eventPolicy(events.ttl).verificationPolicy(events.verification)
-            val identity = SessionCard.identity(key, removalAccess)
-            for
-              jobs    <- HttpStepUp.routes(built).left.map(TerretMcpError.Rejected(_))
-              viewed  <- Jobs.withSessionCard(tuned).left.map(TerretMcpError.Card(_))
-              guarded <-
-                if mcpStepUp then CardStepUp.require(viewed).left.map(TerretMcpError.Rejected(_))
-                else Right(viewed)
-              cards <- guarded.withResources(SessionCard.states(terret, identity)).left.map(TerretMcpError.Rejected(_))
-              owned = identity.fold(cards)(i => cards.withSessionOwner(i.resolve))
-            yield Served(owned, jobs ++ owned.routes, SessionCard.publish(terret, owned, identity))
-          }
-      }
+      CardStepUp
+        .build(built, removalTool(terret, key, removalAccess), mode)
+        .left
+        .map(TerretMcpError.Rejected(_))
+        .flatMap { raw =>
+          raw
+            .instructions(summary)
+            .event[MilestoneFilter, MilestoneData]("session.milestone", "A session milestone")
+            .pollAndWebhook(MilestoneEvents.accept)
+            .flatMap { milestones =>
+              milestones
+                .event[ActivityFilter, ActivityData]("session.activity", "Fine-grained session activity")
+                .pollAndWebhook(ActivityEvents.accept)
+            }
+            .left
+            .map(TerretMcpError.Rejected(_))
+            .flatMap { declared =>
+              val keyed    = declared.principal(EventsKey.principal(key))
+              val tuned    = keyed.eventPolicy(events.ttl).verificationPolicy(events.verification)
+              val identity = SessionCard.identity(key, removalAccess)
+              for
+                jobs   <- HttpStepUp.routes(built).left.map(TerretMcpError.Rejected(_))
+                viewed <- Jobs.withSessionCard(tuned).left.map(TerretMcpError.Card(_))
+                cards <- viewed.withResources(SessionCard.states(terret, identity)).left.map(TerretMcpError.Rejected(_))
+                owned = identity.fold(cards)(i => cards.withSessionOwner(i.resolve))
+              yield Served(owned, jobs ++ owned.routes, SessionCard.publish(terret, owned, identity))
+            }
+        }
     }
 
   private def removalTool(terret: Terret, key: Option[EventsKey], access: RemovalAccess): ToolCall[Any] =

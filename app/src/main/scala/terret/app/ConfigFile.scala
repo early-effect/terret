@@ -16,8 +16,11 @@ object ConfigFile:
   val EnvName  = "TERRET_CONFIG"
   val FileName = "terret.conf"
 
-  private val mcpStepUpKey       = "terret.passkey.mcpStepUp"
-  private val grokIdleTimeoutKey = "terret.grok.idleTimeout"
+  private val scalarSettings = List(
+    "terret.passkey.mcpStepUp"       -> "expected a boolean value",
+    "terret.grok.idleTimeout"        -> "expected a positive finite duration",
+    "terret.passkey.approvalTimeout" -> "expected a duration value",
+  )
 
   final case class Loaded(process: ProcessConfig, service: ServiceConfig)
 
@@ -53,9 +56,10 @@ object ConfigFile:
       open(chosen).mapError(fail).flatMap { file =>
         val provider = file.getOrElse(ConfigProvider.fromMap(Map.empty[String, String]))
         val env      = ConfigProvider.fromEnv().contramapPath {
-          case "mcpStepUp"   => "MCP_STEP_UP"
-          case "idleTimeout" => "IDLE_TIMEOUT"
-          case name          => name
+          case "mcpStepUp"       => "MCP_STEP_UP"
+          case "idleTimeout"     => "IDLE_TIMEOUT"
+          case "approvalTimeout" => "APPROVAL_TIMEOUT"
+          case name              => name
         }
         val chained = env.orElse(provider)
         val checked = file.fold(ZIO.unit)(parsed => check(chosen.path, parsed))
@@ -90,12 +94,9 @@ object ConfigFile:
 
   private def hocon(path: Path, text: String): IO[ConfigFileError, ConfigProvider] =
     ZIO.attempt(ConfigFactory.parseString(text).resolve()).mapError(syntax(path, _)).flatMap { config =>
-      ZIO
-        .fail(ConfigFileError.Malformed(path, mcpStepUpKey, "expected a boolean value"))
-        .unless(scalarOrAbsent(config, mcpStepUpKey)) *>
-        ZIO
-          .fail(ConfigFileError.Malformed(path, grokIdleTimeoutKey, "expected a positive finite duration"))
-          .unless(scalarOrAbsent(config, grokIdleTimeoutKey)) *>
+      ZIO.foreachDiscard(scalarSettings) { (key, detail) =>
+        ZIO.fail(ConfigFileError.Malformed(path, key, detail)).unless(scalarOrAbsent(config, key))
+      } *>
         ZIO.attempt(TypesafeConfigProvider.fromTypesafeConfig(config)).mapError(syntax(path, _))
     }
 

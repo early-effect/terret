@@ -4,6 +4,7 @@ import ascent.ast.{Attr, UI}
 import ascent.domtypes.AttrValue
 import ascent.html.Html
 import terret.Terret
+import terret.mcp.McpApprovalQueue.Pending
 import terret.permission.Permission
 import terret.session.{Session, SessionState}
 import zio.{Chunk, UIO, ZIO}
@@ -59,8 +60,12 @@ object WatchPage:
       queue: Chunk[Queued],
       enrollment: EnrollmentState = EnrollmentState.Disabled,
       showLogout: Boolean = false,
+      approvals: Option[Chunk[Pending]] = None,
   ): UIO[String] =
-    Html.render(page(rows, selected, feedRows, query, stream, csrf, queue, enrollment, showLogout))
+    Html.render(page(rows, selected, feedRows, query, stream, csrf, queue, enrollment, showLogout, approvals))
+
+  private[watch] def approvalsHtml(rows: Chunk[Pending], csrf: String): UIO[String] =
+    Html.render(approvalList(rows, csrf))
 
   def feedHtml(
       feedRows: Chunk[WatchRow],
@@ -80,6 +85,7 @@ object WatchPage:
       queue: Chunk[Queued],
       enrollment: EnrollmentState,
       showLogout: Boolean,
+      approvals: Option[Chunk[Pending]],
   ): UI[Any] =
     val shown    = visible(rows, query)
     val ended    = endedIds(rows)
@@ -88,7 +94,7 @@ object WatchPage:
     el("div", "id" -> "page")(
       phone(shown, selected, query, tools, statuses, ended),
       desk(shown, selected, query, tools, statuses, ended),
-      composer(selected, query, csrf, queue, enrollment, showLogout),
+      composer(selected, query, csrf, queue, enrollment, showLogout, approvals),
       feed(feedRows, selected, query, stream),
     )
 
@@ -366,8 +372,15 @@ object WatchPage:
       queue: Chunk[Queued],
       enrollment: EnrollmentState,
       showLogout: Boolean,
+      approvals: Option[Chunk[Pending]],
   ): UI[Any] =
     el("div", "data-composer" -> "live")(
+      approvals.fold(frag()) { pending =>
+        el("section", "data-approval-stream" -> "/watch/mcp/approvals/events", "aria-label" -> "MCP approvals")(
+          approvalList(pending, csrf),
+          el("p", "data-watch-mcp-error" -> "", "role" -> "alert")(),
+        )
+      },
       passkeys(enrollment, csrf),
       if showLogout then
         el("form", "method" -> "post", "action" -> "/watch/logout", "data-watch-auth-form" -> "")(
@@ -402,6 +415,29 @@ object WatchPage:
       },
       openForm(selected, query, csrf),
     )
+
+  private def approvalList(rows: Chunk[Pending], csrf: String): UI[Any] =
+    val heading = if rows.isEmpty then Chunk.empty else Chunk(el("h2")(t("Pending MCP approvals")))
+    val cards   = rows.map { row =>
+      val path = s"/watch/mcp/approvals/${row.id}"
+      el("article", "data-mcp-approval" -> row.id)(
+        el("strong")(t(row.tool)),
+        el("p")(t(row.target)),
+        el("p")(t(row.arguments)),
+        el("small")(
+          t("Requested "),
+          el("time", "datetime" -> row.createdAt.toString)(t(row.createdAt.toString)),
+          t(" · Expires "),
+          el("time", "datetime" -> row.expiresAt.toString)(t(row.expiresAt.toString)),
+        ),
+        el("form", "method" -> "post", "action" -> s"$path/approve", "data-watch-mcp-form" -> "")(
+          el("input", "type" -> "hidden", "name" -> "csrf", "value" -> csrf)(),
+          el("button", "type" -> "submit")(t("Approve (Touch ID)")),
+          el("button", "type" -> "submit", "formaction" -> s"$path/deny")(t("Deny")),
+        ),
+      )
+    }
+    el("div", "id" -> "mcp-approvals", "aria-live" -> "polite")((heading ++ cards)*)
 
   private[watch] def passkeys(state: EnrollmentState, csrf: String): UI[Any] =
     val message = state match
