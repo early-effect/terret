@@ -25,7 +25,7 @@ import terret.event.{Event, TurnOutcome}
 import terret.hooks.Hooks
 import terret.memory.{InMemory, Script}
 import terret.milestone.Milestones
-import terret.model.{CatalogError, ModelCatalog, ModelKey}
+import terret.model.{CatalogDiagnostic, CatalogError, ModelCatalog, ModelKey}
 import terret.find.{
   Access,
   Enable,
@@ -415,7 +415,19 @@ object McpJobsSpec extends ZIOSpecDefault:
         )
       }
     },
-    test("open without a model field decodes, and a malformed catalog is a gateway error") {
+    test("a malformed catalog returns the typed failure and safe diagnostic on MCP open") {
+      catalogued(Script.echo, stubbed[ModelCatalog]) { host =>
+        val path = "/var/terret/grok.toml"
+        for
+          _ <- stub[ModelCatalog](_.known)(ZIO.fail(CatalogError.Malformed(path, CatalogDiagnostic.InvalidSettings)))
+          reply <- host.call("open", OpenJob("/work", Chunk(Permission.ReadWorkspace), Some("grok-4.7")))
+        yield assertTrue(
+          reply.result.get("isError").contains(Json.Bool(true)),
+          failure(reply) == Right(JobFailure.ModelsMalformed(path, "Invalid Grok settings")),
+        )
+      }
+    },
+    test("open without model and worktree fields decodes and the opened model round-trips") {
       val job     = OpenJob("/work", Chunk.empty)
       val decoded = job.toJsonAST match
         case Right(obj: Json.Obj) =>
@@ -426,8 +438,6 @@ object McpJobsSpec extends ZIOSpecDefault:
       assertTrue(
         decoded == Right(job),
         opened.toJson.fromJson[Opened] == Right(opened),
-        JobFailure.from(TerretError.Models(CatalogError.Malformed("/var/terret/grok.toml", 3))) ==
-          JobFailure.ModelsMalformed("/var/terret/grok.toml", 3),
         JobFailure.from(TerretError.Worktree(terret.git.WorktreeError.Protected)) ==
           JobFailure.WorktreeRefused(WireWorktree.Protected),
         JobFailure.from(TerretError.Worktree(terret.git.WorktreeError.Failed)) == JobFailure.WorktreeFailed,

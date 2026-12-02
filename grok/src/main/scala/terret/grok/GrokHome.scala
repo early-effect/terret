@@ -27,14 +27,17 @@ object GrokHome:
   def layer(source: Path, state: Path): ZLayer[Any, Nothing, GrokHome] =
     ZLayer.succeed(live(source, state))
 
-  def live(source: Path, state: Path): GrokHome = new:
+  def live(source: Path, state: Path): GrokHome =
+    fromSource(GrokConfigSource.toml(source), state)
+
+  private def fromSource(source: GrokConfigSource, state: Path): GrokHome = new:
     def open(history: History): ZIO[Scope, GrokHomeError, Prepared] =
       for
-        text <- ZIO
-          .attemptBlocking(Option.when(Files.isRegularFile(source))(Files.readString(source)))
-          .mapError(_ => GrokHomeError.SourceUnreadable)
-          .someOrFail(GrokHomeError.SourceUnreadable)
-        safe <- GrokToml.withoutAmbientMcp(text)
+        settings <- source.load.mapError {
+          case GrokConfigSource.Error.Unreadable            => GrokHomeError.SourceUnreadable
+          case GrokConfigSource.Error.Malformed(diagnostic) => GrokHomeError.SourceMalformed(diagnostic)
+        }
+        safe = GrokToml.encode(settings)
         root <- directory(state, history)
         dir  <- ZIO.acquireRelease(PrivateDir.open(root).mapError(_ => GrokHomeError.HomeUnavailable))(
           PrivateDir.remove
@@ -106,4 +109,6 @@ object GrokHome:
 end GrokHome
 
 enum GrokHomeError:
-  case SourceUnreadable, SourceMalformed, UnsafeRoundTrip, HomeUnavailable, HistoryUnavailable
+  case SourceUnreadable
+  case SourceMalformed(diagnostic: GrokConfigDiagnostic)
+  case HomeUnavailable, HistoryUnavailable

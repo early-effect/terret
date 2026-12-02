@@ -199,7 +199,7 @@ enum JobFailure derives Schema, JsonCodec:
   case Harness(failure: WireFailure)
   case UnknownModel(name: String, known: Chunk[String])
   case ModelsUnreadable(path: String)
-  case ModelsMalformed(path: String, line: Int)
+  case ModelsMalformed(path: String, diagnostic: String)
   case EmptyQuery
   case BadLimit
   case NotCallable
@@ -233,8 +233,8 @@ object JobFailure:
       case TerretError.UnknownModel(name, known) => UnknownModel(name, known)
       case TerretError.Models(error)             =>
         error match
-          case CatalogError.Unreadable(path)      => ModelsUnreadable(path)
-          case CatalogError.Malformed(path, line) => ModelsMalformed(path, line)
+          case CatalogError.Unreadable(path)            => ModelsUnreadable(path)
+          case CatalogError.Malformed(path, diagnostic) => ModelsMalformed(path, diagnostic.message)
       case TerretError.Worktree(error) => worktree(error)
       case TerretError.BadResume       => BadResume
       case TerretError.Sessions(error) =>

@@ -147,12 +147,17 @@ final class GrokHarness private (
       case GrokTransport.Cli | GrokTransport.AcpStdio =>
         homes
           .open(history)
-          .tapError(error => ZIO.logWarning(s"Grok home preparation failed: $error"))
+          .tapError { error =>
+            val diagnostic = error match
+              case GrokHomeError.SourceMalformed(found) => found.message
+              case GrokHomeError.SourceUnreadable | GrokHomeError.HomeUnavailable | GrokHomeError.HistoryUnavailable =>
+                error.productPrefix
+            ZIO.logWarning(s"Grok home preparation failed: $diagnostic")
+          }
           .mapBoth(
             {
-              case GrokHomeError.HistoryUnavailable                              => HarnessFailure.BadResume
-              case GrokHomeError.SourceMalformed | GrokHomeError.UnsafeRoundTrip =>
-                HarnessFailure.Protocol(ProtocolFault.Malformed)
+              case GrokHomeError.HistoryUnavailable => HarnessFailure.BadResume
+              case GrokHomeError.SourceMalformed(_) => HarnessFailure.Protocol(ProtocolFault.Malformed)
               case GrokHomeError.SourceUnreadable | GrokHomeError.HomeUnavailable =>
                 HarnessFailure.Protocol(ProtocolFault.Incomplete)
             },
