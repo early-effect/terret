@@ -136,7 +136,7 @@ object ShellSandbox:
 
   private object Ready extends ShellSandbox:
     private val text =
-      SeatbeltProfile.render(SeatbeltPolicy(Chunk.empty, Chunk.empty, Chunk.empty, network = false))
+      SeatbeltProfile.render(SeatbeltPolicy(SeatbeltAccess.empty, network = false))
 
     def profile(bounds: ShellBounds): IO[SandboxError, String] =
       ZIO.succeed(text)
@@ -192,33 +192,50 @@ object ShellSandbox:
       existingSystem: String => Option[AbsPath],
       git: GitSeat = GitSeat.empty,
       hooks: Option[AbsPath] = None,
-      ancestors: Chunk[AbsPath] = Chunk.empty,
-      links: Chunk[AbsPath] = Chunk.empty,
+      sessionAliases: Chunk[RootPaths] = Chunk.empty,
+      cwdAliases: Option[RootPaths] = None,
+      protectedRoots: Chunk[AbsPath] = Chunk.empty,
   ): SeatbeltPolicy =
-    val toolReads   = rootOf(jdk) ++ rootOf(sbt)
-    val toolLinks   = linkOf(jdk) ++ linkOf(sbt)
-    val cacheReads  = caches.map(_.root)
-    val cacheWrites = if writable then cacheReads else Chunk.empty
-    val tempPaths   = temp.fold(Chunk.empty[AbsPath])(path => Chunk(path))
-    val hookReads   = hooks.fold(Chunk.empty[AbsPath])(Chunk(_))
-    val system      = SystemReads.flatMap(existingSystem)
-    val allReads    = dedup(reads ++ writes ++ system ++ toolReads ++ cacheReads ++ tempPaths ++ git.reads ++ hookReads)
-    val allWrites   = dedup(writes ++ cacheWrites ++ tempPaths ++ git.writes)
-    val reached     = allReads.foldLeft(Reach(Chunk.empty, Chunk.empty)) { (acc, path) =>
+    val toolReads    = rootOf(jdk) ++ rootOf(sbt)
+    val toolLinks    = linkOf(jdk) ++ linkOf(sbt)
+    val cacheReads   = caches.map(_.root)
+    val cacheWrites  = if writable then cacheReads else Chunk.empty
+    val tempPaths    = temp.fold(Chunk.empty[AbsPath])(path => Chunk(path))
+    val hookReads    = hooks.fold(Chunk.empty[AbsPath])(Chunk(_))
+    val system       = SystemReads.flatMap(existingSystem)
+    val ambientReads = dedup(system ++ toolReads ++ cacheReads ++ tempPaths ++ git.reads ++ hookReads)
+    val ambientReach = reach(ambientReads)
+    val cwdReach     =
+      cwdAliases.fold(Reach(SeatbeltProfile.ancestors(cwd), Chunk.empty))(paths => Reach(paths.ancestors, paths.links))
+    val sessionReads = dedup(reads ++ writes)
+    val sessionReach = reach(sessionReads)
+    val sessionLinks = sessionAliases.flatMap(_.links)
+    SeatbeltPolicy(
+      ambient = SeatbeltAccess(
+        ambientReads,
+        dedup(cacheWrites ++ tempPaths ++ git.writes),
+        dedup(cwdReach.ancestors ++ ambientReach.ancestors ++ toolLinks ++ cwdReach.links),
+        dedup(ambientReach.links ++ toolLinks ++ cwdReach.links),
+      ),
+      network = network,
+      deniedFiles = secrets(caches),
+      protectedRoots = protectedRoots,
+      session = SeatbeltAccess(
+        sessionReads,
+        dedup(writes),
+        dedup(sessionReach.ancestors ++ sessionAliases.flatMap(_.ancestors) ++ sessionLinks),
+        dedup(sessionReach.links ++ sessionLinks),
+      ),
+    )
+
+  private def reach(paths: Chunk[AbsPath]): Reach =
+    paths.foldLeft(Reach(Chunk.empty, Chunk.empty)) { (acc, path) =>
       Option(Path.of(path.text).getParent) match
         case None         => acc
         case Some(parent) =>
           val next = parentsOf(parent)
           Reach(acc.ancestors ++ next.ancestors, acc.links ++ next.links)
     }
-    SeatbeltPolicy(
-      allReads,
-      allWrites,
-      dedup(SeatbeltProfile.ancestors(cwd) ++ reached.ancestors ++ toolLinks ++ ancestors ++ links),
-      network,
-      dedup(reached.links ++ toolLinks ++ links),
-      secrets(caches),
-    )
 
   private def rootOf(grant: Option[Granted]): Chunk[AbsPath] =
     grant.fold(Chunk.empty[AbsPath])(got => Chunk(got.root))
@@ -327,13 +344,17 @@ object ShellSandbox:
       if !ShellSandbox.available then ZIO.fail(SandboxError.Unavailable)
       else
         for
+          homePaths      <- rootsOf(home)
+          protectedRoots <- ZIO
+            .fromEither(SeatbeltProfile.protectedRoots(homePaths))
+            .mapError(_ => SandboxError.BadPath(home.toString))
           cwd    <- rootsOf(bounds.cwd)
           reads  <- ZIO.foreach(bounds.reads)(rootsOf)
           writes <- ZIO.foreach(bounds.writes)(rootsOf)
           host   <- hostGrants
           git    <- gitSeat(Path.of(cwd.resolved.text), bounds.writable)
           hooks  <- hooksGrant
-          policy <- assembled(reads, writes, cwd, bounds, host, temp, git, hooks)
+          policy <- assembled(reads, writes, cwd, bounds, host, git, hooks, protectedRoots)
         yield Prepared(SeatbeltProfile.render(policy, tag), Path.of(cwd.resolved.text), temp)
 
     private def assembled(
@@ -342,9 +363,9 @@ object ShellSandbox:
         cwd: RootPaths,
         bounds: ShellBounds,
         host: HostGrants,
-        temp: AbsPath,
         git: GitSeat,
         hooks: Option[AbsPath],
+        protectedRoots: Chunk[AbsPath],
     ): IO[SandboxError, SeatbeltPolicy] =
       // A path that cannot be stated refuses the command. It is not a defect in the sandbox.
       ZIO
@@ -362,8 +383,9 @@ object ShellSandbox:
             existing,
             git,
             hooks,
-            (cwd +: (reads ++ writes)).flatMap(_.ancestors),
-            (cwd +: (reads ++ writes)).flatMap(_.links),
+            sessionAliases = reads ++ writes,
+            cwdAliases = Some(cwd),
+            protectedRoots = protectedRoots,
           )
         )
         .refineOrDie { case _: IOException | _: SecurityException | _: InvalidPathException =>

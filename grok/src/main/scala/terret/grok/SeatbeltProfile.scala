@@ -24,32 +24,72 @@ object AbsPath:
     ch < ' ' || ch == '\u007f'
 end AbsPath
 
-/** Already-resolved absolute paths. The command string is not an input. */
-final case class SeatbeltPolicy(
+final case class SeatbeltAccess(
     reads: Chunk[AbsPath],
     writes: Chunk[AbsPath],
     ancestors: Chunk[AbsPath],
-    network: Boolean,
     links: Chunk[AbsPath] = Chunk.empty,
-    denies: Chunk[AbsPath] = Chunk.empty,
+)
+
+object SeatbeltAccess:
+  val empty: SeatbeltAccess = SeatbeltAccess(Chunk.empty, Chunk.empty, Chunk.empty)
+
+/** Ambient access precedes protected subtree denies. Session grants may override those denies, while credential files
+  * stay closed even inside a session grant.
+  */
+final case class SeatbeltPolicy(
+    ambient: SeatbeltAccess,
+    network: Boolean,
+    deniedFiles: Chunk[AbsPath] = Chunk.empty,
+    protectedRoots: Chunk[AbsPath] = Chunk.empty,
+    session: SeatbeltAccess = SeatbeltAccess.empty,
 )
 
 object SeatbeltProfile:
+  private val PersonalDirectories = Chunk(
+    "Desktop",
+    "Documents",
+    "Downloads",
+    "Library/Mobile Documents",
+    "Library/Application Support/Firefox",
+    "Library/Application Support/BraveSoftware",
+    "Library/Application Support/Google/Chrome",
+    "Library/Safari",
+  )
+
+  private[grok] def protectedRoots(home: RootPaths): Either[AbsPathError, Chunk[AbsPath]] =
+    val personal = home.aliases.toChunk.flatMap { path =>
+      PersonalDirectories.map(name => s"${path.text.stripSuffix("/")}/$name")
+    }
+    (personal :+ "/Volumes").foldLeft[Either[AbsPathError, Chunk[AbsPath]]](Right(Chunk.empty)) { (found, raw) =>
+      for
+        paths <- found
+        path  <- AbsPath.from(raw)
+      yield paths :+ path
+    }
+
   def render(policy: SeatbeltPolicy): String =
     render(policy, DenialTag.probe)
 
   def render(policy: SeatbeltPolicy, tag: DenialTag): String =
     val body =
       preamble(tag) ++
-        policy.reads.map(path => s"(allow file-read* (subpath ${quote(path)}))") ++
-        policy.writes.map(path => s"(allow file-write* (subpath ${quote(path)}))") ++
-        policy.ancestors.map(path => s"(allow file-read-metadata (literal ${quote(path)}))") ++
-        policy.links.map(path => s"(allow file-read-data (literal ${quote(path)}))") ++
-        // Last matching rule wins, so a literal deny has to follow the cache subpath allow.
-        policy.denies.map(path => s"(deny file-read* (literal ${quote(path)}))") ++
-        policy.denies.map(path => s"(deny file-write* (literal ${quote(path)}))") ++
+        allows(policy.ambient) ++
+        policy.protectedRoots.flatMap { path =>
+          val subpath = s"""(subpath ${quote(path)}) (with message "${tag.text}")"""
+          Chunk(s"(deny file-read* $subpath)", s"(deny file-write* $subpath)")
+        } ++
+        allows(policy.session) ++
+        policy.deniedFiles.map(path => s"(deny file-read* (literal ${quote(path)}))") ++
+        policy.deniedFiles.map(path => s"(deny file-write* (literal ${quote(path)}))") ++
         (if policy.network then Chunk("(allow network*)") else Chunk.empty)
     body.mkString("", "\n", "\n")
+
+  private def allows(access: SeatbeltAccess): Chunk[String] =
+    access.reads.map(path => s"(allow file-read* (subpath ${quote(path)}))") ++
+      access.writes.map(path => s"(allow file-write* (subpath ${quote(path)}))") ++
+      access.ancestors.map(path => s"(allow file-read-metadata (literal ${quote(path)}))") ++
+      access.links.map(path => s"(allow file-read-data (require-all (literal ${quote(path)}) (vnode-type SYMLINK)))")
 
   def quote(path: AbsPath): String =
     val escaped = path.text.flatMap {

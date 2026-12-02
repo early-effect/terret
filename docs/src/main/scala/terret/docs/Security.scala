@@ -93,6 +93,34 @@ path has to resolve strictly inside the project root. `hooks` and the common `HE
 read-only. A path outside the project root is not granted, and the main checkout's files are not
 granted.
 
+### Protected personal directories
+
+The shell's Seatbelt profile adds a gate to macOS Transparency, Consent, and Control (TCC).
+By default the profile denies reads and writes to these paths and their contents:
+
+- `~/Desktop`, `~/Documents`, `~/Downloads`, `~/Library/Mobile Documents`, and `/Volumes`.
+- `~/Library/Application Support/Firefox`, `~/Library/Application Support/BraveSoftware`,
+  `~/Library/Application Support/Google/Chrome`, and `~/Library/Safari`.
+
+Ambient host and runtime grants do not override these denials. The session workspace and
+`terret.readRoots` or `terret.writeRoots` can restore access to the paths they cover. Reads and
+writes are evaluated separately: the workspace and either root setting restore reads, while
+writes require `WriteWorkspace` and coverage by the workspace or `terret.writeRoots`. A Terret
+grant leaves macOS authorization, including TCC, in effect.
+
+### Localhost-only Playwright UI vetting
+
+Get operator approval and bind the test app to a loopback address. Allow only loopback navigation
+and requests. Block external requests and redirect hops that leave loopback. Use a fresh,
+disposable browser context or temporary profile and keep artifacts in a disposable temporary
+directory. Never load a personal browser profile.
+
+Playwright MCP runs outside the shell's Seatbelt profile and is a separate trust boundary. Enforce
+the loopback restriction separately: it does not narrow the general `Network` grant. Never use
+Playwright MCP to bypass Terret's network grants. `GrokHome` strips ambient `mcp_servers` from
+local Grok launches. Terret passes ACP only explicitly granted servers from the workspace's
+`.mcp.json`; grant them only from a trusted workspace. See [Config](config.html).
+
 ### Temp
 
 - Each session gets its own directory, mode 0700, created in one step when the session opens and

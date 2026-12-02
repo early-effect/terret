@@ -39,7 +39,7 @@ object JdkGrantSpec extends ZIOSpecDefault:
               .split('\n')
             val readRoot = s"(allow file-read* (subpath \"$root\"))"
             val readMeta = s"(allow file-read-metadata (literal \"$link\"))"
-            val readData = s"(allow file-read-data (literal \"$link\"))"
+            val readData = s"(allow file-read-data (require-all (literal \"$link\") (vnode-type SYMLINK)))"
             val readLink = s"(allow file-read* (subpath \"$link\"))"
             val noMap    = !lines.exists(_.startsWith("(allow file-map-executable (subpath"))
             val noWrite  = !lines.exists(line => line.contains("file-write") && line.contains(root))

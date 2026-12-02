@@ -44,7 +44,7 @@ object RootTraversalSpec extends ZIOSpecDefault:
           line.startsWith("(allow file-write* (subpath") && line.contains(root.toString)
         }.toSet
         val rootLinks = lines.filter { line =>
-          line.startsWith("(allow file-read-data (literal") && line.contains(root.toString)
+          line.startsWith("(allow file-read-data (require-all (literal") && line.contains(root.toString)
         }.toSet
         assertTrue(
           rootReads == Set(readSub(literal), readSub(resolved)),
@@ -96,7 +96,7 @@ object RootTraversalSpec extends ZIOSpecDefault:
     s"(allow file-write* (subpath \"$path\"))"
 
   private def data(path: Path): String =
-    s"(allow file-read-data (literal \"$path\"))"
+    s"(allow file-read-data (require-all (literal \"$path\") (vnode-type SYMLINK)))"
 
   private def meta(path: Path): String =
     s"(allow file-read-metadata (literal \"$path\"))"
