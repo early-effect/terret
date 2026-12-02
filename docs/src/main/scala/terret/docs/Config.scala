@@ -181,8 +181,9 @@ is removed. A dsh spawn gets its own directory and that same environment. Supply
 `-Djava.io.tmpdir` on the java command line is later and is accepted, because the seatbelt does not
 grant that other path.
 
-## Grants
-
+""",
+    section("Grants")(
+      md"""
 | Key | Env | Default | Meaning |
 | --- | --- | --- | --- |
 | `mcp` | `TERRET_MCP` | empty | Opt-in grant for harness MCP calls. Empty denies them. `histos` grants every tool on that server. `histos:version` grants only `version`. An allowed server comes from the workspace `.mcp.json` and is passed on ACP `session/new`. `find` and `call` use that same grant. Empty returns no hits and hint `NoGrants`. A call also needs the server defined in `.mcp.json`. dsh stores the value and does not pass servers. |
@@ -190,8 +191,10 @@ grant that other path.
 | `gh` | `TERRET_GH` | empty | Grants `gh` operations on the session workspace. Empty denies them. `read` lists and views pull requests, issues, checks, and workflow runs. `write` creates and comments, merges when the caller names a method, and pushes the current branch with `gh_push`. `write` does not grant read. `read,write` grants both. A missing grant names itself. dsh does not apply it. |
 | `github.repo` | `TERRET_GITHUB_REPO` | unset | Accepted as `owner/name` and not used. Gh tools target the session workspace `origin`, and only an `early-effect` repository is allowed. A missing origin or any other owner refuses the call. A value that is not `owner/name` is still rejected at startup. |
 
-## Passkey
-
+"""
+    ),
+    section("Passkey")(
+      md"""
 `terret.passkey.mcpStepUp` controls approval for MCP tools. It accepts `false`, `true`, or a policy
 object. Mutating HTTP job routes, watch steering, and enrollment after the first passkey still
 require fresh WebAuthn approval. Native passkey sign-in is unchanged. HTTP MCP calls without an
@@ -246,9 +249,10 @@ terret.passkey.mcpStepUp {
 Startup checks approved directories and their symlink targets. `/`, home directories, and paths
 that overlap protected personal directories are ineligible. Approved directories must already
 exist. See [Security](security.html#mcp-passkey-step-up) for decision ordering and model inputs.
-
-## Key
-
+"""
+    ),
+    section("Key")(
+      md"""
 There is one key. Set one source, not both.
 
 | Key | Env | Meaning |
@@ -262,7 +266,9 @@ same match is the event subscriber's principal: `key:` plus the first 8 hex char
 SHA-256. A missing source on HTTP logs the error and exits non-zero. Stdio trusts the owner of
 the pipe. `events/subscribe` on that pipe stays forbidden. The key is not logged. `TERRET_KEY` in
 the process environment is not a source.
-
+"""
+    ),
+    md"""
 ## Events, journal, and command timing
 
 | Key | Env | Default | Meaning |
@@ -279,8 +285,9 @@ the process environment is not a source.
 All command durations and event TTLs must be finite and shorter than `Long.MaxValue` nanoseconds.
 Event TTLs have a minimum of one millisecond.
 
-## Watch authentication
-
+""",
+    section("Watch authentication")(
+      md"""
 | Key | Env | Default | Meaning |
 | --- | --- | --- | --- |
 | `watch.port` | `TERRET_WATCH_PORT` | 8081 | Watch listener port on `127.0.0.1`. Overrides `access.port`. Use a separate port from the local listener. |
@@ -300,9 +307,10 @@ listener. The local listener (default `127.0.0.1:8080`) never serves `/watch`. O
 A reverse proxy must preserve the browser's `Host`, including any non-default port. See
 [Operations](operations.html#watch-authentication) for setup and [Security](security.html) for
 the verification rules.
-
-## Models and supervisor
-
+"""
+    ),
+    section("Models and supervisor")(
+      md"""
 | Key | Env | Default | Meaning |
 | --- | --- | --- | --- |
 | `grok.config` | `TERRET_GROK_CONFIG` | `user.home` joined with `.grok/config.toml` | Source TOML for local Grok launches and model lookup. `[model.<name>]` tables name the models `open` may request. An empty path is rejected. A `~` written in the setting is literal. |
@@ -339,8 +347,10 @@ The generated config uses this allowlist:
 
 `model_provider` names an existing entry in `[model_providers]`. `auth_provider` on a model
 or on a referenced model provider names an existing entry in `[auth_provider]`. Only referenced
-providers are written. For example, a Bedrock model provider can set `base_url`, `api_backend`,
-and `auth_provider`; the credential helper can take its region and SSO profile as `args`.
+providers are written. For a model served locally, point the model or its provider at that
+endpoint using `api_base_url` or `base_url`, as appropriate. A Bedrock model provider can set
+`base_url`, `api_backend`, and `auth_provider`; the credential helper can take its region and
+SSO profile as `args`. Grok uses the configured endpoint and helper.
 Terret drops unknown settings and all `mcp_servers` declarations. ACP receives the session's
 granted servers separately.
 
@@ -374,7 +384,8 @@ launch home. See [Jobs](jobs.html) for the session lifecycle.
 
 Restart and launchd install steps are on the [Operations](operations.html) page. Milestone and
 activity events are on the [Events](events.html) page.
-""",
+"""
+    ),
     exampleValue(ProcessConfig.local.harness).assert { harness =>
       assertTrue(harness == ProcessHarness.Grok(GrokConfig.stdio))
     },

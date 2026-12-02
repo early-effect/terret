@@ -260,7 +260,7 @@ object build extends HistosBuild:
       .name("terret")
       .organization("rocks.earlyeffect")
       .title("Terret")
-      .description("Hosts talk to coding harnesses.")
+      .description("Typed code mode and confined local execution for coding hosts.")
       .homepage("https://github.com/early-effect/terret")
       .libraryShip
       .ci(SiteCi.Publish(SitePublish.Automatic))

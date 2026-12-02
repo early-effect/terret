@@ -11,29 +11,55 @@ import zio.test.*
 object Run extends DocSpec:
   def doc = page("Terret")(
     md"""
-Terret is named for the ring a rein passes through. It is the guide between a driver and a horse,
-the way a heddle is a guide on a loom. It is not the host, and it is not the harness.
+Terret gives a coding host a typed way to run work on your machine while you set the limits on
+what that work can do. The host opens a workspace, starts a turn, and follows its progress through
+MCP. Terret runs those jobs through a Grok Build or dsh adapter.
 
-A coding host speaks MCP. Cursor, Claude Code, Grok Bot, and Warp are hosts. A coding harness does
-not speak MCP. Grok Build and dsh are harnesses. Terret takes MCP in and talks to the harness
-through an adapter. The core never learns a harness's name.
+## Typed code mode
 
-```mermaid
-flowchart LR
-  host["MCP host"] --> mcp["MCP inbound"]
-  mcp --> core["terret core"]
-  core --> adapter["adapter"]
-  adapter --> harness["harness"]
-  core -.-> sandbox["command sandbox"]
-```
+The host drives jobs with named inputs and results, such as `open`, `run`, and `status`. Terret
+implements those contracts as typed Scala endpoints and exposes native Scala tools such as
+`remove_worktree`. For downstream MCP tools, `find` searches the catalog for granted matches.
+`call` checks the grant again and dispatches to the server and tool the host names. Dispatch is
+deterministic: the caller chooses the target, and server policy governs access.
+Search ranking and downstream results can vary. See [Jobs and code mode](jobs.html#code-mode).
 
-From this repository, `./histos run app` listens on `http://127.0.0.1:8080/mcp`. Point a host at
-that URL with the `x-terret-key` header. The [Attach](attach.html) page covers how a host connects.
-Jobs, the watch page, events, the permission ceiling, config, and operations are in the pages
-that follow.
+## Secure local execution
 
-The default harness is Grok: command `grok`, transport `AcpStdio`, approval `Ask`. `harness` `dsh`
-selects the dsh adapter. `listen` `stdio` is the other pipe. The same jobs are on both.
+- The server's [permission ceiling](ceiling.html) starts at `Closed`: workspace reads only. For
+  Grok ACP shell commands Terret launches, the OS sandbox enforces file and network grants. macOS
+  Seatbelt [denies protected personal folders](security.html#protected-personal-directories) by
+  default, with scoped exceptions for the workspace and configured roots. The Grok process itself
+  runs outside the shell sandbox.
+- A headless HTTP MCP client can wait for its owner to approve a mutating tool call out of band in
+  [/watch](watch.html#mcp-approvals), using an enrolled passkey such as Touch ID on a supported Mac.
+  This requires a configured watch listener, a compatible passkey origin, and
+  `terret.passkey.mcpStepUp = true` (default `false`). Watch steering, additional passkey enrollment,
+  and mutating HTTP job routes require a fresh assertion independently of that flag.
+  See [Security](security.html#mcp-passkey-step-up).
+- Terret runs granted [GitHub jobs](security.html#github-credentials) with the service token outside the
+  session sandbox. GitHub read and write grants are separate and both are off by default.
+
+## Sessions and models
+
+`open` can create a [managed Git worktree](jobs.html#worktree) for the session, and
+`remove_worktree` removes the checkout while keeping the branch. Hosts can follow
+[session events](events.html), and compatible MCP Apps hosts can also display a
+[read-only session card](watch.html#session-card) with live state.
+
+Grok is the default harness: command `grok`, transport `AcpStdio`, approval `Ask`. For local
+Grok launches, `open` can select a configured model, including a model at a local endpoint or a
+Bedrock provider set up with an SSO credential helper. See [Models](config.html#models-and-supervisor).
+Set `terret.harness = dsh` to select the dsh adapter.
+
+Terret is named for the ring a rein passes through: a guide between the host and the harness.
+
+## Quick start
+
+Set an [HTTP key source](config.html#key), then run `./histos run app` from this repository.
+Point the host at `http://127.0.0.1:8080/mcp` with the `x-terret-key` header.
+[Attach](attach.html) explains how to connect, including the `stdio` listen mode.
+[Config](config.html) lists the settings read at startup from `~/.config/terret/terret.conf`.
 
 The coordinates are the latest stable, `<terret ship>`.
 

@@ -11,11 +11,27 @@ import terret.permission.PermissionPolicy
 import zio.ZIO
 import zio.test.*
 
-/** The host catalog. The names are the jobs, not a harness. */
+/** The host job and tool catalog. */
 object Jobs extends DocSpec:
   def doc = page("Jobs")(
+    section("Code mode")(
+      md"""
+The host drives Terret through named jobs. The Scala implementation declares each job as a Heddle
+endpoint with typed inputs, results, and errors: `open`, for example, takes `OpenJob`, returns
+`Opened`, and can fail with `JobFailure`. Heddle exposes those job schemas over MCP. Terret also
+registers `remove_worktree` directly as a typed Scala MCP tool with `Mcp.native`.
+
+`find` and `call` extend that surface to downstream MCP tools. `find` takes a query and a result
+limit `k`. It searches the `.mcp.json` catalog at `terret.root` and returns callable hits according
+to `terret.mcp`. A hit includes the server, tool name, and description. The host chooses the
+server and tool to send to `call`, which checks the grant again before dispatching. The `call`
+job has a typed Scala contract; its downstream `arguments` field is a JSON object encoded as text.
+The grant and explicit target govern dispatch; the search uses ranked matches and the downstream
+tool controls its result. See [Config](config.html#grants) for the default empty grant.
+"""
+    ),
     md"""
-A host attaches to these jobs. The names are the jobs, not a harness.
+## Job catalog
 
 | Job | Role |
 | --- | --- |
@@ -73,9 +89,9 @@ Server shutdown closes all owned scopes. CLI children are scoped to one turn, an
 connects to an externally managed server. Neither uses the ACP stdio idle timer. The shipped
 local launcher on macOS and Linux uses `/usr/bin/perl` with its POSIX module. Its scope owns the
 process group, so shutdown also cleans up descendants after the worker has exited.
-
-## Worktree
-
+""",
+    section("Worktree")(
+      md"""
 `open` takes an optional `worktree` object with `branch` and `base`. Terret, not the session, runs
 `git worktree add` and then confines the session to the new directory. Its path is
 `<checkout-root>/<repo>/<branch-with-slashes-replaced>`, where `<checkout-root>` is
@@ -117,7 +133,9 @@ the final removal. Terret keeps the branch and prunes stale registration metadat
 source repository after removal. `PruneFailed` means the checkout was removed and pruning failed.
 `AddIncomplete` means Git may have left a partial checkout or a new branch. Inspect both before
 retrying.
-
+"""
+    ),
+    md"""
 ## Grants
 
 `terret.gh` is empty unless set. `read` and `write` are separate grants. `write` does not grant

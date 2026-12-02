@@ -31,8 +31,13 @@ A ceiling without `RunCommands` removes the shell, including both names Grok use
 shell is granted, its cwd is the workspace. The scan refuses a write the command line shows unless
 `WriteWorkspace` covers that path. A command terret starts is confined: it may write in the workspace
 and `writeRoots` only when `WriteWorkspace` is granted, it may read the workspace, `readRoots`, and
-every write root, and network follows `Network`. The SDKMAN JDK is readable when `current` resolves to a directory
-strictly inside `~/.sdkman/candidates/java/`. The link is only a literal, so lookup can lstat and
+every write root, and network follows `Network`. On macOS, the shell's Seatbelt profile denies
+reads and writes to [protected personal directories](security.html#protected-personal-directories)
+by default. The workspace and explicitly configured roots can restore access to the paths they
+cover, subject to the session's grants and macOS authorization.
+
+The SDKMAN JDK is readable when `current` resolves to a directory strictly inside
+`~/.sdkman/candidates/java/`. The link is only a literal, so lookup can lstat and
 readlink it, and a symlink at `.sdkman` is not granted. A symlink inside that directory that
 points outside it is denied. SDKMAN sbt is the same kind of grant: `candidates/sbt/current` and the
 directory it resolves to, when that directory is real and strictly inside `candidates/sbt`, or

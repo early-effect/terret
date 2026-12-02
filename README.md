@@ -1,31 +1,34 @@
 # Terret
 
-Terret is the ring a rein passes through: an MCP server that lets coding hosts drive harnesses such as Grok Build and dsh, with a deny-by-default permission ceiling and confined commands.
-
-The name is from the rings on a harness that the reins pass through, the way a heddle is a guide on a loom. It is not the host, and it is not the harness.
+Terret gives a coding host a typed way to run work on your machine while you set the limits on what that work can do. The host can open a workspace, start a turn, and follow its progress through MCP. Terret adapts those same jobs to Grok Build or dsh.
 
 [Documentation](https://www.earlyeffect.rocks/terret/) · [CI](https://github.com/early-effect/terret/actions/workflows/ci.yml)
 
-## Why
+## Typed code mode
 
-- Hosts speak MCP. Harnesses do not. Terret takes MCP in and talks to the harness through an adapter, so the core stays harness-agnostic.
-- Sessions, a permission ceiling, streamed events, and confined commands are built in.
-- Hosts that support MCP Apps get a read-only Scala.js session card from `open`. Compatible hosts can subscribe to live session state. The card never calls tools.
-- The Cloudflare Access owner can enroll a first passkey directly in `/watch`. Additional enrollment, watch steering, and mutating HTTP job routes require a fresh assertion from an enrolled passkey. Mutating MCP tools require one only with `terret.passkey.mcpStepUp = true` (default `false`). See [watch enrollment and approval](https://www.earlyeffect.rocks/terret/watch.html) and [MCP step-up](https://www.earlyeffect.rocks/terret/security.html).
-- `SpawnSubagents` on `open` lets that session start a helper. The helper keeps the session's confinement. The [ceiling page](https://www.earlyeffect.rocks/terret/ceiling.html) is the contract.
-- `open` can create a linked Git checkout under `terret.worktreeRoot` and confine the session to it. `remove_worktree` removes a managed checkout without deleting its branch.
-- A session command may read the system TLS config (`/etc/ssl`) and nothing else under `/etc`.
-- Grok Build and dsh ship as adapters. The process defaults to Grok.
+The host drives typed Scala jobs such as `open`, `run`, and `status`, plus native tools such as `remove_worktree`. Terret exposes their input and result schemas through MCP. For downstream tools, `find` searches the configured `.mcp.json` catalog for granted matches. `call` takes an explicit server and tool name plus a JSON object as text, and checks the grant again before dispatch. Dispatch is deterministic: the host names the target and policy decides whether it is granted. Search ranking and tool results can vary. [See the job and tool contracts](https://www.earlyeffect.rocks/terret/jobs.html#code-mode).
+
+## Secure local execution
+
+- **A server-set ceiling.** The default `Closed` policy grants workspace reads only. With `RunCommands` granted, Terret confines the Grok ACP commands it launches at the OS level, with writes and network separately gated. macOS Seatbelt denies reads and writes to protected personal folders such as Desktop, Documents, and Downloads by default; explicit workspace and root grants can restore scoped access subject to macOS controls. The Grok process itself runs outside this shell sandbox. [Permission ceiling](https://www.earlyeffect.rocks/terret/ceiling.html) · [Sandbox rules](https://www.earlyeffect.rocks/terret/security.html#sandbox)
+- **Out-of-band approval.** With `terret.passkey.mcpStepUp = true` (default `false`), mutating MCP tools require a fresh passkey assertion. With a watch listener and a compatible passkey origin configured, a headless HTTP MCP call can wait while the signed-in owner reviews it and approves that one call with a passkey, such as Touch ID on a supported Mac. Watch steering, additional passkey enrollment, and mutating HTTP job routes require a fresh assertion independently of the flag. [Watch approvals and enrollment](https://www.earlyeffect.rocks/terret/watch.html#mcp-approvals) · [Step-up contract](https://www.earlyeffect.rocks/terret/security.html#mcp-passkey-step-up)
+- **GitHub credentials stay with the service.** Terret runs the granted GitHub jobs with the service token outside the session sandbox. GitHub read and write grants are separate and both are off by default. [GitHub security contract](https://www.earlyeffect.rocks/terret/security.html#github-credentials)
+
+## Sessions and models
+
+`open` can create a linked Git checkout under `terret.worktreeRoot`; `remove_worktree` removes a managed checkout and keeps the branch. Sessions stream events, and compatible MCP Apps hosts can show a read-only Scala.js session card and subscribe to live state. The card calls no tools. With `SpawnSubagents` granted, a helper stays inside its parent session's confinement.
+
+Grok Build is the default adapter. Local Grok launches can select a model from your Grok config, including a model served at a local endpoint or a Bedrock provider configured with an SSO credential helper. [Model configuration](https://www.earlyeffect.rocks/terret/config.html#models-and-supervisor)
 
 ## Quick start
 
-The install coordinate is the latest stable. From this repository:
+Set an [HTTP key source](https://www.earlyeffect.rocks/terret/config.html#key), then run from this repository:
 
 ```sh
 ./histos run app
 ```
 
-That listens on `http://127.0.0.1:8080/mcp`. Point a host at that URL with the `x-terret-key` header. Settings are read once from `~/.config/terret/terret.conf`. The [config page](https://www.earlyeffect.rocks/terret/config.html) has the file, the restart command, and every key.
+Point your host at `http://127.0.0.1:8080/mcp` with the configured key in the `x-terret-key` header. Terret reads `~/.config/terret/terret.conf` at startup. See the [config page](https://www.earlyeffect.rocks/terret/config.html) for the full file and restart instructions, or the [docs site](https://www.earlyeffect.rocks/terret/) for the latest stable install coordinates.
 
 Histos uses solve mode for this checkout. It resolves floating `-SNAPSHOT` dependencies from Sonatype's Maven snapshots repository, so a fresh build can pick up newer artifacts without a source change.
 
@@ -37,7 +40,7 @@ flowchart LR
   mcp --> core[terret core]
   core --> adapter[adapter]
   adapter --> harness[harness]
-  core -.-> sandbox[command sandbox]
+  adapter -.-> sandbox[Grok ACP command sandbox]
 ```
 
 ## Learn more

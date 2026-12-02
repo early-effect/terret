@@ -92,9 +92,9 @@ caller's `CI` environment from test children. Select live cases individually by 
 Check changed Scala files with `./histos fmt --check --file path/to/Changed.scala`. Omit `--file`
 for a repository-wide check. Keep commands in the foreground and judge their exit status;
 `--quick` can skip tests.
-
-## Watch authentication
-
+""",
+    section("Watch authentication")(
+      md"""
 Choose one provider or combine them. Terret starts the watch listener on loopback when any
 provider is enabled. `TERRET_WATCH_PORT` selects its port (default 8081). For HTTPS, terminate TLS
 at a reverse proxy that preserves the browser `Host` and forwards to that port. When using
@@ -126,7 +126,9 @@ Set `TERRET_ACCESS_TEAM`, `TERRET_ACCESS_AUDIENCE`, and `TERRET_ACCESS_OWNER` to
 Access. A verified GitHub or Cloudflare owner can enroll the first passkey directly on `/watch`
 when the passkey origin and relying party are configured. See [Config](config.html#watch-authentication)
 for all settings.
-
+"""
+    ),
+    md"""
 ## Watch bundle assembly and the session card
 
 The app build packages the current `/watch.js` automatically. For local MCP Apps testing, link the session card:
