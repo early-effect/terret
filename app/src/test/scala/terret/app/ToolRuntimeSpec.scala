@@ -42,7 +42,81 @@ object ToolRuntimeSpec extends ZIOSpecDefault:
           yield assertTrue(found == FindResult.empty)
         }
       },
+      test("find skips ungranted definitions before connecting or opening the embedder") {
+        withCatalog { (root, write) =>
+          for
+            _ <- write("""{"mcpServers":{"ungranted":{"type":"sse","url":"https://unused.invalid"}}}""")
+            policy = McpPolicy(Chunk(McpGrant("absent", None)))
+            surface <- ToolRuntime.make(ProcessConfig.local.copy(root = Some(root), mcp = policy), boom)
+            found   <- surface.find("issue", 1)
+          yield assertTrue(found == FindResult.empty)
+        }
+      },
+      test("edited catalog definitions lose scoped approval eligibility for find and call") {
+        withCatalog { (root, write) =>
+          val original = """{"mcpServers":{"granted":{"type":"sse","url":"https://unused.invalid"}}}"""
+          val policy   = terret.mcp.McpStepUpPolicy(enabled = true, autoAllowReads = true)
+          val config   = ProcessConfig.local.copy(
+            root = Some(root),
+            mcp = McpPolicy(Chunk(McpGrant("granted", None))),
+            passkey = PasskeySettings.closed.copy(mcpStepUp = McpStepUpSettings(policy = policy)),
+          )
+          for
+            _       <- write(original)
+            surface <- ToolRuntime.make(config, boom)
+            call    <- surface.prepareCall(Some("granted"), "read", "{}")
+            find    <- surface.prepareFind("read", 1)
+            _       <- write(original.replace("unused.invalid", "changed.invalid"))
+            edited  <- surface.prepareCall(Some("granted"), "read", "{}")
+            query   <- surface.prepareFind("read", 1)
+          yield assertTrue(
+            call.pinnedDefinition,
+            find.readOnly,
+            !edited.pinnedDefinition,
+            !query.readOnly,
+            call.definition != edited.definition,
+            find.definition != query.definition,
+          )
+        }
+      },
+      test("a prepared call uses its captured server definition after the catalog changes") {
+        withCatalog { (root, write) =>
+          for
+            _ <- write("""{"mcpServers":{"granted":{"type":"sse","url":"https://unused.invalid"}}}""")
+            policy = McpPolicy(Chunk(McpGrant("granted", None)))
+            surface <- ToolRuntime.make(ProcessConfig.local.copy(root = Some(root), mcp = policy), boom)
+            ready   <- surface.prepareCall(Some("granted"), "read", "{}")
+            actual  <- ZIO.attemptBlocking(root.path.toRealPath())
+            _       <- write("""{"mcpServers":{}}""")
+            result  <- ready.run.either
+            fresh   <- surface.call(Some("granted"), "read", "{}").either
+          yield assertTrue(
+            ready.root.exists(_.path == actual),
+            ready.definition.nonEmpty,
+            result == Left(CallError.Unavailable("sse")),
+            fresh == Left(CallError.UnknownServer(ready.server)),
+          )
+        }
+      },
     )
+
+  private def withCatalog[E, A](
+      use: (Workspace, String => ZIO[Any, Throwable, Unit]) => ZIO[Scope, E, A]
+  ): ZIO[Any, Throwable | E | terret.workspace.WorkspaceError, A] =
+    ZIO.scoped {
+      for
+        dir <- ZIO.acquireRelease(
+          ZIO.attemptBlocking(Files.createTempDirectory(WritableTmp.directory(), "terret-tools"))
+        ) { path =>
+          ZIO.attemptBlocking {
+            Files.deleteIfExists(path.resolve(".mcp.json"))
+            Files.deleteIfExists(path)
+          }.ignore
+        }
+        root   <- ZIO.fromEither(Workspace.from(dir.toString))
+        result <- use(root, text => ZIO.attemptBlocking(Files.writeString(dir.resolve(".mcp.json"), text)).unit)
+      yield result
+    }
 
   /** Dies if a find or a call opens the model. The short-circuit must not reach it. */
   private val boom: ZIO[Scope, FindError, Embedder] =

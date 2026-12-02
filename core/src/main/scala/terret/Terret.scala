@@ -119,6 +119,17 @@ final class Terret private (
   def status(id: SessionId): IO[TerretError, Session] =
     require(id)
 
+  /** Reads authorization evidence without attaching a persisted session to the harness. */
+  private[terret] def inspect(id: SessionId): IO[TerretError, Session] =
+    sessions.get.map(_.get(id).map(_.session)).flatMap {
+      case Some(session) => ZIO.succeed(session)
+      case None          =>
+        index.get(id).mapError(TerretError.Sessions(_)).someOrFail(TerretError.UnknownSession(id)).map { row =>
+          val (effective, dropped) = row.allow.clamp(config.policy.ceiling)
+          Session(id, row.workspace, effective, dropped, SessionState.Open, row.model)
+        }
+    }
+
   /** Holds the selected checkout against removal until a workspace operation's scope closes. */
   def lease(id: SessionId): ZIO[Scope, TerretError, Session] =
     require(id).flatMap(session => holdWorkspace(session.workspace) *> heldSession(id))

@@ -1,7 +1,7 @@
 package terret.mcp
 
 import heddle.endpoint.Api
-import heddle.http.Response
+import heddle.http.{Response, Status}
 import heddle.mcp.apps.AppBuildError
 import heddle.mcp.events.Events
 import heddle.mcp.approval.StepUp
@@ -12,6 +12,7 @@ import heddle.route.Routes
 import terret.Terret
 import terret.github.{Gh, GhAccess}
 import terret.milestone.Milestones
+import zio.json.ast.Json
 import zio.{NonEmptyChunk, UIO, ZIO}
 
 object TerretMcp:
@@ -25,13 +26,13 @@ object TerretMcp:
       gh: Gh = Gh.closed,
       access: GhAccess = GhAccess.empty,
   ): Either[TerretMcpError, Api[Milestones]] =
-    checked(version).map(Jobs.api(terret, _, tools, gh, access))
+    checked(version).map(Jobs.dispatch(terret, _, tools, gh, access).api)
 
   enum RemovalAccess:
     case RequireKey, TrustedStdio
 
   private[mcp] enum StepUpMode:
-    case Disabled, Inline
+    case Inline
     case Watch(queue: McpApprovalQueue)
 
   def mcp(
@@ -44,8 +45,10 @@ object TerretMcp:
       access: GhAccess = GhAccess.empty,
       removalAccess: RemovalAccess = RemovalAccess.RequireKey,
       mcpStepUp: Boolean = false,
+      authorization: Option[McpStepUpAuthorization] = None,
   ): Either[TerretMcpError, Mcp[Milestones & Events.Env & StepUp.Env]] =
-    served(terret, version, events, key, tools, gh, access, removalAccess, mcpStepUp).map(_.mcp)
+    served(terret, version, events, key, tools, gh, access, removalAccess, mcpStepUp, authorization = authorization)
+      .map(_.mcp)
 
   /** MCP on `/mcp`, plus the API routes. `TrustedStdio` is only for a server dedicated to its owner's stdin. Removal is
     * advertised in both modes, but fails closed in `RequireKey` when no key is configured. `mcpStepUp` adds passkey
@@ -62,12 +65,19 @@ object TerretMcp:
       removalAccess: RemovalAccess = RemovalAccess.RequireKey,
       mcpStepUp: Boolean = false,
       approvals: Option[McpApprovalQueue] = None,
+      authorization: Option[McpStepUpAuthorization] = None,
   ): Either[TerretMcpError, Served] =
-    val mode =
-      if !mcpStepUp then StepUpMode.Disabled else approvals.fold[StepUpMode](StepUpMode.Inline)(StepUpMode.Watch(_))
-    api(terret, version, tools, gh, access).flatMap { built =>
+    val mode                        = approvals.fold[StepUpMode](StepUpMode.Inline)(StepUpMode.Watch(_))
+    val authorizer                  = authorization.getOrElse(McpStepUpAuthorization.legacy(mcpStepUp))
+    val approve: CardStepUp.Approve = (request, name, args, headers, meta) =>
+      authorized(authorizer, request, ToolCall.failed("access denied")) {
+        CardStepUp.fresh(mode, name, args, binding(request, args), headers, meta)
+      }
+    val managed = Option.when(authorizer.enabled)(approve)
+    val remove  = removalTool(terret, key, removalAccess, managed)
+    checked(version).map(Jobs.dispatch(terret, _, tools, gh, access)).flatMap { built =>
       CardStepUp
-        .build(built, removalTool(terret, key, removalAccess), mode)
+        .build(built, remove, managed)
         .left
         .map(TerretMcpError.Rejected(_))
         .flatMap { raw =>
@@ -87,30 +97,78 @@ object TerretMcp:
               val tuned    = keyed.eventPolicy(events.ttl).verificationPolicy(events.verification)
               val identity = SessionCard.identity(key, removalAccess)
               for
-                jobs   <- HttpStepUp.routes(built).left.map(TerretMcpError.Rejected(_))
                 viewed <- Jobs.withSessionCard(tuned).left.map(TerretMcpError.Card(_))
                 cards <- viewed.withResources(SessionCard.states(terret, identity)).left.map(TerretMcpError.Rejected(_))
                 owned = identity.fold(cards)(i => cards.withSessionOwner(i.resolve))
+                jobs  = HttpStepUp.routes(built, httpApproval)
               yield Served(owned, jobs ++ owned.routes, SessionCard.publish(terret, owned, identity))
             }
         }
     }
 
-  private def removalTool(terret: Terret, key: Option[EventsKey], access: RemovalAccess): ToolCall[Any] =
+  private def authorized[E](
+      authorizer: McpStepUpAuthorization,
+      request: StepUpRequest,
+      denied: => E,
+  )(fresh: => ZIO[StepUp.Env, E, Long]): ZIO[StepUp.Env, E, Jobs.Remember] =
+    import McpStepUpAuthorization.Decision.*
+    authorizer.decide(request).flatMap {
+      case Allow         => ZIO.succeed(rememberNothing)
+      case RequireStepUp => fresh.map(at => session => authorizer.grant(session, at))
+      case Deny          => ZIO.fail(denied)
+    }
+
+  private val rememberNothing: Jobs.Remember = _ => ZIO.unit
+
+  private def binding(request: StepUpRequest, args: Json.Obj): Json.Obj =
+    request.definition.fold(args) { digest =>
+      Json.Obj(
+        "args"       -> args,
+        "definition" -> Json.Str(digest),
+        "root"       -> request.workspace.fold[Json](Json.Null)(root => Json.Str(root.toString)),
+      )
+    }
+
+  private val httpApproval: HttpStepUp.Approve = (request, args, headers) =>
+    val action = request.action
+    def fresh  =
+      ZIO
+        .fromEither(ToolName.from(action.toolName))
+        .mapError(_ => Response.badRequest("invalid tool name"))
+        .flatMap(HttpStepUp.authorize(_, binding(request, args), headers))
+    import McpStepUpAction as Action
+    action match
+      case Action.Find | Action.Status | Action.Export | Action.GhPrList | Action.GhPrView | Action.GhPrChecks |
+          Action.GhIssueList | Action.GhIssueView | Action.GhRunView =>
+        ZIO.unit
+      case _ => fresh
+
+  private def removalTool(
+      terret: Terret,
+      key: Option[EventsKey],
+      access: RemovalAccess,
+      approve: Option[CardStepUp.Approve],
+  ): ToolCall[StepUp.Env] =
     val native = Mcp.native[Any, RemoveWorktreeJob, JobFailure, RemovedWorktree](
       ToolName("remove_worktree"),
       Jobs.removeWorktreeSummary,
       Jobs.removeWorktree(terret, _),
     )
     val tool = native.tool.copy(annotations = Some(ToolAnnotations(destructiveHint = Some(true))))
-    ToolCall(tool) { (args, headers) =>
-      val allowed = access match
-        case RemovalAccess.RequireKey =>
-          headers.get(EventsKey.Header).exists(presented => key.exists(_.accepts(presented)))
-        case RemovalAccess.TrustedStdio => true
-      if allowed then native.call(args, headers)
-      else ZIO.succeed(ToolCall.failed("access denied"))
-    }
+    def allowed(headers: heddle.http.header.Headers): Boolean = access match
+      case RemovalAccess.RequireKey =>
+        headers.get(EventsKey.Header).exists(presented => key.exists(_.accepts(presented)))
+      case RemovalAccess.TrustedStdio => true
+    val denied = ZIO.succeed(ToolCall.failed("access denied"))
+    approve match
+      case None => ToolCall(tool)((args, headers) => if allowed(headers) then native.call(args, headers) else denied)
+      case Some(gate) =>
+        CardStepUp.prepared(tool) { (args, headers, meta) =>
+          if !allowed(headers) then denied
+          else
+            gate(StepUpRequest(McpStepUpAction.RemoveWorktree), tool.name, args, headers, meta)
+              .foldZIO(ZIO.succeed(_), _ => native.call(args, headers, meta))
+        }
 
   private def checked(version: String): Either[TerretMcpError, String] =
     if version.isEmpty then Left(TerretMcpError.EmptyVersion) else Right(version)

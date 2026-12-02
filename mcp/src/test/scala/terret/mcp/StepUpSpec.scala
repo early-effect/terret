@@ -7,15 +7,19 @@ import heddle.mcp.protocol.{ClientRequest, Message, RequestId, ToolName}
 import heddle.oauth.passkey.PasskeyStore
 import terret.Terret
 import terret.config.TerretConfig
+import terret.find.{CallError, Calls, FindResult, ServerName, ToolId, Access, Grant}
+import terret.github.{Gh, GhAccess, GhError, GhGrant, GhOp, PushResult}
 import terret.hooks.Hooks
 import terret.memory.{InMemory, Script}
 import terret.milestone.Milestones
-import terret.permission.Permission
+import terret.permission.{Ceiling, Permission, PermissionPolicy, SessionTools}
+import terret.session.{SessionId, SessionIndex, SessionRow}
+import terret.workspace.Workspace
 import zio.json.*
 import zio.json.ast.Json
 import zio.test.*
 import zio.durationInt
-import zio.{Chunk, ZIO, ZLayer}
+import zio.{Chunk, IO, Ref, ZIO, ZLayer}
 
 import java.nio.file.{Files, Path}
 import scala.jdk.CollectionConverters.*
@@ -134,6 +138,202 @@ object StepUpSpec extends ZIOSpecDefault:
           names.exists(tool => tool.name == "status" && !tool.stepUp),
           names.exists(tool => tool.name == "export" && !tool.stepUp),
         )
+      }
+    },
+    test("find and exact granted read pairs auto-allow only at the approved tool root") {
+      withFile { path =>
+        val root = Path.of(path).toAbsolutePath.getParent
+        for
+          workspace  <- ZIO.fromEither(Workspace.from(root.toString))
+          calls      <- Ref.make(Chunk.empty[(ServerName, ToolId, String)])
+          definition <- Ref.make("original")
+          policy     <- scopedPolicy(root, Some(root))
+          result     <- withStore(
+            StepUpSupport.registered,
+            mcpStepUp = true,
+            tools = surface(Some(workspace), definition, calls),
+            authorization = Some(policy),
+          ) { (_, mcp) =>
+            for
+              found    <- invoke(mcp, ToolName("find"), FindJob("issues", 1), 1)
+              read     <- invoke(mcp, ToolName("call"), CallJob(Some("issues"), "read", "{}"), 2)
+              other    <- invoke(mcp, ToolName("call"), CallJob(Some("other"), "read", "{}"), 3)
+              denied   <- invoke(mcp, ToolName("call"), CallJob(Some("unknown"), "read", "{}"), 4)
+              observed <- calls.get
+            yield assertTrue(
+              found.get("isError").forall(_ == Json.Bool(false)),
+              text(read, "text").contains("original"),
+              StepUpSupport.codeOf(other).contains(StepUp.ApprovalRequired),
+              denied.get("isError").contains(Json.Bool(true)),
+              StepUpSupport.challengeOf(denied).isEmpty,
+              observed == Chunk((ServerName("issues"), ToolId("read"), "original")),
+            )
+          }
+          outside <- withStore(
+            StepUpSupport.registered,
+            mcpStepUp = true,
+            tools = surface(None, definition, calls),
+            authorization = Some(policy),
+          ) { (_, mcp) =>
+            for
+              find <- invoke(mcp, ToolName("find"), FindJob("issues", 1), 1)
+              call <- invoke(mcp, ToolName("call"), CallJob(Some("issues"), "read", "{}"), 2)
+            yield assertTrue(
+              StepUpSupport.codeOf(find).contains(StepUp.ApprovalRequired),
+              StepUpSupport.codeOf(call).contains(StepUp.ApprovalRequired),
+            )
+          }
+        yield result && outside
+      }
+    },
+    test("inline approval is bound to the resolved delegated server definition") {
+      for
+        calls      <- Ref.make(Chunk.empty[(ServerName, ToolId, String)])
+        definition <- Ref.make("original")
+        result     <- withStore(StepUpSupport.registered, mcpStepUp = true, tools = surface(None, definition, calls)) {
+          (_, mcp) =>
+            val job  = CallJob(Some("issues"), "read", "{}")
+            val tool = ToolName("call")
+            for
+              args     <- ZIO.fromEither(obj(job))
+              first    <- StepUpSupport.send(mcp, tool, args, 1, Json.Obj())
+              id       <- ZIO.fromOption(StepUpSupport.challengeOf(first)).orElseFail("no challenge")
+              proof    <- StepUpSupport.assertion(id)
+              _        <- definition.set("replacement")
+              refused  <- StepUpSupport.send(mcp, tool, args, 2, StepUpSupport.meta(id, proof))
+              observed <- calls.get
+              accepted <- StepUpSupport.exchange(mcp, "call", job, 3)
+            yield assertTrue(
+              StepUpSupport.codeOf(refused).contains(StepUp.Mismatch),
+              observed.isEmpty,
+              text(accepted, "text").contains("replacement"),
+            )
+        }
+      yield result
+    },
+    test("ReadWorkspace-only open and GitHub reads use approved workspaces while GitHub mutations step up") {
+      withFile { path =>
+        val root = Path.of(path).toAbsolutePath.getParent
+        for
+          workspace <- ZIO.fromEither(Workspace.from(root.toString))
+          policy    <- scopedPolicy(root, None)
+          seen      <- Ref.make(Chunk.empty[Workspace])
+          gh = new Gh:
+            def perform(op: GhOp, workspace: Workspace, access: GhAccess): IO[GhError, String] =
+              seen.update(_ :+ workspace).as("[]")
+            def push(workspace: Workspace, access: GhAccess): IO[GhError, PushResult] =
+              ZIO.dieMessage("push ran before approval")
+          result <- withStore(
+            StepUpSupport.registered,
+            mcpStepUp = true,
+            config = TerretConfig(PermissionPolicy.Inherit, Some(workspace)),
+            authorization = Some(policy),
+            gh = gh,
+            access = GhAccess(Set(GhGrant.Read, GhGrant.Write)),
+          ) { (_, mcp) =>
+            val read = OpenJob(root.toString, Chunk(Permission.ReadWorkspace))
+            for
+              opened   <- invoke(mcp, ToolName("open"), read, 1)
+              session  <- ZIO.fromOption(text(opened, "session")).orElseFail("read open did not run")
+              write    <- invoke(mcp, ToolName("open"), read.copy(allow = read.allow :+ Permission.WriteWorkspace), 2)
+              viewed   <- invoke(mcp, ToolName("gh_pr_view"), GhPrViewJob(session, 1), 3)
+              pushed   <- invoke(mcp, ToolName("gh_push"), GhPushJob(session), 4)
+              observed <- seen.get
+            yield assertTrue(
+              StepUpSupport.codeOf(write).contains(StepUp.ApprovalRequired),
+              text(viewed, "text").contains("[]"),
+              StepUpSupport.codeOf(pushed).contains(StepUp.ApprovalRequired),
+              observed == Chunk(workspace),
+            )
+          }
+        yield result
+      }
+    },
+    test("a session grant allows run within its window and resume still requires fresh approval") {
+      withFile { path =>
+        for
+          policy <- scopedPolicy(Path.of(path).toAbsolutePath.getParent, None, 10.seconds)
+          result <- withStore(StepUpSupport.registered, mcpStepUp = true, authorization = Some(policy)) { (_, mcp) =>
+            for
+              opened  <- StepUpSupport.exchange(mcp, "open", openAll, 1)
+              session <- ZIO.fromOption(text(opened, "session")).orElseFail("approved open did not run")
+              run     <- invoke(mcp, ToolName("run"), RunJob(session, "hello"), 3)
+              resume  <- invoke(mcp, ToolName("resume"), SessionJob(session), 4)
+              _       <- TestClock.adjust(10.seconds)
+              expired <- invoke(mcp, ToolName("run"), RunJob(session, "again"), 5)
+            yield assertTrue(
+              text(run, "session").contains(session),
+              StepUpSupport.codeOf(resume).contains(StepUp.ApprovalRequired),
+              StepUpSupport.codeOf(expired).contains(StepUp.ApprovalRequired),
+            )
+          }
+        yield result
+      }
+    },
+    test("resume challenges before attaching a persisted session") {
+      for
+        id        <- ZIO.fromEither(SessionId.from("persisted"))
+        workspace <- ZIO.fromEither(Workspace.from("/work"))
+        row   = SessionRow(id, workspace, Ceiling.closed, None, SessionTools.Unset)
+        index = new SessionIndex:
+          def save(row: SessionRow)        = ZIO.unit
+          def get(wanted: SessionId)       = ZIO.succeed(Option.when(wanted == id)(row))
+          def forget(workspace: Workspace) = ZIO.unit
+        result <- withStore(StepUpSupport.registered, mcpStepUp = true, index = index) { (terret, mcp) =>
+          val job = SessionJob(id.value)
+          for
+            challenged <- invoke(mcp, ToolName("resume"), job, 1)
+            before     <- terret.list
+            resumed    <- StepUpSupport.exchange(mcp, "resume", job, 2)
+            after      <- terret.list
+          yield assertTrue(
+            StepUpSupport.codeOf(challenged).contains(StepUp.ApprovalRequired),
+            before.isEmpty,
+            text(resumed, "session").contains(id.value),
+            after.map(_.id) == Chunk(id),
+          )
+        }
+      yield result
+    },
+    test("an invalid model reply queues Touch ID before a delegated tool can run") {
+      ZIO.scoped {
+        for
+          definition <- Ref.make("original")
+          calls      <- Ref.make(Chunk.empty[(ServerName, ToolId, String)])
+          queue      <- McpApprovalQueue.make(McpApprovalQueue.Lifetime.default, watchUrl)
+          classifier = StepUpClassifier.withModel((_, _) => ZIO.succeed("unexpected"), 1.second)
+          policy <- ZIO
+            .service[McpStepUpAuthorization]
+            .provide(
+              ZLayer.succeed(classifier) >>> McpStepUpAuthorization.layer(
+                McpStepUpPolicy(enabled = true),
+                ApprovedReadRoots.empty,
+                1.second,
+              )
+            )
+          result <- withStore(
+            StepUpSupport.registered,
+            mcpStepUp = true,
+            approvals = Some(queue),
+            tools = surface(None, definition, calls),
+            authorization = Some(policy),
+          ) { (_, mcp) =>
+            for
+              waiting <- invoke(mcp, ToolName("call"), CallJob(Some("issues"), "write", "{}"), 1).forkScoped
+              row     <- pending(queue)
+              before  <- calls.get
+              proof   <- assertion(row.id)
+              _       <- queue.approve(row.id, proof)
+              ran     <- waiting.join
+              after   <- calls.get
+            yield assertTrue(
+              row.tool == "call",
+              before.isEmpty,
+              text(ran, "text").contains("original"),
+              after.size == 1,
+            )
+          }
+        yield result
       }
     },
     test("a watch assertion releases only its original call even when another call has identical arguments") {
@@ -262,18 +462,82 @@ object StepUpSpec extends ZIOSpecDefault:
       case _               => ZIO.fail("assertion is not an object")
     }
 
+  private def invoke[A: JsonEncoder](mcp: Mcp[Env], tool: ToolName, input: A, id: Long): ZIO[Env, String, Json.Obj] =
+    ZIO.fromEither(obj(input)).flatMap(StepUpSupport.send(mcp, tool, _, id, Json.Obj()))
+
+  private def scopedPolicy(root: Path, toolRoot: Option[Path], ttl: zio.Duration = zio.Duration.Zero) =
+    val policy = McpStepUpPolicy(
+      enabled = true,
+      autoAllowReads = true,
+      readOnlyCalls = Set(ReadOnlyCall(ServerName("issues"), ToolId("read"))),
+      sessionGrantTtl = ttl,
+    )
+    ApprovedReadRoots.validate(Chunk(root), toolRoot, Path.of("/Users/fixture")).flatMap { roots =>
+      ZIO
+        .service[McpStepUpAuthorization]
+        .provide(
+          StepUpClassifier.layer >>>
+            McpStepUpAuthorization.layer(policy, roots, 1.second)
+        )
+    }
+
+  private def surface(
+      at: Option[Workspace],
+      definition: Ref[String],
+      calls: Ref[Chunk[(ServerName, ToolId, String)]],
+  ): ToolSurface = new ToolSurface:
+    val root            = at
+    private val servers = Set(ServerName("issues"), ServerName("other"))
+    private val grant   = Access(Chunk.fromIterable(servers.map(Grant(_, None))), servers)
+
+    def find(query: String, k: Int) = ZIO.succeed(FindResult.empty)
+
+    override def prepareFind(query: String, k: Int) =
+      ZIO.succeed(ToolSurface.PreparedFind(root, find(query, k), readOnly = true))
+
+    def prepareCall(server: Option[String], tool: String, arguments: String): IO[CallError, ToolSurface.PreparedCall] =
+      ZIO.fromEither(Calls.decide(server, tool, grant)).flatMap { (name, id) =>
+        definition.get.map { target =>
+          ToolSurface.PreparedCall(
+            root,
+            name,
+            id,
+            Some(target),
+            calls.update(_ :+ (name, id, target)).as(target),
+            pinnedDefinition = true,
+          )
+        }
+      }
+
   private final case class Listed(name: String, stepUp: Boolean)
 
   private def withStore[E, E1, A](
       layer: ZLayer[Any, E, StepUp.Env & PasskeyStore],
       mcpStepUp: Boolean,
       approvals: Option[McpApprovalQueue] = None,
+      config: TerretConfig = TerretConfig.closed,
+      tools: ToolSurface = ToolSurface.closed,
+      gh: Gh = Gh.closed,
+      access: GhAccess = GhAccess.empty,
+      authorization: Option[McpStepUpAuthorization] = None,
+      index: SessionIndex = SessionIndex.empty,
   )(use: (Terret, Mcp[Env]) => ZIO[Env & PasskeyStore & zio.Scope, E1, A]): ZIO[Any, TerretMcpError | E | E1, A] =
     ZIO.scoped {
       for
         memory <- InMemory.make(Script.echo)
-        terret <- Terret.make(memory, TerretConfig.closed, Hooks.identity)
-        served <- ZIO.fromEither(TerretMcp.served(terret, "test", mcpStepUp = mcpStepUp, approvals = approvals))
+        terret <- Terret.make(memory, config, Hooks.identity, index = index)
+        served <- ZIO.fromEither(
+          TerretMcp.served(
+            terret,
+            "test",
+            tools = tools,
+            gh = gh,
+            access = access,
+            mcpStepUp = mcpStepUp,
+            approvals = approvals,
+            authorization = authorization,
+          )
+        )
         mcp = served.mcp
         env    <- (mcp.eventsLayer ++ WebhookTransport.unavailable ++ Milestones.live ++ layer).build
         result <- use(terret, mcp).provideSomeEnvironment[zio.Scope](_ ++ env)

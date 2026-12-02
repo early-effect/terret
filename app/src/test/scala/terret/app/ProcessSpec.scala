@@ -925,7 +925,9 @@ object ProcessSpec extends ZIOSpecDefault:
             listen = Listen.Http("127.0.0.1", 0),
             subscriptions = dir.resolve("subscriptions.json"),
             key = Some(source),
-            passkey = PasskeySettings.closed.copy(mcpStepUp = true),
+            passkey = PasskeySettings.closed.copy(
+              mcpStepUp = McpStepUpSettings(policy = terret.mcp.McpStepUpPolicy(enabled = true))
+            ),
           )
           server <- Process.bind(config, memory).provideSome[Scope](ZLayer.succeed(ModelCatalog.empty))
           port   <- server.port

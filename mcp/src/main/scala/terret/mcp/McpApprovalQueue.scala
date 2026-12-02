@@ -33,17 +33,18 @@ final class McpApprovalQueue private (
     for
       row <- pending(id)
       _   <- ZIO.serviceWithZIO[WebAuthnVerifier](_.verify(row.id, assertion)).mapError(DecisionError.Invalid(_))
-      _   <- resolve(row.id, Right(()))
+      at  <- Clock.nanoTime
+      _   <- resolve(row.id, Right(at))
     yield ()
 
   def deny(id: String): IO[DecisionError, Unit] = resolve(id, Left(Exit.Denied))
 
-  private[mcp] def await(tool: ToolName, args: Json.Obj): IO[Exit, Unit] =
+  private[mcp] def await(tool: ToolName, args: Json.Obj): IO[Exit, Long] =
     ZIO.uninterruptibleMask { restore =>
       for
         id      <- ZIO.succeed(UUID.randomUUID().toString)
         created <- Clock.instant
-        verdict <- Promise.make[Exit, Unit]
+        verdict <- Promise.make[Exit, Long]
         (target, summary) = describe(args)
         row               = Pending(id, tool.value, target, summary, created, created.plus(lifetime.duration))
         _ <- entries
@@ -52,12 +53,12 @@ final class McpApprovalQueue private (
             else (true, current :+ Entry(row, verdict))
           }
           .flatMap(added => ZIO.fail(Exit.Busy).unless(added))
-        _ <- restore(verdict.await.timeoutFail(Exit.TimedOut)(lifetime.duration))
+        at <- restore(verdict.await.timeoutFail(Exit.TimedOut)(lifetime.duration))
           .ensuring(entries.update(_.filterNot(_.row.id == id)))
-      yield ()
+      yield at
     }
 
-  private def resolve(id: String, decision: Either[Exit, Unit]): IO[DecisionError, Unit] =
+  private def resolve(id: String, decision: Either[Exit, Long]): IO[DecisionError, Unit] =
     ZIO.uninterruptible {
       entries
         .modifyZIO { current =>
@@ -113,7 +114,7 @@ object McpApprovalQueue:
   private[mcp] enum Exit:
     case Denied, TimedOut, Busy
 
-  private final case class Entry(row: Pending, verdict: Promise[Exit, Unit])
+  private final case class Entry(row: Pending, verdict: Promise[Exit, Long])
   private val Capacity = 32
 
   def make(lifetime: Lifetime, watchUrl: String): UIO[McpApprovalQueue] =

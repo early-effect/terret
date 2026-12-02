@@ -1,8 +1,12 @@
 package terret.mcp
 
 import heddle.*
-import heddle.mcp.Mcp
+import heddle.http.Response
+import heddle.mcp.{Mcp, McpBuildError, ToolShapes}
 import heddle.mcp.apps.{AppBuildError, withApp}
+import heddle.mcp.protocol.CallToolResult
+import heddle.mcp.server.ToolCall
+import heddle.route.{Route, Routes}
 import terret.Terret
 import terret.activity.{Activity, ActivityEvent, ActivityMemory, ActivityNote}
 import terret.find.{Enable, FindHint, FindResult, ToolRef}
@@ -10,7 +14,7 @@ import terret.github.{Gh, GhAccess}
 import terret.milestone.Milestones
 import terret.permission.{Ceiling, Permission}
 import terret.prompt.Prompt
-import terret.session.{SessionId, SessionIdError}
+import terret.session.{Session, SessionId, SessionIdError}
 import terret.event.Event
 import terret.transcript.Entry
 import terret.git.{WorktreeRemoval, WorktreeRequest}
@@ -18,29 +22,120 @@ import terret.workspace.Workspace
 import zio.json.*
 import zio.json.ast.Json
 import zio.stream.ZStream
-import zio.{Chunk, IO, NonEmptyChunk, UIO, ZIO}
+import zio.{Chunk, IO, NonEmptyChunk, Scope, UIO, ZIO}
 
 private[mcp] object Jobs:
-  def api(
+  type Remember = SessionId => UIO[Unit]
+
+  final case class Prepared[Out](
+      request: StepUpRequest,
+      run: ZIO[Milestones, JobFailure, Out],
+      sessionGrant: Out => Option[SessionId] = (_: Out) => None,
+  ):
+    def execute(remember: Remember): ZIO[Milestones, JobFailure, Out] =
+      run.tap(value => ZIO.foreachDiscard(sessionGrant(value))(remember))
+
+  trait Job:
+    def name: String
+    def tool(approve: CardStepUp.Approve): Either[McpBuildError, ToolCall[Milestones & heddle.mcp.approval.StepUp.Env]]
+    def route(approve: HttpStepUp.Approve): Routes[Milestones & heddle.mcp.approval.StepUp.Env, Response]
+
+  final case class Dispatch(api: Api[Milestones], jobs: Chunk[Job] = Chunk.empty):
+    def job[In, Out](endpoint: Endpoint[In, JobFailure, Out], mark: Boolean = true)(
+        prepare: In => ZIO[Scope, JobFailure, Prepared[Out]]
+    ): Dispatch =
+      val bound = endpoint.implement(in => ZIO.scoped(prepare(in).flatMap(_.run)))
+      val doc   = endpoint.doc
+      val job   = new Job:
+        val name = doc.toolName
+
+        def tool(approve: CardStepUp.Approve) =
+          ToolCall.bound(bound).map { normal =>
+            val shape                                       = ToolShapes.error(doc)
+            def failed(failure: JobFailure): CallToolResult =
+              endpoint.errors.json(failure) match
+                case Some(raw) => ToolCall.typedFailure(raw, shape)
+                case None      => ToolCall.failed(endpoint.encodeErr(failure).status.text)
+
+            CardStepUp.prepared(normal.tool, mark) { (args, headers, meta) =>
+              OpArgs.request(doc, args, headers) match
+                case Left(error)    => ZIO.succeed(ToolCall.failed(error.message))
+                case Right(request) =>
+                  ZIO.scoped {
+                    bound
+                      .input(request)
+                      .foldZIO(
+                        response => response.body.utf8.orElseSucceed(response.status.text).map(ToolCall.failed),
+                        in =>
+                          prepare(in).foldZIO(
+                            failure => ZIO.succeed(failed(failure)),
+                            ready =>
+                              approve(ready.request, normal.tool.name, args, headers, meta).foldZIO(
+                                ZIO.succeed(_),
+                                remember =>
+                                  ToolCall.runBound(
+                                    new BoundOp(endpoint, (_: In) => ready.execute(remember), bound),
+                                    args,
+                                    headers,
+                                    ToolShapes.output(doc),
+                                    shape,
+                                  ),
+                              ),
+                          ),
+                      )
+                  }
+            }
+          }
+
+        def route(approve: HttpStepUp.Approve) =
+          val early = McpStepUpAction.from(name).filterNot(_ == McpStepUpAction.Call)
+          Routes(
+            Route.from(
+              endpoint.method,
+              endpoint.path,
+              (_, request) =>
+                ZIO.scoped {
+                  for
+                    canonical <- HttpStepUp.canonical(bound, request)
+                    (args, checked) = canonical
+                    _      <- ZIO.foreachDiscard(early)(action => approve(StepUpRequest(action), args, request.headers))
+                    in     <- bound.input(checked)
+                    ready  <- prepare(in).mapError(endpoint.encodeErr)
+                    _      <- approve(ready.request, args, request.headers).when(early.isEmpty)
+                    result <- ready.run.fold(endpoint.encodeErr, endpoint.encodeOut)
+                  yield result
+                },
+            )
+          )
+      Dispatch(api.job(endpoint)(bound.run), jobs :+ job)
+    end job
+  end Dispatch
+
+  def dispatch(
       terret: Terret,
       version: String,
       tools: ToolSurface,
       gh: Gh,
       access: GhAccess,
-  ): Api[Milestones] =
+  ): Dispatch =
+    import McpStepUpAction as Action
+    val reads = Api(TerretMcp.name, version, Some(TerretMcp.summary))
+      .resource(list)(_ => listed(terret))
+      .stream(follow)(followed(terret, _))
     GhJobs.attach(
-      Api(TerretMcp.name, version, Some(TerretMcp.summary))
-        .job(open)(openSession(terret, _))
-        // job promotes. resource keeps GET /sessions on HTTP and off tools/list.
-        .resource(list)(_ => listed(terret))
-        .job(run)(runTurn(terret, _))
-        .job(status)(reported(terret, _))
-        .job(resume)(replay(terret, _))
-        .job(exportLog)(exported(terret, _))
-        .job(cancel)(stop(terret, _))
-        .job(find)(searched(tools, _))
-        .job(call)(called(tools, _))
-        .stream(follow)(followed(terret, _)),
+      Dispatch(reads)
+        .job(open)(prepareOpen(terret, _))
+        .job(run)(job => forSession(terret, Action.Run, job.session)(session => runTurn(terret, session.id, job)))
+        .job(status, mark = false)(job =>
+          forSession(terret, Action.Status, job.session) { session =>
+            ZIO.succeed(StatusView(job.session, WireState.from(session.state)))
+          }
+        )
+        .job(resume)(job => forSession(terret, Action.Resume, job.session)(session => replay(terret, session.id, job)))
+        .job(exportLog, mark = false)(job => prepareExport(terret, job))
+        .job(cancel)(job => forSession(terret, Action.Cancel, job.session)(session => stop(terret, session.id, job)))
+        .job(find)(job => prepareFind(tools, job))
+        .job(call)(prepareCall(tools, _)),
       terret,
       gh,
       access,
@@ -127,8 +222,7 @@ private[mcp] object Jobs:
   private val resume =
     fallible(Endpoint.post("sessions" / "resume").in[SessionJob].out[Log])
       .name("resume")
-      .summary("Replay the retained log")
-      .hints(Hint.ReadOnly)
+      .summary("Replay the retained log. May restart the coding harness.")
       .mcp("resume")
 
   private val exportSummary =
@@ -188,14 +282,37 @@ private[mcp] object Jobs:
       .summary(callSummary)
       .mcp("call")
 
-  private def searched(tools: ToolSurface, job: FindJob): IO[JobFailure, Found] =
-    tools.find(job.query, job.k).mapBoth(JobFailure.fromFind, shown)
+  private def prepareFind(tools: ToolSurface, job: FindJob): IO[JobFailure, Prepared[Found]] =
+    tools
+      .prepareFind(job.query, job.k)
+      .mapBoth(
+        JobFailure.fromFind,
+        target =>
+          Prepared(
+            StepUpRequest(
+              McpStepUpAction.Find,
+              target.root.map(_.path),
+              readOnly = target.readOnly,
+              definition = target.definition,
+            ),
+            target.run.mapBoth(JobFailure.fromFind, shown),
+          ),
+      )
 
-  private def called(tools: ToolSurface, job: CallJob): IO[JobFailure, Called] =
+  private def prepareCall(tools: ToolSurface, job: CallJob): IO[JobFailure, Prepared[Called]] =
     for
-      _    <- arguments(job.arguments)
-      text <- tools.call(job.server, job.tool, job.arguments).mapError(JobFailure.fromCall)
-    yield Called(text)
+      _      <- arguments(job.arguments)
+      target <- tools.prepareCall(job.server, job.tool, job.arguments).mapError(JobFailure.fromCall)
+    yield Prepared(
+      StepUpRequest(
+        McpStepUpAction.Call,
+        workspace = target.root.map(_.path),
+        readOnly = target.pinnedDefinition && target.definition.nonEmpty,
+        call = Some(ReadOnlyCall(target.server, target.tool)),
+        definition = target.definition,
+      ),
+      target.run.mapBoth(JobFailure.fromCall, Called(_)),
+    )
 
   private def arguments(raw: String): IO[JobFailure, Unit] =
     raw.fromJson[Json] match
@@ -221,19 +338,46 @@ private[mcp] object Jobs:
       ListedSession(session.id.value, WireState.from(session.state), session.workspace.path.toString)
     })
 
-  private def openSession(terret: Terret, job: OpenJob): IO[JobFailure, Opened] =
-    for
-      workspace <- workspaceOf(job.workspace)
-      session   <- terret
-        .open(workspace, Ceiling(job.allow.toSet), job.model, worktree = job.worktree.map(asked), resume = job.resume)
+  private def prepareOpen(terret: Terret, job: OpenJob): IO[JobFailure, Prepared[Opened]] =
+    workspaceOf(job.workspace).map { workspace =>
+      val allow   = job.allow.toSet
+      val request = StepUpRequest(
+        McpStepUpAction.Open,
+        workspace = Some(workspace.path),
+        readOnly = allow == Set(Permission.ReadWorkspace) && job.worktree.isEmpty && job.resume.isEmpty,
+        permissions = allow,
+      )
+      val run = terret
+        .open(workspace, Ceiling(allow), job.model, worktree = job.worktree.map(asked), resume = job.resume)
         .mapError(JobFailure.from)
-    yield Opened(
-      session.id.value,
-      named(session.effective.allow),
-      named(session.dropped),
-      WireState.from(session.state),
-      session.model.map(_.value),
-      Option.when(job.worktree.nonEmpty || job.resume.nonEmpty)(session.workspace.path.toString),
+        .map(session =>
+          Opened(
+            session.id.value,
+            named(session.effective.allow),
+            named(session.dropped),
+            WireState.from(session.state),
+            session.model.map(_.value),
+            Option.when(job.worktree.nonEmpty || job.resume.nonEmpty)(session.workspace.path.toString),
+          )
+        )
+      Prepared(request, run, (opened: Opened) => SessionId.from(opened.session).toOption)
+    }
+
+  def forSession[Out](terret: Terret, action: McpStepUpAction, raw: String, readOnly: Boolean = false)(
+      run: Session => ZIO[Milestones, JobFailure, Out]
+  ): ZIO[Scope, JobFailure, Prepared[Out]] =
+    for
+      id      <- sessionOf(raw)
+      session <- terret.inspect(id).mapError(JobFailure.from)
+    yield Prepared(
+      StepUpRequest(action, Some(session.workspace.path), Some(id), readOnly, permissions = session.effective.allow),
+      ZIO.scoped {
+        terret.lease(id).mapError(JobFailure.from).flatMap { current =>
+          if current.workspace == session.workspace && current.effective == session.effective then run(current)
+          else ZIO.fail(JobFailure.UnknownSession(id.value))
+        }
+      },
+      (_: Out) => Option.when(action == McpStepUpAction.Run)(id),
     )
 
   private def asked(request: OpenWorktree): WorktreeRequest =
@@ -252,30 +396,23 @@ private[mcp] object Jobs:
       removed    <- terret.removeWorktree(repository, workspace, policy).mapError(JobFailure.from)
     yield RemovedWorktree(removed.toString)
 
-  private def runTurn(terret: Terret, job: RunJob): IO[JobFailure, RunAccepted] =
-    for
-      id      <- sessionOf(job.session)
-      session <- terret.start(id, Prompt(job.prompt)).mapError(JobFailure.from)
-    yield RunAccepted(job.session, WireState.from(session.state))
+  private def runTurn(terret: Terret, id: SessionId, job: RunJob): IO[JobFailure, RunAccepted] =
+    terret
+      .start(id, Prompt(job.prompt))
+      .mapBoth(JobFailure.from, session => RunAccepted(job.session, WireState.from(session.state)))
 
-  private def reported(terret: Terret, job: SessionJob): IO[JobFailure, StatusView] =
+  private def replay(terret: Terret, id: SessionId, job: SessionJob): IO[JobFailure, Log] =
     for
-      id      <- sessionOf(job.session)
-      session <- terret.status(id).mapError(JobFailure.from)
-    yield StatusView(job.session, WireState.from(session.state))
-
-  private def replay(terret: Terret, job: SessionJob): IO[JobFailure, Log] =
-    for
-      id      <- sessionOf(job.session)
       events  <- terret.resume(id).map(WireEvent.from).runCollect.mapError(JobFailure.from)
       session <- terret.status(id).mapError(JobFailure.from)
     yield Log(job.session, events, cursor(events.length), WireState.from(session.state))
 
-  private def exported(terret: Terret, job: ExportJob): ZIO[Milestones, JobFailure, Log] =
+  private def prepareExport(terret: Terret, job: ExportJob): ZIO[Scope, JobFailure, Prepared[Log]] =
+    bounded(job.after) *> positive(job.latest) *>
+      forSession(terret, McpStepUpAction.Export, job.session)(session => exported(terret, session.id, job))
+
+  private def exported(terret: Terret, id: SessionId, job: ExportJob): ZIO[Milestones, JobFailure, Log] =
     for
-      _       <- bounded(job.after)
-      _       <- positive(job.latest)
-      id      <- sessionOf(job.session)
       page    <- terret.page(id, job.after).mapError(JobFailure.from)
       session <- terret.status(id).mapError(JobFailure.from)
       kept    <- select(page.events, job.milestones.contains(true), job.latest)
@@ -348,11 +485,8 @@ private[mcp] object Jobs:
   private def cursor(length: Int): Option[Long] =
     if length == 0 then None else Some(length.toLong - 1)
 
-  private def stop(terret: Terret, job: SessionJob): IO[JobFailure, Stopped] =
-    for
-      id <- sessionOf(job.session)
-      _  <- terret.cancel(id).mapError(JobFailure.from)
-    yield Stopped(job.session)
+  private def stop(terret: Terret, id: SessionId, job: SessionJob): IO[JobFailure, Stopped] =
+    terret.cancel(id).mapError(JobFailure.from).as(Stopped(job.session))
 
   private[mcp] def sessionOf(raw: String): IO[JobFailure, SessionId] =
     ZIO.fromEither(SessionId.from(raw)).mapError { case SessionIdError.Empty =>
