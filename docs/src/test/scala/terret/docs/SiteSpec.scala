@@ -35,10 +35,11 @@ object SiteSpec extends ZIOSpecDefault:
                   val security   = Files.readString(dir.resolve("security.html"))
                   val operations = Files.readString(dir.resolve("operations.html"))
                   val config     = Files.readString(dir.resolve("config.html"))
-                  (index, jobs, attach, events, security, operations, config)
+                  val watch      = Files.readString(dir.resolve("watch.html"))
+                  (index, jobs, attach, events, security, operations, config, watch)
                 }
               }
-              .map { (index, jobs, attach, events, security, operations, config) =>
+              .map { (index, jobs, attach, events, security, operations, config, watch) =>
                 assertTrue(
                   index.contains("the ring a rein passes through"),
                   index.contains("a guide on a loom"),
@@ -54,6 +55,18 @@ object SiteSpec extends ZIOSpecDefault:
                   jobs.contains("worktree"),
                   jobs.contains("terret-worktrees/terret/fix-sandbox"),
                   jobs.contains("remove_worktree"),
+                  jobs.contains("HTTP authorization"),
+                  jobs.contains("watch.html"),
+                  watch.contains("experimental.serverResources.subscribe"),
+                  watch.contains("terret://session-states"),
+                  watch.contains("notifications/resources/updated"),
+                  watch.contains("not live"),
+                  security.contains("x-terret-step-up"),
+                  security.contains("_meta.rocks.earlyeffect/stepUp"),
+                  config.contains("passkey.origins"),
+                  config.contains("passkey.mcpStepUp"),
+                  config.contains("TERRET_PASSKEY_MCP_STEP_UP"),
+                  operations.contains("npm ci --ignore-scripts"),
                   config.contains("worktreeRoot"),
                   security.contains("core.hooksPath"),
                   jobs.contains("run"),

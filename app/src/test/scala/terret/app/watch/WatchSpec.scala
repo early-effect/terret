@@ -214,13 +214,14 @@ object WatchSpec extends ZIOSpecDefault:
           bad    <- ask(terret, Request.get(s"/watch/${id.value}/events?after=-1"))
           routes <- routesOf(terret)
           live   <- routes(Request.get(s"/watch/${id.value}/events").withHeader("Last-Event-ID", "0"))
-            .provide(AuthLog.live)
+            .provide(AuthLog.live, zio.ZLayer.succeed[WatchViewer](WatchViewer.Access("anonymous")))
           seen    <- Queue.unbounded[heddle.sse.ServerSentEvent]
           pulling <- SseCodec.stream(live.body.toStream).mapError(_.toString).foreach(seen.offer).fork
           _       <- TestClock.adjust(15.seconds)
           taken   <- seen.takeAll
           _       <- pulling.interrupt
-          quiet   <- routes(Request.get(s"/watch/${id.value}/events?after=99")).provide(AuthLog.live)
+          quiet   <- routes(Request.get(s"/watch/${id.value}/events?after=99"))
+            .provide(AuthLog.live, zio.ZLayer.succeed[WatchViewer](WatchViewer.Access("anonymous")))
           raw     <- Ref.make("")
           beating <- quiet.body.toStream.chunks
             .mapError(_.toString)
@@ -271,7 +272,14 @@ object WatchSpec extends ZIOSpecDefault:
           terret <- openOnly
           id     <- only(terret._3)
           page   <- terret._1(Request.get(s"/watch/${id.value}"))
+          script <- terret._1(Request.get("/watch.js"))
           headers = page.headers
+          html    = page.body.text.getOrElse("")
+          served  = script.body.text.getOrElse("")
+          linked  = script.status.code == 200 &&
+            script.headers.get("Content-Type").exists(_.contains("javascript")) &&
+            served.nonEmpty
+          absent = script.status.code == 404 && served == WatchScript.Missing
         yield assertTrue(
           page.status.code == 200,
           headers.get("X-Content-Type-Options").contains("nosniff"),
@@ -286,8 +294,10 @@ object WatchSpec extends ZIOSpecDefault:
           },
           headers.get("Strict-Transport-Security").exists(_.contains("max-age=31536000")),
           headers.get("Access-Control-Allow-Origin").isEmpty,
-          !WatchAssets.js.contains("/sessions"),
-          !WatchAssets.js.contains("cancel"),
+          html.contains("""<script src="/watch.js" defer></script>"""),
+          !html.contains("new EventSource"),
+          !html.contains("function watchKey"),
+          linked || absent,
         )
       }
     },
@@ -345,25 +355,28 @@ object WatchSpec extends ZIOSpecDefault:
       _       <- terret.open(space).mapError(_.toString)
       routes  <- wired(terret, streams)
     yield (
-      (request: Request) => routes(request).provide(AuthLog.live),
+      (request: Request) =>
+        routes(request).provide(AuthLog.live, zio.ZLayer.succeed[WatchViewer](WatchViewer.Access("anonymous"))),
       streams,
       terret,
     )
 
-  private def routesOf(terret: Terret): ZIO[Scope, Nothing, heddle.route.Routes[AuthLog, Nothing]] =
+  private def routesOf(terret: Terret): ZIO[Scope, Nothing, heddle.route.Routes[AuthLog & WatchViewer, Nothing]] =
     WatchStreams.make.flatMap(wired(terret, _))
 
   private def wired(
       terret: Terret,
       streams: WatchStreams,
-  ): ZIO[Scope, Nothing, heddle.route.Routes[AuthLog, Nothing]] =
+  ): ZIO[Scope, Nothing, heddle.route.Routes[AuthLog & WatchViewer, Nothing]] =
     for
       csrf  <- CsrfTokens.make
       steer <- Steer.make(terret, Chunk.empty)
     yield WatchRoutes.routes(terret, streams, steer, csrf)
 
   private def ask(terret: Terret, request: Request): ZIO[Scope, Nothing, heddle.http.Response] =
-    routesOf(terret).flatMap(routes => routes(request).provide(AuthLog.live))
+    routesOf(terret).flatMap(routes =>
+      routes(request).provide(AuthLog.live, zio.ZLayer.succeed[WatchViewer](WatchViewer.Access("anonymous")))
+    )
 
   private def html(terret: Terret, path: String): ZIO[Scope, Nothing, String] =
     ask(terret, Request.get(path)).map(_.body.text.getOrElse(""))

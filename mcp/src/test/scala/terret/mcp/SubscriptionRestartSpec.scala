@@ -127,14 +127,18 @@ object SubscriptionRestartSpec extends ZIOSpecDefault:
     },
   ) @@ TestAspect.timeout(15.seconds)
 
-  private def open: ZIO[Scope, Probe, heddle.mcp.Mcp[terret.milestone.Milestones & Events.Env]] =
+  private def open
+      : ZIO[Scope, Probe, heddle.mcp.Mcp[terret.milestone.Milestones & Events.Env & heddle.mcp.approval.StepUp.Env]] =
     for
       memory <- InMemory.make(Script.echo)
       terret <- Terret.make(memory, TerretConfig.closed, Hooks.identity)
       mcp    <- ZIO.fromEither(TerretMcp.mcp(terret, "test", policy)).mapError(Probe.Build(_))
     yield mcp
 
-  private def run[A](mcp: heddle.mcp.Mcp[terret.milestone.Milestones & Events.Env], path: Path)(
+  private def run[A](
+      mcp: heddle.mcp.Mcp[terret.milestone.Milestones & Events.Env & heddle.mcp.approval.StepUp.Env],
+      path: Path,
+  )(
       program: ZIO[Events.Env & Stubbed[WebhookTransport] & Scope, Probe, A]
   ): IO[Probe, A] =
     ZIO.scoped {

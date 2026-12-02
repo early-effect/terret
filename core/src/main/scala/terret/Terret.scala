@@ -13,7 +13,7 @@ import terret.prompt.Prompt
 import terret.session.{Session, SessionId, SessionIndex, SessionRow, SessionState}
 import terret.transcript.{Entry, Page, Transcript}
 import terret.workspace.Workspace
-import zio.stream.ZStream
+import zio.stream.{SubscriptionRef, ZStream}
 import zio.{Chunk, Duration, Exit, Fiber, IO, Ref, Scope, Semaphore, UIO, URIO, ZIO, ZLayer}
 
 import java.nio.file.Path
@@ -22,7 +22,7 @@ final class Terret private (
     harness: Harness,
     config: TerretConfig,
     hooks: Hooks,
-    sessions: Ref[Map[SessionId, Terret.Held]],
+    sessions: SubscriptionRef[Map[SessionId, Terret.Held]],
     scope: Scope,
     closed: Ref[Boolean],
     sink: MilestoneSink,
@@ -125,9 +125,14 @@ final class Terret private (
 
   /** Sessions this process still holds, with the state of each one. */
   def list: UIO[Chunk[Session]] =
-    sessions.get.map { rows =>
-      Chunk.fromIterable(rows.values.map(_.session)).sortBy(_.id.value)
-    }
+    sessions.get.map(visibleSessions)
+
+  /** Starts at the current list and follows changes to its public session values. */
+  def sessionChanges: ZStream[Any, Nothing, Chunk[Session]] =
+    sessions.changes.map(visibleSessions).changes
+
+  private def visibleSessions(rows: Map[SessionId, Terret.Held]): Chunk[Session] =
+    Chunk.fromIterator(rows.valuesIterator.map(_.session)).sortBy(_.id.value)
 
   def cancel(id: SessionId): IO[TerretError, Unit] =
     ZIO.scoped(lease(id) *> halt(id).mapError(TerretError.Harness(_)))
@@ -426,7 +431,7 @@ object Terret:
       index: SessionIndex = SessionIndex.empty,
   ): URIO[Scope, Terret] =
     for
-      sessions <- Ref.make(Map.empty[SessionId, Held])
+      sessions <- SubscriptionRef.make(Map.empty[SessionId, Held])
       scope    <- ZIO.scope
       closed   <- Ref.make(false)
       gitOps   <- Semaphore.make(1)

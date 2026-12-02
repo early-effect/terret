@@ -87,7 +87,10 @@ object EventsKeySpec extends ZIOSpecDefault:
     },
   )
 
-  private def granted(mcp: heddle.mcp.Mcp[Milestones & heddle.mcp.events.Events.Env], key: EventsKey) =
+  private def granted(
+      mcp: heddle.mcp.Mcp[Milestones & heddle.mcp.events.Events.Env & heddle.mcp.approval.StepUp.Env],
+      key: EventsKey,
+  ) =
     val body =
       for
         _       <- TestClock.setTime(when)
@@ -101,7 +104,9 @@ object EventsKeySpec extends ZIOSpecDefault:
         ok.exists(json => !mentions(json, Secret)),
         key.toString == "EventsKey",
       )
-    body.provide(mcp.eventsLayer ++ WebhookTransport.unavailable ++ Milestones.live)
+    body.provide(
+      mcp.eventsLayer ++ WebhookTransport.unavailable ++ Milestones.live ++ StepUpSupport.present
+    )
 
   private def hashId(value: String): Boolean =
     value.startsWith("key:") && value.length == 12 && value.drop(4).forall(EventsKeyHex)

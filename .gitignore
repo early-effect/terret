@@ -1,4 +1,6 @@
 .scala-build/
+node_modules/
+npm-debug.log*
 .bsp/*
 !.bsp/histos.json
 */.bsp/
@@ -8,6 +10,13 @@
 dist/
 target/
 .histos/
+# Link products of the session card and the watch client, if a build places them on the classpath. Not source.
+mcp/src/main/resources/terret/*.js
+mcp/src/main/resources/terret/*.mjs
+mcp/src/main/resources/terret/*.js.map
+app/src/main/resources/terret/*.js
+app/src/main/resources/terret/*.mjs
+app/src/main/resources/terret/*.js.map
 .mcp.json
 *.class
 *.semanticdb

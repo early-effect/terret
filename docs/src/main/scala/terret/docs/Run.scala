@@ -29,7 +29,8 @@ flowchart LR
 
 From this repository, `./histos run app` listens on `http://127.0.0.1:8080/mcp`. Point a host at
 that URL with the `x-terret-key` header. The [Attach](attach.html) page covers how a host connects.
-Jobs, events, the permission ceiling, config, and operations are in the pages that follow.
+Jobs, the watch page, events, the permission ceiling, config, and operations are in the pages
+that follow.
 
 The default harness is Grok: command `grok`, transport `AcpStdio`, approval `Ask`. `harness` `dsh`
 selects the dsh adapter. `listen` `stdio` is the other pipe. The same jobs are on both.

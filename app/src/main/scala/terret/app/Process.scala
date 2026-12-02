@@ -1,8 +1,12 @@
 package terret.app
 
 import heddle.Server
+import heddle.client.Client
+import heddle.crypto.{Digest, P256}
 import heddle.http.Response
-import heddle.mcp.events.{Events, SubscriptionStore, WebhookTransport}
+import heddle.mcp.approval.{ChallengeStore, StepUp}
+import heddle.mcp.events.{Events, StoreError, SubscriptionStore, WebhookTransport}
+import heddle.oauth.passkey.{PasskeyPolicy, PasskeyStoreError, Passkeys}
 import heddle.route.Routes
 import heddle.server.Port
 import terret.Terret
@@ -11,9 +15,22 @@ import terret.session.SessionIndex
 import terret.harness.Harness
 import terret.hooks.Hooks
 import terret.model.ModelCatalog
-import terret.app.watch.{CsrfTokens, Steer, WatchRoutes, WatchStreams}
+import terret.app.watch.{
+  BrowserLogin,
+  CsrfTokens,
+  GithubLogin,
+  PasskeyEnrollment,
+  PasskeyLogin,
+  Steer,
+  WatchAuth,
+  WatchBootstrap,
+  WatchEnrollment,
+  WatchRoutes,
+  WatchSessions,
+  WatchStreams,
+}
 import terret.github.Gh
-import terret.mcp.{EventKeep, EventsKey, MilestoneEvents, Served, TerretMcp}
+import terret.mcp.{EventKeep, EventsKey, HttpStepUp, MilestoneEvents, Served, TerretMcp}
 import terret.milestone.{MilestoneGate, Milestones}
 import zio.{Chunk, Scope, UIO, ULayer, ZIO, ZLayer}
 
@@ -68,9 +85,6 @@ object Process:
           )
         yield server
 
-  /** The local listener has no Access check and does not serve `/watch`. `/mcp` on both listeners requires the
-    * configured key. Every other tunnel path requires a JWT. Stdio does not use this gate.
-    */
   private def http(
       served: Served,
       terret: Terret,
@@ -78,43 +92,63 @@ object Process:
       port: Int,
       config: ProcessConfig,
       key: EventsKey,
-  ): ZIO[
-    Milestones & Events.Env & AccessGate & AuthLog & Scope,
-    ProcessError,
-    Server,
-  ] =
+  ): ZIO[Gate & Scope, ProcessError, Server] =
     for
-      streams <- WatchStreams.make
-      csrf    <- CsrfTokens.make
-      steer   <- Steer.make(terret, Chunk.from(config.root))
-      watch = WatchRoutes.routes(terret, streams, steer, csrf)
-      local <- openListener(served, host, port, key)
-      _     <- ZIO.foreachDiscard(config.access)(cfg => tunnelListener(served, watch, cfg.port, key))
+      local <- bind(Ingress.local(served.routes, key), host, port)
+      _     <- ZIO.foreachDiscard(config.watchAuth.listener(config.access)) { watchPort =>
+        for
+          streams    <- WatchStreams.make
+          csrf       <- CsrfTokens.make
+          steer      <- Steer.make(terret, Chunk.from(config.root))
+          enrollment <- ZIO.service[PasskeyEnrollment]
+          browser    <- browserLogin(config.watchAuth, enrollment)
+          (login, setup) = browser
+          auth           = WatchAuth(config.access.nonEmpty, login, csrf, enrollment.policy.origins)
+          routes         = HttpStepUp.watch(
+            WatchRoutes.routes(terret, streams, steer, csrf, enrollment.state),
+            enrollment.policy,
+          ) ++
+            WatchEnrollment.routes(enrollment, csrf)
+          _ <- bind(
+            Ingress.tunnel(served.routes, routes, WatchRoutes.assets, key, auth),
+            AccessConfig.TunnelHost,
+            watchPort,
+          )
+          _ <- ZIO.foreachDiscard(setup) { (origin, code) =>
+            ZIO
+              .consoleWith(
+                _.printLineError(
+                  s"Watch first passkey setup: open $origin/watch/login and enter this one-time code: $code"
+                )
+              )
+              .ignore
+          }
+        yield ()
+      }
     yield local
 
-  private def openListener(
-      served: Served,
-      host: String,
-      port: Int,
-      key: EventsKey,
-  ): ZIO[
-    Milestones & Events.Env & AccessGate & AuthLog & Scope,
-    ProcessError,
-    Server,
-  ] =
-    bind(Ingress.local(served.routes, key), host, port)
-
-  private def tunnelListener(
-      served: Served,
-      watch: heddle.route.Routes[AuthLog, Nothing],
-      port: Int,
-      key: EventsKey,
-  ): ZIO[
-    Milestones & Events.Env & AccessGate & AuthLog & Scope,
-    ProcessError,
-    Server,
-  ] =
-    bind(Ingress.tunnel(served.routes, watch, key), AccessConfig.TunnelHost, port)
+  private def browserLogin(
+      config: WatchAuthSettings,
+      enrollment: PasskeyEnrollment,
+  ): ZIO[Scope, ProcessError, (Option[BrowserLogin], Option[(String, String)])] =
+    config.origin.filter(_ => config.native || config.github.nonEmpty) match
+      case None         => ZIO.succeed((None, None))
+      case Some(origin) =>
+        for
+          sessions <- WatchSessions.make.mapError(ProcessError.WatchCrypto(_))
+          native   <- ZIO.when(config.native)(
+            ZIO.service[ChallengeStore].provide(ChallengeStore.memory).map(PasskeyLogin(enrollment, _))
+          )
+          github <- ZIO.foreach(config.github) { settings =>
+            Client.live.build
+              .mapError(ProcessError.WatchGithubClient(_))
+              .flatMap(env => GithubLogin.make(settings, origin, env.get[Client]))
+          }
+          bootstrap <- if config.native then WatchBootstrap.start(enrollment) else ZIO.none
+        yield (
+          Some(new BrowserLogin(origin, sessions, native, github, bootstrap.map(_._1))),
+          bootstrap.map((_, code) => origin.value -> code),
+        )
 
   private def bind[R](
       routes: Routes[R, Response],
@@ -168,6 +202,7 @@ object Process:
             gh,
             config.gh,
             removalAccess = removalAccess,
+            mcpStepUp = config.passkey.mcpStepUp,
           )
         )
         .mapError(ProcessError.Mcp(_))
@@ -186,13 +221,7 @@ object Process:
       terret: Terret,
       gate: MilestoneGate,
       config: ProcessConfig,
-  )(
-      body: ZIO[
-        Milestones & Events.Env & AccessGate & AuthLog & Scope,
-        ProcessError,
-        A,
-      ]
-  ): ZIO[Scope, ProcessError, A] =
+  )(body: ZIO[Gate & Scope, ProcessError, A]): ZIO[Scope, ProcessError, A] =
     val layers =
       served.mcp.eventsLayer(
         SubscriptionStore.file(
@@ -203,7 +232,8 @@ object Process:
         WebhookTransport.live ++
         Milestones.live ++
         access(config) ++
-        AuthLog.live
+        AuthLog.live ++
+        stepUp(config)
     for
       skipped <- SubscriptionResume.prepare
         .provide(
@@ -215,18 +245,39 @@ object Process:
       _ <- ZIO.foreachDiscard(skipped) { row =>
         ZIO.consoleWith(_.printLineError(row.render)).ignore
       }
-      env   <- layers.build.mapError(ProcessError.Subscriptions(_))
+      env <- layers.build.mapError {
+        case error: StoreError        => ProcessError.Subscriptions(error)
+        case error: PasskeyStoreError => ProcessError.PasskeyStore(error)
+      }
       scope <- ZIO.environment[Scope]
       value <-
         val open =
           for
             _ <- MilestoneEvents.attach(gate)
+            _ <- served.publishCards.forkScoped
             _ <- Events.maintained
             _ <- EventKeep.renewed(config.events.default, EventKeep.pace(config.events.floor))
             a <- body
           yield a
         open.provideEnvironment(env ++ scope)
     yield value
+
+  private type Gate = Milestones & Events.Env & StepUp.Env & PasskeyEnrollment & AccessGate & AuthLog
+
+  private def stepUp(config: ProcessConfig): ZLayer[Any, PasskeyStoreError, StepUp.Env & PasskeyEnrollment] =
+    val policy = passkeyPolicy(config)
+    val owner  = config.access.fold("")(_.owner.value.toLowerCase(java.util.Locale.ROOT))
+    ZLayer.make[StepUp.Env & PasskeyEnrollment](
+      Digest.live,
+      P256.live,
+      ChallengeStore.memory,
+      PasskeyEnrollment.layer(policy, config.passkey.file, owner),
+      ZLayer.fromFunction((enrollment: PasskeyEnrollment) => enrollment.store),
+      Passkeys.verifier(policy),
+    )
+
+  private def passkeyPolicy(config: ProcessConfig): PasskeyPolicy =
+    PasskeyPolicy(config.passkey.rpId, config.passkey.origins, config.passkey.userVerification)
 
   private def access(config: ProcessConfig): ULayer[AccessGate] =
     config.access match

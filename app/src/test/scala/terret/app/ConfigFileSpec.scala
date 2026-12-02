@@ -88,6 +88,75 @@ object ConfigFileSpec extends ZIOSpecDefault:
           yield assertTrue(file.process.worktreeRoot.path == fileRoot, env.process.worktreeRoot.path == envRoot)
         }
       },
+      test("TERRET_PASSKEY_MCP_STEP_UP overrides terret.passkey.mcpStepUp") {
+        withHome { home =>
+          for
+            path <- write(home, "step-up.conf", "terret.passkey.mcpStepUp = true\n")
+            file <- ConfigFile.loadFrom(Some(path.toString), None, home)
+            _    <- TestSystem.putEnv("TERRET_PASSKEY_MCP_STEP_UP", "false")
+            off  <- ConfigFile.loadFrom(Some(path.toString), None, home)
+            _    <- TestSystem.putEnv("TERRET_PASSKEY_MCP_STEP_UP", "true")
+            on   <- ConfigFile.loadFrom(None, None, home)
+          yield assertTrue(file.process.passkey.mcpStepUp, !off.process.passkey.mcpStepUp, on.process.passkey.mcpStepUp)
+        }
+      },
+      test("a malformed MCP step-up environment override fails even when the file has a valid value") {
+        withHome { home =>
+          for
+            path <- write(home, "step-up.conf", "terret.passkey.mcpStepUp = true\n")
+            _    <- TestSystem.putEnv("TERRET_PASSKEY_MCP_STEP_UP", "invalid")
+            load <- ConfigFile.loadFrom(Some(path.toString), None, home).either
+          yield assertTrue(load.left.exists {
+            case AppFailure.Process(ProcessError.Config(error)) => error.toString.contains("terret.passkey.mcpStepUp")
+            case _                                              => false
+          })
+        }
+      },
+      test("a non-scalar MCP step-up setting fails startup") {
+        withHome { home =>
+          ZIO
+            .foreach(List("[true]", "{ enabled = true }", "null")) { value =>
+              for
+                path <- write(home, "step-up.conf", s"terret.passkey.mcpStepUp = $value\n")
+                load <- ConfigFile.loadFrom(Some(path.toString), None, home).exit
+              yield fileError(load).exists {
+                case ConfigFileError.Malformed(_, "terret.passkey.mcpStepUp", _) => true
+                case _                                                           => false
+              }
+            }
+            .map(results => assertTrue(results.forall(identity)))
+        }
+      },
+      test("watch provider environment variables enable all three providers on the configured port") {
+        withHome { home =>
+          val settings = List(
+            "TERRET_WATCH_PORT"              -> "8281",
+            "TERRET_WATCH_ORIGIN"            -> "https://watch.example",
+            "TERRET_WATCH_NATIVEPASSKEY"     -> "true",
+            "TERRET_PASSKEY_RPID"            -> "watch.example",
+            "TERRET_PASSKEY_ORIGINS"         -> "https://watch.example",
+            "TERRET_PASSKEY_FILE"            -> home.resolve("passkeys.json").toString,
+            "TERRET_GITHUBAUTH_CLIENTID"     -> "client",
+            "TERRET_GITHUBAUTH_CLIENTSECRET" -> "secret",
+            "TERRET_GITHUBAUTH_OWNER"        -> "Owner",
+            "TERRET_ACCESS_TEAM"             -> "example.cloudflareaccess.com",
+            "TERRET_ACCESS_AUDIENCE"         -> "audience",
+            "TERRET_ACCESS_OWNER"            -> "owner@example.com",
+            "TERRET_ACCESS_PORT"             -> "8181",
+          )
+          for
+            _      <- ZIO.foreachDiscard(settings)((name, value) => TestSystem.putEnv(name, value))
+            loaded <- ConfigFile.loadFrom(None, None, home)
+          yield
+            val config = loaded.process
+            assertTrue(
+              config.watchAuth.native,
+              config.watchAuth.github.exists(_.owner == "owner"),
+              config.access.exists(_.owner.value == "owner@example.com"),
+              config.watchAuth.listener(config.access).contains(8281),
+            )
+        }
+      },
       test("a worktree root that resolves into the project fails startup") {
         withHome { home =>
           for
@@ -129,6 +198,7 @@ object ConfigFileSpec extends ZIOSpecDefault:
             fileError(env) == Some(ConfigFileError.Missing(missing.normalize)),
             bare.process.policy == PermissionPolicy.Closed,
             bare.process.mcp == McpPolicy.empty,
+            !bare.process.passkey.mcpStepUp,
             bare.process.readRoots.isEmpty,
             bare.process.key.isEmpty,
             bare.process.worktreeRoot == WorktreeRoot.default,

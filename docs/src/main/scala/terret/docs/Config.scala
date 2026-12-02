@@ -105,6 +105,13 @@ terret {
     limit = 4096
   }
   # grok.config = "/absolute/home/.grok/config.toml"
+  passkey {
+    rpId = localhost
+    origins = ""
+    userVerification = required
+    mcpStepUp = false
+    # file = "/absolute/passkeys.json"
+  }
   supervisor = none
 }
 ```
@@ -181,6 +188,25 @@ grant that other path.
 | `gh` | `TERRET_GH` | empty | Grants `gh` operations on the session workspace. Empty denies them. `read` lists and views pull requests, issues, checks, and workflow runs. `write` creates and comments, merges when the caller names a method, and pushes the current branch with `gh_push`. `write` does not grant read. `read,write` grants both. A missing grant names itself. dsh does not apply it. |
 | `github.repo` | `TERRET_GITHUB_REPO` | unset | Accepted as `owner/name` and not used. Gh tools target the session workspace `origin`, and only an `early-effect` repository is allowed. A missing origin or any other owner refuses the call. A value that is not `owner/name` is still rejected at startup. |
 
+## Passkey
+
+`terret.passkey.mcpStepUp` controls approval for mutating MCP tools only. Mutating HTTP job routes,
+watch steering, and enrollment after the first passkey still require fresh WebAuthn approval.
+Native passkey sign-in is unchanged.
+
+Enroll discoverable passkeys from `/watch`. The relying-party ID must be valid for the watch hostname
+and match the credentials. `passkey.origins` must include the exact browser origin: scheme, host,
+and port when present. See [Watch](watch.html) for enrollment and [Security](security.html) for
+the challenge contract.
+
+| Key | Env | Default | Meaning |
+| --- | --- | --- | --- |
+| `passkey.mcpStepUp` | `TERRET_PASSKEY_MCP_STEP_UP` | `false` | Boolean. Set to `true` to require a fresh passkey assertion for mutating MCP tool calls on HTTP and stdio. With no enrolled credential or allowed origin, those calls cannot be approved. |
+| `passkey.rpId` | `TERRET_PASSKEY_RPID` | `localhost` | WebAuthn relying-party ID. An empty value is rejected. |
+| `passkey.origins` | `TERRET_PASSKEY_ORIGINS` | empty | Comma-separated allowed origins. Empty denies enrollment and every assertion. |
+| `passkey.userVerification` | `TERRET_PASSKEY_USERVERIFICATION` | `required` | `required` or `preferred`, for enrollment and assertions. |
+| `passkey.file` | `TERRET_PASSKEY_FILE` | unset | Absolute public credential file path. Terret loads it at startup and writes it after enrollment. Unset keeps the store in memory until the process exits. |
+
 ## Key
 
 There is one key. Set one source, not both.
@@ -193,11 +219,11 @@ There is one key. Set one source, not both.
 
 HTTP, including the local listener, refuses `/mcp` unless `x-terret-key` matches that key. The
 same match is the event subscriber's principal: `key:` plus the first 8 hex characters of the
-SHA-256. A missing source on HTTP logs the error and exits non-zero. Stdio has no headers: tool
-calls are not checked, and `events/subscribe` on that pipe stays forbidden. The key is not
-logged. `TERRET_KEY` in the process environment is not a source.
+SHA-256. A missing source on HTTP logs the error and exits non-zero. Stdio trusts the owner of
+the pipe. `events/subscribe` on that pipe stays forbidden. The key is not logged. `TERRET_KEY` in
+the process environment is not a source.
 
-## Events, journal, and Access
+## Events, journal, and command timing
 
 | Key | Env | Default | Meaning |
 | --- | --- | --- | --- |
@@ -209,23 +235,28 @@ logged. `TERRET_KEY` in the process environment is not a source.
 | `command.timeout` | `TERRET_COMMAND_TIMEOUT` | 15 minutes | How long one sandboxed command may run. This kill timer is the real limit. A command still running then is killed, and `terminal/wait_for_exit` returns that timeout to the model. The watch check is a best-effort deny-list. Zero or a negative duration is rejected. |
 | `command.stall` | `TERRET_COMMAND_STALL` | 10 minutes | How long a turn may go without new output before one `Stalled` milestone. A live terminal command does not emit one. Zero or a negative duration is rejected. |
 | `command.progress` | `TERRET_COMMAND_PROGRESS` | 5 minutes | How often a running turn may emit a `Progress` milestone. Zero or a negative duration is rejected. |
-| `access.team` | `TERRET_ACCESS_TEAM` | unset | Cloudflare Access team hostname such as `example.cloudflareaccess.com`, with no scheme and no path. Set team, audience, and owner, or none of them. A port without all three is rejected. |
-| `access.audience` | `TERRET_ACCESS_AUDIENCE` | unset | The Access application's tag. |
-| `access.owner` | `TERRET_ACCESS_OWNER` | unset | Email address the Access JWT `email` claim must match, ignoring case. A service token is not this identity. |
-| `access.port` | `TERRET_ACCESS_PORT` | 8081 | Tunnel listener port on `127.0.0.1`. The same port as the local listener is rejected. |
 
-When team, audience, and owner are set, the local listener (default `127.0.0.1:8080`) has no
-Access check and does not serve `GET /watch`. `/mcp` on that listener still requires
-`x-terret-key`. The tunnel listener requires the same key on `/mcp`. Every other tunnel path,
-including `GET /watch`, requires `Cf-Access-Jwt-Assertion`. The token must verify as RS256 against
-`https://<team>/cdn-cgi/access/certs`, for that audience, with issuer `https://<team>`, and not
-be expired. When `nbf` or `iat` is present it must be an epoch second at most 60 seconds ahead of
-now. A missing `nbf` or `iat` is allowed. The `email` claim must match `terret.access.owner`
-ignoring case. A service-token JWT (`common_name`
-and no email) is rejected. A missing token is rejected. There is no exemption for loopback or a
-Cloudflare header: cloudflared connects from 127.0.0.1, so point it at the tunnel port, not 8080.
-`GET /watch` reads the feed. Steering is POST on that tunnel listener (`run`, `cancel`, `resume`,
-and `open`).
+## Watch authentication
+
+| Key | Env | Default | Meaning |
+| --- | --- | --- | --- |
+| `watch.port` | `TERRET_WATCH_PORT` | 8081 | Watch listener port on `127.0.0.1`. Overrides `access.port`. Use a separate port from the local listener. |
+| `watch.origin` | `TERRET_WATCH_ORIGIN` | unset | External browser origin, without a path or trailing slash. Required for native passkey and GitHub login. Use HTTPS or loopback HTTP for local use. |
+| `watch.nativePasskey` | `TERRET_WATCH_NATIVEPASSKEY` | false | Enables native passkey sign-in. Set `passkey.file` and include `watch.origin` in `passkey.origins`. Set `passkey.rpId` to the relying-party domain (for example, `localhost`). |
+| `githubAuth.clientId` | `TERRET_GITHUBAUTH_CLIENTID` | unset | GitHub OAuth App client ID. Set all three `githubAuth` keys together. |
+| `githubAuth.clientSecret` | `TERRET_GITHUBAUTH_CLIENTSECRET` | unset | GitHub OAuth App client secret. Keep it out of source control. |
+| `githubAuth.owner` | `TERRET_GITHUBAUTH_OWNER` | unset | The one permitted GitHub username, matched case-insensitively. |
+| `access.team` | `TERRET_ACCESS_TEAM` | unset | Cloudflare Access team hostname such as `example.cloudflareaccess.com`. Set team, audience, and owner together. |
+| `access.audience` | `TERRET_ACCESS_AUDIENCE` | unset | The Access application's audience tag. |
+| `access.owner` | `TERRET_ACCESS_OWNER` | unset | The owner email in the Access JWT, matched case-insensitively. |
+| `access.port` | `TERRET_ACCESS_PORT` | 8081 | Legacy port for Cloudflare Access deployments. `watch.port` takes precedence. |
+
+Enable any one provider or any combination. With zero providers, Terret does not start a watch
+listener. The local listener (default `127.0.0.1:8080`) never serves `/watch`. On both listeners,
+`/mcp` requires `x-terret-key`. Set the GitHub OAuth App callback URL to `<watch.origin>/watch/github/callback`.
+A reverse proxy must preserve the browser's `Host`, including any non-default port. See
+[Operations](operations.html#watch-authentication) for setup and [Security](security.html) for
+the verification rules.
 
 ## Models and supervisor
 

@@ -1,6 +1,8 @@
 package terret.mcp
 
 import heddle.*
+import heddle.mcp.Mcp
+import heddle.mcp.apps.{AppBuildError, withApp}
 import terret.Terret
 import terret.activity.{Activity, ActivityEvent, ActivityMemory, ActivityNote}
 import terret.find.{Enable, FindHint, FindResult, ToolRef}
@@ -16,7 +18,7 @@ import terret.workspace.Workspace
 import zio.json.*
 import zio.json.ast.Json
 import zio.stream.ZStream
-import zio.{Chunk, IO, UIO, ZIO}
+import zio.{Chunk, IO, NonEmptyChunk, UIO, ZIO}
 
 private[mcp] object Jobs:
   def api(
@@ -43,6 +45,9 @@ private[mcp] object Jobs:
       gh,
       access,
     )
+
+  private[mcp] def withSessionCard[R](mcp: Mcp[R]): Either[NonEmptyChunk[AppBuildError], Mcp[R]] =
+    mcp.withApp(SessionCard.shed(open), SessionCard.document)
 
   private[mcp] def fallible[In, Out](endpoint: Endpoint[In, Nothing, Out]): Endpoint[In, JobFailure, Out] =
     endpoint.outErrors[JobFailure](
@@ -86,7 +91,8 @@ private[mcp] object Jobs:
       "worktree is optional, with a branch and a base ref. Terret creates <repo>/<slug> under terret.worktreeRoot " +
       "and opens that worktree. main, master, and the default branch are refused. " +
       "resume is optional. When set, it must be a session id already stored for this server. An unknown id is " +
-      "rejected. A later run on that session points grok at the stored id."
+      "rejected. A later run on that session points grok at the stored id. " +
+      "Hosts that support MCP Apps render a read-only session card from this result."
 
   private val open =
     fallible(Endpoint.post("sessions").in[OpenJob].out[Opened])

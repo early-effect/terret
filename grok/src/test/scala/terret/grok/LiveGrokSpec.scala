@@ -118,7 +118,9 @@ object LiveGrokSpec extends ZIOSpecDefault:
         }
       } @@ TestAspect.tag("mcp-optin") @@ TestAspect.timeout(4.minutes),
     ).when(LiveGate.current == LiveGate.Decision.Ready)
-    gated @@ TestAspect.beforeAll(prepare) @@ TestAspect.parallelN(parallelBound) @@ TestAspect.withLiveClock
+    gated @@ TestAspect.tag("live-grok") @@ TestAspect.beforeAll(prepare) @@ TestAspect.parallelN(
+      parallelBound
+    ) @@ TestAspect.withLiveClock
 
   private[grok] val ungrantedWrite =
     test("an ungranted write names the missing grant and the session continues") {

@@ -54,10 +54,10 @@ object WatchSecurity:
       .withHeader("X-Content-Type-Options", "nosniff")
       .withHeader("X-Frame-Options", "DENY")
       // `no-referrer` makes Chromium send Origin: null on a same-origin form POST, which sameSite then refuses.
-      .withHeader("Referrer-Policy", "strict-origin")
+      .withHeader("Referrer-Policy", response.header("Referrer-Policy").getOrElse("strict-origin"))
       .withHeader("Content-Security-Policy", policy)
     if hsts then marked.withHeader("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
-    else marked
+    else marked.removeHeader("Strict-Transport-Security")
 
   def csp(nonce: Option[String]): String =
     val style = nonce match
@@ -88,6 +88,7 @@ object WatchSecurity:
     */
   def screen(request: Request): Option[Response] =
     if !mutating(request.method) then None
+    else if watch(request) && duplicateSecurityHeader(request) then Some(forbidden)
     else if crossed(request) then Some(forbidden)
     else if watch(request) then
       if sameSite(request) && formContent(request) then None
@@ -95,6 +96,10 @@ object WatchSecurity:
       else Some(unsupported)
     else if jsonContent(request) then None
     else Some(unsupported)
+
+  private def duplicateSecurityHeader(request: Request): Boolean =
+    List("Host", "Origin", "Sec-Fetch-Site", "Content-Type", "X-CSRF-Token")
+      .exists(name => request.headers.getAll(name).size > 1)
 
   private def sameSite(request: Request): Boolean =
     val fetch    = request.header("Sec-Fetch-Site").map(_.trim.toLowerCase)

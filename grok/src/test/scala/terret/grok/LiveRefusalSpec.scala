@@ -18,6 +18,7 @@ object LiveRefusalSpec extends ZIOSpecDefault:
         LiveGrokSpec.ungrantedWrite,
         LiveGrokSpec.heredocOutside,
       ).when(LiveGate.current == LiveGate.Decision.Ready)
+        @@ TestAspect.tag("live-grok")
         @@ TestAspect.beforeAll(LiveGrokSpec.prepare)
         @@ TestAspect.parallelN(LiveGrokSpec.parallelBound)
         @@ TestAspect.withLiveClock,

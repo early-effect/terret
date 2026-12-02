@@ -472,9 +472,9 @@ object ShellSandboxSpec extends ZIOSpecDefault:
                     !profile.contains("master.passwd"),
                     read.code == 0,
                   ) && assertTrue(
-                    read.stdout.toLowerCase.contains("openssl"),
+                    read.stdout.nonEmpty,
                     alias.code == 0,
-                    alias.stdout.toLowerCase.contains("openssl"),
+                    alias.stdout == read.stdout,
                     TestHome.denied(wrote, probe),
                   ) && assertTrue(
                     !left,

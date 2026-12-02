@@ -1,6 +1,6 @@
 import dev.earlyeffect.specular.{Site, SiteCi, Specular}
 import histos.*
-import histos.plugin.{BuildServices, NoteKey, NoteText, PluginId, Site as _, SitePublish}
+import histos.plugin.{BuildServices, NoteKey, NoteText, PluginId, RepoPath, SourceSet, Site as _, SitePublish}
 import zio.*
 
 import java.nio.file.{Files, Path}
@@ -15,7 +15,13 @@ object build extends HistosBuild:
     val zioJson    = dep"dev.zio::zio-json:1.1.2"
     val zioTest    = dep"dev.zio::zio-test:2.1.27"
     val zioTestSbt = dep"dev.zio::zio-test-sbt:2.1.27"
-    val core       = ship
+    // zio's Scala.js artifacts pull scalajs-scalalib 3.9.0. The linker keeps the first scala.Char$, and 3.9.0 has no
+    // isLetterOrDigit. Pin 3.10.1 so heddle's origin check links. javalib 1.22 shadows 1.23 the same way.
+    val scalaJsLibrary  = dep"org.scala-js:scalajs-library_2.13:1.23.0".on(Js)
+    val scalaJsScalalib = dep"org.scala-js:scalajs-scalalib_2.13:3.10.1".on(Js)
+    val scalaJsJavalib  = dep"org.scala-js:scalajs-javalib:1.23.0".on(Js)
+    val scalaJavaTime   = dep"io.github.cquiroz::scala-java-time:2.10.0".on(Js)
+    val core            = ship
       .parent(Jvm)(scala3)
       .in(path"core")
       .scalac(
@@ -73,18 +79,83 @@ object build extends HistosBuild:
       )
       .jvmOptions(findJvm)
       .testDependencies(zioTest, zioTestSbt, dep"rocks.earlyeffect::slayer:0.3.0")
-    val mcp = module("mcp", Jvm)(scala3)
-      .dependsOn(core, find, github)
+    val domTests = ScopedRoot(
+      RepoPath("ui-test/src/test/scalajs"),
+      SourceSet.Test,
+      PlatformSelection.only(Js),
+      RootKind.Sources,
+    )
+    val card = module("card", Js)(scala3)
+      .in(path"card")
+      .roots(domTests, cardWire(Js))
       .scalac(
         ScalacFlag.Deprecation,
         ScalacFlag.Feature,
         ScalacFlag.UnusedAll,
         ScalacFlag.ImplicitConversions,
       )
-      .libraryDependencies(zio, zioStreams, zioJson, dep"rocks.earlyeffect::heddle-mcp:0.16.0-SNAPSHOT")
+      .libraryDependencies(
+        zio,
+        zioJson,
+        dep"rocks.earlyeffect::heddle-mcp-apps:0.16.0-SNAPSHOT",
+        scalaJsLibrary,
+        scalaJsScalalib,
+        scalaJsJavalib,
+      )
+      .testDependencies(zioTest, zioTestSbt)
+      .jsVersion(JsVersion("1.23.0"))
+      .jsModule(JsModuleKind.NoModule)
+      .jsEnv(JsEnv.Node)
+      .jsOptimize(JsOptimize.Full)
+      // Node. The default test job does not install Node, so name this suite to run it.
+      .lane(TestLane.Verify)
+      .main(MainClass("terret.card.SessionView"))
+    val watch = module("watch", Jvm, Js)(scala3)
+      .in(path"watch")
+      .roots(domTests)
+      .scalac(
+        ScalacFlag.Deprecation,
+        ScalacFlag.Feature,
+        ScalacFlag.UnusedAll,
+        ScalacFlag.ImplicitConversions,
+      )
+      .libraryDependencies(
+        zio,
+        dep"rocks.earlyeffect::ascent-dom-facade:0.11.2".on(Js),
+        scalaJsLibrary,
+        scalaJsScalalib,
+        scalaJsJavalib,
+        scalaJavaTime,
+      )
+      .testDependencies(zioTest, zioTestSbt)
+      .jsVersion(JsVersion("1.23.0"))
+      .jsModule(JsModuleKind.NoModule)
+      .jsEnv(JsEnv.Node)
+      .jsOptimize(JsOptimize.Full)
+      // Node. The default test job does not install Node, so name this suite to run it.
+      .lane(TestLane.Verify)
+      .runPlatform(Js)
+      .main(MainClass("terret.app.watch.Client"))
+    val mcp = module("mcp", Jvm)(scala3)
+      .dependsOn(core, find, github)
+      .roots(cardWire(Jvm))
+      .scalac(
+        ScalacFlag.Deprecation,
+        ScalacFlag.Feature,
+        ScalacFlag.UnusedAll,
+        ScalacFlag.ImplicitConversions,
+      )
+      .libraryDependencies(
+        zio,
+        zioStreams,
+        zioJson,
+        dep"rocks.earlyeffect::heddle-mcp:0.16.0-SNAPSHOT",
+        dep"rocks.earlyeffect::heddle-mcp-apps:0.16.0-SNAPSHOT",
+        dep"rocks.earlyeffect::heddle-oauth:0.16.0-SNAPSHOT",
+      )
       .testDependencies(zioTest, zioTestSbt, dep"rocks.earlyeffect::slayer:0.3.0")
     val app = module("app", Jvm)(scala3)
-      .dependsOn(mcp, grok, dsh, find, github)
+      .dependsOn(watch, mcp, grok, dsh, find, github)
       .main(MainClass("terret.app.Main"))
       .scalac(
         ScalacFlag.Deprecation,
@@ -99,6 +170,7 @@ object build extends HistosBuild:
         dep"dev.zio::zio-config-typesafe:4.1.0",
         dep"rocks.earlyeffect::heddle:0.16.0-SNAPSHOT",
         dep"rocks.earlyeffect::heddle-mcp:0.16.0-SNAPSHOT",
+        dep"rocks.earlyeffect::heddle-oauth:0.16.0-SNAPSHOT",
         dep"rocks.earlyeffect::ascent-html:0.10.0",
       )
       .testDependencies(zioTest, zioTestSbt, dep"rocks.earlyeffect::slayer:0.3.0")
@@ -121,7 +193,8 @@ object build extends HistosBuild:
       )
       .testDependencies(zioTest, zioTestSbt)
       .note(PluginId("dev.earlyeffect.specular"), NoteKey("library"), shipNote(library.released.revision))
-    Projects
+    Projects.scalafmt
+      .runnerTools(RunnerTools(Some(NodeFloor(25)), None, None))
       .organization(organization"rocks.earlyeffect")
       .license(License(license"Apache-2.0", MetadataUri("https://www.apache.org/licenses/LICENSE-2.0.txt")))
       .developer(Developer(developer"russwyte", pom"Russ White"))
@@ -133,7 +206,6 @@ object build extends HistosBuild:
       )
       .description(pom"Terret lets coding hosts talk to coding harnesses.")
       .url(MetadataUri("https://github.com/early-effect/terret"))
-      .scalafmt
       .resolvers(
         Resolver.Maven(RepositoryUrl("https://central.sonatype.com/repository/maven-snapshots/")),
         Resolver.Central,
@@ -147,7 +219,12 @@ object build extends HistosBuild:
         docs,
         find,
         github,
+        card,
+        watch,
       )
+
+  private def cardWire(platform: Platform): ScopedRoot =
+    ScopedRoot(RepoPath("card-wire/src/main/scala"), SourceSet.Main, PlatformSelection.only(platform), RootKind.Sources)
 
   override def services =
     BuildServices.default

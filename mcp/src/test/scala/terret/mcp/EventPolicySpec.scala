@@ -83,7 +83,7 @@ object EventPolicySpec extends ZIOSpecDefault:
 
   private def open(
       policy: Option[EventPolicy]
-  ): ZIO[Scope, ProbeFailure, heddle.mcp.Mcp[Milestones & Events.Env]] =
+  ): ZIO[Scope, ProbeFailure, heddle.mcp.Mcp[Milestones & Events.Env & heddle.mcp.approval.StepUp.Env]] =
     for
       memory <- InMemory.make(Script.echo)
       terret <- Terret.make(memory, TerretConfig.closed, Hooks.identity)
