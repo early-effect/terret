@@ -13,7 +13,8 @@ object SessionFilesSpec extends ZIOSpecDefault:
         SessionFiles.directory(Some(Path.of("/var/state")), pid) == Right(Path.of("/var/state")),
         SessionFiles.directory(Some(Path.of("relative")), pid) == Left(ProcessError.State),
         SessionFiles.directory(None, Path.of("server.pid")) == Left(ProcessError.State),
-        SessionFiles.file(Path.of("/var/state")) == Path.of("/var/state/sessions.json"),
+      ) && assertTrue(
+        SessionFiles.file(Path.of("/var/state")) == Path.of("/var/state/sessions.json")
       )
     }
   )

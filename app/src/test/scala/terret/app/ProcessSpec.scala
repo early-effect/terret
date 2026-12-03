@@ -68,11 +68,13 @@ object ProcessSpec extends ZIOSpecDefault:
         relative == Left(ProcessError.Passkey(PasskeyError.File)),
         invalid == Left(ProcessError.Passkey(PasskeyError.File)),
         blank == Left(ProcessError.Passkey(PasskeyError.RpId)),
+      ) && assertTrue(
         unknown == Left(ProcessError.Passkey(PasskeyError.UserVerification("sometimes"))),
         config.passkey.rpId == "terret.example",
         config.passkey.origins == Set("https://terret.example", "https://other.terret.example"),
         config.passkey.userVerification == heddle.oauth.passkey.UserVerification.Preferred,
-        config.passkey.file.contains(Path.of("/var/passkeys.json")),
+      ) && assertTrue(
+        config.passkey.file.contains(Path.of("/var/passkeys.json"))
       )
     },
     test("command timeout, stall, and progress reject a non-positive duration") {
@@ -101,6 +103,7 @@ object ProcessSpec extends ZIOSpecDefault:
         negative == Left(ProcessError.Command(CommandBudgetError.NonPositive("command.stall"))),
         pace == Left(ProcessError.Command(CommandBudgetError.NonPositive("command.progress"))),
         decoded == Left(ProcessError.Command(CommandBudgetError.NonPositive("command.stall"))),
+      ) && assertTrue(
         config.budget.progress == 2.minutes,
         config.budget.command == CommandBudget.commandDefault,
       )
@@ -192,7 +195,8 @@ object ProcessSpec extends ZIOSpecDefault:
         blank == Left(ProcessError.Dsh(terret.dsh.DshConfigError.EmptyProfile)),
         profile == Left(ProcessError.ProfileUnexpected),
         keys == Left(ProcessError.GrokKeys),
-        unknown == Left(ProcessError.Harness("codex")),
+      ) && assertTrue(
+        unknown == Left(ProcessError.Harness("codex"))
       )
     },
     test("ask under a ceiling uses stdio, and an explicit cli ask is refused") {
@@ -219,6 +223,7 @@ object ProcessSpec extends ZIOSpecDefault:
             terret.grok.RootPathError.InvalidLiteral("work", terret.grok.AbsPathError.NotAbsolute),
           )
         ),
+      ) && assertTrue(
         writes.map(_.writeRoots.map(_.path)) == Right(Chunk(dir)),
         writes.map(_.readRoots.map(_.path)) == Right(Chunk(dir)),
         readWork ==
@@ -229,7 +234,8 @@ object ProcessSpec extends ZIOSpecDefault:
             )
           ),
         reads.map(_.readRoots.map(_.path)) == Right(Chunk(dir)),
-        reads.map(_.writeRoots) == Right(Chunk.empty),
+      ) && assertTrue(
+        reads.map(_.writeRoots) == Right(Chunk.empty)
       )
     },
     test("configured roots reject controls before trimming and populated CSV rejects empty components") {
@@ -288,7 +294,8 @@ object ProcessSpec extends ZIOSpecDefault:
           loaded.readRoots.map(_.path) == Chunk(alias),
           loaded.writeRoots.map(_.path) == Chunk(alias),
           failed.left.exists(error => error.render.contains("terret.root") && error.render.contains(cycle.toString)),
-          changed.left.exists(_.render.contains("terret.writeRoots")),
+        ) && assertTrue(
+          changed.left.exists(_.render.contains("terret.writeRoots"))
         )
       }
     },
@@ -434,6 +441,7 @@ object ProcessSpec extends ZIOSpecDefault:
         both.map(_.writeRoots.map(_.path)) == Right(Chunk(write)),
         same.map(_.readRoots.map(_.path)) == Right(Chunk(write)),
         same.map(_.writeRoots.map(_.path)) == Right(Chunk(write)),
+      ) && assertTrue(
         normalized.map(_.readRoots.map(_.path)) == Right(Chunk(dir.resolve("bar"))),
         normalized.map(_.writeRoots.map(_.path)) == Right(Chunk(dir.resolve("bar"))),
         tilde == Left(
@@ -695,11 +703,13 @@ object ProcessSpec extends ZIOSpecDefault:
           config.watchAuth.listener(config.access).contains(tunnel),
           disabled.watchAuth.listener(disabled.access).isEmpty,
           native == Left(ProcessError.WatchAuth(WatchAuthError.NativePolicy)),
+        ) && assertTrue(
           local.status == 404,
           login.status == 200,
           login.body.contains("Sign in with GitHub"),
           style.status == 200,
-          mcp.status == 401,
+        ) && assertTrue(
+          mcp.status == 401
         )
       }
     },
@@ -753,20 +763,24 @@ object ProcessSpec extends ZIOSpecDefault:
           open.body.contains("["),
           open.headers.get("X-Content-Type-Options").contains("nosniff"),
           open.headers.get("X-Frame-Options").contains("DENY"),
+        ) && assertTrue(
           open.headers.get("Referrer-Policy").contains("strict-origin"),
           open.headers.get("Strict-Transport-Security").isEmpty,
           open.headers.get("Access-Control-Allow-Origin").isEmpty,
           denied.status == 401,
+        ) && assertTrue(
           denied.body.contains("access denied"),
           denied.headers
             .get("Strict-Transport-Security")
             .exists(_.contains("max-age=31536000")),
           localWatch.status == 404,
           localWatch.headers.get("Strict-Transport-Security").isEmpty,
+        ) && assertTrue(
           localWatch.headers.get("X-Content-Type-Options").contains("nosniff"),
           tunnelWatch.status == 401,
           tunnelWatch.body.contains("access denied"),
           tunnelWatch.headers.get("X-Content-Type-Options").contains("nosniff"),
+        ) && assertTrue(
           tunnelWatch.headers.get("X-Frame-Options").contains("DENY"),
           tunnelWatch.headers.get("Referrer-Policy").contains("strict-origin"),
           tunnelWatch.headers
@@ -775,10 +789,12 @@ object ProcessSpec extends ZIOSpecDefault:
           tunnelWatch.headers
             .get("Strict-Transport-Security")
             .exists(_.contains("max-age=31536000")),
+        ) && assertTrue(
           tunnelWatch.headers.get("Access-Control-Allow-Origin").isEmpty,
           bareMcp.status == 401,
           bareMcp.body.contains("access denied"),
           !bareMcp.body.contains(HttpSecret),
+        ) && assertTrue(
           mcp == Right(
             Set(
               "open",
@@ -803,7 +819,7 @@ object ProcessSpec extends ZIOSpecDefault:
               "gh_issue_comment",
               "gh_push",
             )
-          ),
+          )
         )
       }
     },
@@ -859,14 +875,16 @@ object ProcessSpec extends ZIOSpecDefault:
           opened.body.contains("approval_required"),
           refused.status == 403,
           refused.body.contains("access denied"),
+        ) && assertTrue(
           unapproved.status == 403,
           unapproved.body.contains("approval_required"),
           sessions.body == "[]",
           mcp.status == 200,
+        ) && assertTrue(
           toolResult(mcp).exists { result =>
             !result.get("isError").contains(Json.Bool(true)) &&
             result.get("structuredContent").exists(_.as[Opened].isRight)
-          },
+          }
         )
       }
     },
@@ -957,7 +975,8 @@ object ProcessSpec extends ZIOSpecDefault:
               case _                 => false
             }
           },
-          absent.status == 404,
+        ) && assertTrue(
+          absent.status == 404
         )
       }
     },
@@ -1020,19 +1039,23 @@ object ProcessSpec extends ZIOSpecDefault:
           wrong.status == 401,
           missing.body == wrong.body,
           missing.body.contains("access denied"),
+        ) && assertTrue(
           !missing.body.contains(HttpSecret),
           !missing.body.contains(WrongSecret),
           !wrong.body.contains(HttpSecret),
           closed.status == 401,
+        ) && assertTrue(
           opened.status == 400,
           !opened.body.contains(HttpSecret),
           kept.status == 401,
           removed.status == 200,
+        ) && assertTrue(
           !removed.body.contains(HttpSecret),
           tools.isRight,
           crossed.status == 403,
           crossed.body.contains("access denied"),
-          !crossed.body.contains(HttpSecret),
+        ) && assertTrue(
+          !crossed.body.contains(HttpSecret)
         )
       }
     },

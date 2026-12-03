@@ -90,6 +90,7 @@ object RestartSpec extends ZIOSpecDefault:
           Command.parse(Chunk("restart", "--config", "/etc/terret.conf")) == Right(
             Invocation(Command.Restart, Some("/etc/terret.conf"))
           ),
+        ) && assertTrue(
           Command.parse(Chunk("nope")) == Left(CommandError.Unknown("nope")),
           Command.parse(Chunk("--config")) == Left(CommandError.ConfigMissing),
         )
@@ -114,6 +115,7 @@ object RestartSpec extends ZIOSpecDefault:
         missing == Left(ServiceError.LabelsMissing),
         foreground == Left(ServiceError.CommandMissing),
         unknown == Left(ServiceError.Supervisor("systemd")),
+      ) && assertTrue(
         labelsOf(loaded) == Right(Chunk("rocks.earlyeffect.terret", "rocks.earlyeffect.terret-tunnel")),
         dirOf(loaded) == Right(Path.of("/Users/russ/Library/LaunchAgents")),
       )

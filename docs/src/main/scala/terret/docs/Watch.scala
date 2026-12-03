@@ -68,13 +68,16 @@ same-origin fetch and WebAuthn approval, as described below. It calls no MCP too
 is the style. Both are `script-src 'self'` and
 `style-src 'self'`. The document adds a per-response nonce for its own style. The page does not
 inline the client.
-
-## MCP approvals
-
-With `terret.passkey.mcpStepUp = true`, authenticated HTTP MCP calls that need approval can wait
-while you review them in `/watch`. A headless MCP client can make its normal tool call; the browser
-handles WebAuthn. Open `/watch` on the configured passkey origin, for example
-[terret.earlyeffect.rocks/watch](https://terret.earlyeffect.rocks/watch), and sign in as the owner.
+""",
+    section("MCP approvals")(
+      md"""
+Mutating MCP tools require a fresh passkey assertion when `terret.passkey.mcpStepUp` is `true`
+(default `false`). With a configured watch listener and a compatible passkey origin,
+authenticated HTTP MCP calls that need approval can wait while you review them out of band in
+`/watch`. A headless MCP client makes its normal tool call; the browser handles WebAuthn for that
+call, using Touch ID on supported Macs or another enrolled passkey. Open `/watch` on the
+configured passkey origin, for example [terret.earlyeffect.rocks/watch](https://terret.earlyeffect.rocks/watch),
+and sign in as the owner.
 
 **Pending MCP approvals** shows each tool, its workspace or session when present, a short argument
 preview, and when the request expires. Large values are shortened and arbitrary downstream tool
@@ -90,7 +93,9 @@ for changes; it works even with no session selected.
 The queue holds up to 32 pending calls. When full it returns `approval_queue_full`. Calls and
 approvals are held in memory for the lifetime of the running process. Each call must be approved
 separately. See [Security](security.html#mcp-passkey-step-up) for inline clients and challenge binding.
-
+"""
+    ),
+    md"""
 ## Steering
 
 Steering is POST, on the tunnel listener only. Each request requires a fresh passkey assertion
@@ -185,9 +190,9 @@ The page sets `Content-Security-Policy` (`default-src 'self'`, `script-src 'self
 `Referrer-Policy: strict-origin`, and `Cache-Control: no-store`. The tunnel listener also sets
 `Strict-Transport-Security`. `Referrer-Policy` is `strict-origin` so a same-origin form POST
 still sends `Origin`.
-
-## Session card
-
+""",
+    section("Session card")(
+      md"""
 `open` is the launch tool for a read-only MCP App. `tools/list` puts
 `_meta.ui.resourceUri` of `ui://terret/session` on `open` and on no other tool. `open` is visible
 to the model only, so the card is not granted a tool. `resources/read` of that uri returns one
@@ -217,4 +222,5 @@ and accepts messages only from that parent, by window identity. It does not lear
 origin, and it does not embed one. The host's CSP is the policy the card asks for: no network
 origins, no browser permissions, and a script pinned by the published hash.
 """
+    ),
   )

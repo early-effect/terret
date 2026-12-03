@@ -206,18 +206,22 @@ object WatchHttpSpec extends ZIOSpecDefault:
             first.body.text.exists(_.contains("\"rpId\":\"watch.example\"")),
             first.body.text.exists(_.contains("\"userVerification\":\"preferred\"")),
             sent.status.code == 200,
+          ) && assertTrue(
             body.flatMap(_.get("location")).contains(Json.Str(location)),
             sent.header("Location").isEmpty,
             sent.header("Content-Type").flatMap(MediaType.parse).exists(_.base == "application/json"),
             sent.header("X-Content-Type-Options").contains("nosniff"),
+          ) && assertTrue(
             sent.header("Content-Security-Policy").exists(_.contains("frame-ancestors 'none'")),
             sent.header("Strict-Transport-Security").exists(_.contains("max-age=31536000")),
             denied.status.code == 401,
             duplicate.status.code == 403,
+          ) && assertTrue(
             duplicate.body.text.exists(_.contains("access denied")),
             crossed.status.code == 403,
             wrongPort.status.code == 403,
             wrongPort.body.text.exists(_.contains("access denied")),
+          ) && assertTrue(
             crossed.body.text.exists(_.contains("access denied")),
             calls == 1,
           )

@@ -30,6 +30,7 @@ object SteerSpec extends ZIOSpecDefault:
         blank.map(_.allow) == Right(Ceiling.closed),
         blank.exists(_.model.isEmpty),
         named.map(_.tools) == Right(SessionTools.Chosen(Chunk(ToolGrant("histos", Some(Set("version")))))),
+      ) && assertTrue(
         bad == Left(SteerError.Mcp("bad token")),
         allow.exists(_.allow.allow == Set(Permission.ReadWorkspace, Permission.WriteWorkspace)),
         odd == Left(SteerError.BadAllow("sudo")),
@@ -58,7 +59,8 @@ object SteerSpec extends ZIOSpecDefault:
             case _                                           => false
           },
           page.events.exists(_.at == when),
-          left.isEmpty,
+        ) && assertTrue(
+          left.isEmpty
         )
       }
     },
@@ -116,10 +118,11 @@ object SteerSpec extends ZIOSpecDefault:
             case Event.TurnCancelled("viewer", at) => at == when
             case _                                 => false
           },
+        ) && assertTrue(
           page.events.map(_.event).exists {
             case Event.SessionResumed("viewer", at) => at == when
             case _                                  => false
-          },
+          }
         )
       }
     },
@@ -143,6 +146,7 @@ object SteerSpec extends ZIOSpecDefault:
           applied.tools == SessionTools.refused,
           applied.ceiling == Ceiling.closed,
           dots == Left(SteerError.Workspace(WatchPathError.Dots)),
+        ) && assertTrue(
           out == Left(SteerError.Workspace(WatchPathError.Outside)),
           rel == Left(SteerError.Workspace(WatchPathError.Relative)),
           page.events.map(_.event).exists {

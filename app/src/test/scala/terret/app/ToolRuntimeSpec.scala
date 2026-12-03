@@ -74,6 +74,7 @@ object ToolRuntimeSpec extends ZIOSpecDefault:
             find.readOnly,
             !edited.pinnedDefinition,
             !query.readOnly,
+          ) && assertTrue(
             call.definition != edited.definition,
             find.definition != query.definition,
           )

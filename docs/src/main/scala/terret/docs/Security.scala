@@ -14,9 +14,9 @@ object Security extends DocSpec:
 Nothing set is `Closed`. That cap is `ReadWorkspace` only. The permissions are `ReadWorkspace`,
 `WriteWorkspace`, `RunCommands`, `Network`, and `SpawnSubagents`. A request is intersected with the cap, and the
 session records what was dropped. The [Ceiling](ceiling.html) page covers how the cap is applied.
-
-## Sandbox
-
+""",
+    section("Sandbox")(
+      md"""
 File tools resolve inside a granted root. `terret.readRoots` and `terret.writeRoots` add roots.
 Both default to empty. A write root is included in the read roots. A read root does not grant a
 write, and `ReadWorkspace` never grants a write. The shell stays off
@@ -93,8 +93,9 @@ path has to resolve strictly inside the project root. `hooks` and the common `HE
 read-only. A path outside the project root is not granted, and the main checkout's files are not
 granted.
 
-### Protected personal directories
-
+""",
+      section("Protected personal directories")(
+        md"""
 The shell's Seatbelt profile adds a gate to macOS Transparency, Consent, and Control (TCC).
 By default the profile denies reads and writes to these paths and their contents:
 
@@ -107,7 +108,9 @@ Ambient host and runtime grants do not override these denials. The session works
 writes are evaluated separately: the workspace and either root setting restore reads, while
 writes require `WriteWorkspace` and coverage by the workspace or `terret.writeRoots`. A Terret
 grant leaves macOS authorization, including TCC, in effect.
-
+"""
+      ),
+      md"""
 ### Localhost-only Playwright UI vetting
 
 Get operator approval and bind the test app to a loopback address. Allow only loopback navigation
@@ -150,7 +153,9 @@ and the path and says Russ has been notified. That fact is a `Refused` milestone
 is approved or retried. If `log stream` cannot be read, detection is off and the command still runs.
 `Operation not permitted` in the output is then an unconfirmed hint, not a denial. A file-tool
 refusal is `Refused` too.
-
+""",
+    ),
+    md"""
 ## Commit hooks
 
 The command sandbox may read and execute files in `~/.config/early-effect-githooks` when that path is a
@@ -271,8 +276,9 @@ bare repository. Hooks and `core.sshCommand` in the workspace are not used for t
 - `gh_pr_merge` requires the head sha and passes `--match-head-commit`.
 - A sha that is not 40 hex digits is refused.
 
-## Environment
-
+""",
+    section("GitHub credentials")(
+      md"""
 - `GH_FORCE_TTY` is removed, because any value makes gh write terminal formatting.
 - `NO_COLOR` is `1` and `CLICOLOR` is `0`.
 - Output that still contains terminal formatting is refused as that problem and is not parsed.
@@ -284,7 +290,9 @@ bare repository. Hooks and `core.sshCommand` in the workspace are not used for t
 
 Tokens, secret-shaped keys, and email addresses are replaced with `[redacted]` before an event
 leaves the process.
-
+"""
+    ),
+    md"""
 ## HTTP passkey step-up
 
 Mutating HTTP job routes require step-up regardless of the MCP setting. A first request returns
@@ -321,8 +329,9 @@ credential, completion requires the same fresh, request-bound step-up as watch s
 Terret adds the new key. A passkey outside the current store cannot approve enrollment. If a
 credential file is configured, one Terret process owns it and persists the enrolled public keys.
 
-## MCP passkey step-up
-
+""",
+    section("MCP passkey step-up")(
+      md"""
 `terret.passkey.mcpStepUp` defaults to `false`. HTTP MCP still requires `x-terret-key`, and stdio
 still trusts the owner of the pipe. `true` enables approval with scoped reads, session grants, and
 classification off. Use the [Config](config.html#passkey) policy object to enable those features.
@@ -376,7 +385,9 @@ trusted roots, or skip an explicitly required fresh assertion.
 
 HTTP job approval and `/watch` verification apply independently of this flag. That includes native
 passkey sign-in, steering, and additional passkey enrollment.
-
+"""
+    ),
+    md"""
 ## Session card
 
 The session card on `open` uses a static `ui://terret/session` document. The shell bytes omit

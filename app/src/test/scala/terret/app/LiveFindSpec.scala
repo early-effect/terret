@@ -73,7 +73,8 @@ object LiveFindSpec extends ZIOSpecDefault:
               after == 1,
               before == 1,
               compileHit(retried.hits),
-              compileHit(warm.hits),
+            ) && assertTrue(
+              compileHit(warm.hits)
             )
           acquisitions <- opened.get
           releases     <- closed.get
