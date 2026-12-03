@@ -42,13 +42,15 @@ object WatchSpec extends ZIOSpecDefault:
         rendered.contains("keys=plain"),
         rendered.contains("layout=panel"),
         rendered.contains("output=20"),
+      ) && assertTrue(
         rendered.contains("inactive=hide"),
         rendered.contains("Thought"),
         WatchQuery.render(WatchQuery.default).isEmpty,
         WatchQuery.path(Some("abc"), WatchQuery.default) == "/watch/abc",
+      ) && assertTrue(
         WatchQuery.searchCss(WatchQuery.default.copy(q = Some("""</style><script>"""))).exists { css =>
           !css.contains("</style>") && !css.contains("<script>")
-        },
+        }
       )
     },
     test("an oversized or unknown query is refused without the value") {
@@ -93,6 +95,7 @@ object WatchSpec extends ZIOSpecDefault:
         WatchPatch.parse("datastar-patch-elements", wrapped.data) == Right(
           WatchFrame.Elements("#feed", "outer", "<div id=\"feed\">one\ntwo</div>", true)
         ),
+      ) && assertTrue(
         WatchPatch.parse("datastar-patch-signals", signals.data).exists {
           case WatchFrame.Signals(json, only) => json.contains("\"follow\"") && only
           case _                              => false
@@ -113,47 +116,58 @@ object WatchSpec extends ZIOSpecDefault:
           body.contains("data-chrome-part=\"picker\""),
           body.contains("data-chrome-part=\"toolbar\""),
           body.contains("data-chip"),
+        ) && assertTrue(
           body.contains("data-filter=\"events\""),
           body.contains("data-chip=\"ToolStarted\""),
           body.contains("Tool started"),
           body.contains("data-chip-group=\"kind\""),
+        ) && assertTrue(
           body.contains("data-chip-label=\"kind\""),
           !body.contains(">SessionOpened<"),
           !body.contains(">SteerSent<"),
           !body.contains(">SteerQueued<"),
+        ) && assertTrue(
           !body.contains(">TurnCancelled<"),
           !body.contains(">SessionResumed<"),
           body.contains("data-chip=\"TestLine\""),
           body.contains("data-session-facts"),
+        ) && assertTrue(
           body.contains("Allow read workspace"),
           body.contains("Dropped network, run commands, spawn subagents, write workspace"),
           !body.contains("dropped:"),
           body.contains("data-composer=\"live\""),
+        ) && assertTrue(
           body.contains("data-jump=\"latest\""),
           body.contains("data-control=\"new-session\""),
           body.contains("data-control=\"clear-inactive\""),
           body.contains("data-layout=\"tree\""),
+        ) && assertTrue(
           body.contains("data-output=\"64k\""),
           body.contains("data-keys=\"vim\""),
           body.contains("[redacted]"),
           body.contains("&lt;b&gt;"),
+        ) && assertTrue(
           !body.contains("ghp_"),
           !body.contains("xai-secretvalue"),
           !body.contains("user@example.com"),
           !body.contains("hunter2"),
+        ) && assertTrue(
           !body.contains("hidden thought"),
           hidden.contains("hidden thought") && !hidden.contains("ghp_"),
           !body.contains("/sessions"),
           !body.contains("data-composer=\"inert\""),
+        ) && assertTrue(
           body.contains("action=\"/watch/open\""),
           body.contains(s"""action="/watch/${id.value}/run""""),
           body.contains(s"""action="/watch/${id.value}/cancel""""),
           body.contains(s"""action="/watch/${id.value}/resume""""),
+        ) && assertTrue(
           body.contains("name=\"csrf\""),
           body.contains("Stop and send"),
           body.contains("data-keys-choice=\"plain\""),
           phone(body).contains("data-chrome-part=\"picker\""),
-          !phone(body).contains("data-composer"),
+        ) && assertTrue(
+          !phone(body).contains("data-composer")
         )
       }
     },
@@ -170,6 +184,7 @@ object WatchSpec extends ZIOSpecDefault:
           panel.contains("data-panel=\"detail\""),
           panel.contains("data-output=\"full\""),
           panel.contains("data-keys=\"plain\""),
+        ) && assertTrue(
           lines.contains("data-output=\"20\""),
           full.contains("data-layout=\"timeline\""),
           full.contains("data-output=\"64k\""),
@@ -188,6 +203,7 @@ object WatchSpec extends ZIOSpecDefault:
           missing.body.text.exists(_.contains("access denied")),
           !missing.body.text.exists(_.contains("missing")),
           held == 0,
+        ) && assertTrue(
           journal.length == 1,
           journal.forall(_.id.value != "missing"),
         )
@@ -237,6 +253,7 @@ object WatchSpec extends ZIOSpecDefault:
           bad.body.text.exists(_.contains("bad query")),
           taken.exists(_.data.contains("visible-tail")),
           taken.exists(_.id.map(_.value).contains("1")),
+        ) && assertTrue(
           ping.contains(": ping"),
           !ping.contains("visible-tail"),
         )
@@ -261,6 +278,7 @@ object WatchSpec extends ZIOSpecDefault:
           after == before,
           body.contains("data-control=\"clear-inactive\""),
           body.contains(s"gone=${session.id.value}"),
+        ) && assertTrue(
           !body.contains(s"""data-session="${session.id.value}""""),
           stopped.isEmpty,
         )
@@ -285,6 +303,7 @@ object WatchSpec extends ZIOSpecDefault:
           headers.get("X-Content-Type-Options").contains("nosniff"),
           headers.get("X-Frame-Options").contains("DENY"),
           headers.get("Referrer-Policy").contains("strict-origin"),
+        ) && assertTrue(
           headers.get("Content-Security-Policy").exists { policy =>
             policy.contains("default-src 'self'") &&
             policy.contains("frame-ancestors 'none'") &&
@@ -295,6 +314,7 @@ object WatchSpec extends ZIOSpecDefault:
           headers.get("Strict-Transport-Security").exists(_.contains("max-age=31536000")),
           headers.get("Access-Control-Allow-Origin").isEmpty,
           html.contains("""<script src="/watch.js" defer></script>"""),
+        ) && assertTrue(
           !html.contains("new EventSource"),
           !html.contains("function watchKey"),
           linked || absent,
@@ -316,7 +336,8 @@ object WatchSpec extends ZIOSpecDefault:
         WatchSecurity.crossSite(local).isEmpty,
         WatchSecurity.crossSite(same).isEmpty,
         WatchSecurity.mcp(Request.get("/mcp")),
-        !WatchSecurity.mcp(Request.get("/watch")),
+      ) && assertTrue(
+        !WatchSecurity.mcp(Request.get("/watch"))
       )
     },
   )

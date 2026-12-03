@@ -45,6 +45,7 @@ object SubscriptionResumeSpec extends ZIOSpecDefault:
           kept.map(_.subscriptions.map(_.id)) == Some(Vector("sub_live", "sub_open")),
           kept.map(_.heads) == Some(Vector(Head)),
           restored.isEmpty,
+        ) && assertTrue(
           second.skipped.map(_.render) == Chunk("skipped event subscription sub_live: expired"),
           later.map(_.subscriptions.map(_.id)) == Some(Vector("sub_open")),
           later.map(_.heads) == Some(Vector(Head)),

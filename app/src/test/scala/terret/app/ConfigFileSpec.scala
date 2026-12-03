@@ -49,6 +49,7 @@ object ConfigFileSpec extends ZIOSpecDefault:
             loaded.process.policy == clamp,
             loaded.process.writeRoots.map(_.path) == Chunk(root),
             loaded.process.readRoots.map(_.path) == Chunk(root),
+          ) && assertTrue(
             loaded.process.mcp == McpPolicy(Chunk(McpGrant("histos", None))),
             loaded.process.key.isEmpty,
           )
@@ -170,11 +171,12 @@ object ConfigFileSpec extends ZIOSpecDefault:
               case AppFailure.Process(ProcessError.Passkey(PasskeyError.ApprovalTimeout(_))) => true
               case _                                                                         => false
             },
+          ) && assertTrue(
             malformed.forall(_.left.exists {
               case AppFailure.Process(ProcessError.Config(Config.Error.InvalidData(path, detail))) =>
                 path == Chunk("terret", "passkey", "approvalTimeout") && detail == "expected a duration value"
               case _ => false
-            }),
+            })
           )
         }
       },
@@ -260,10 +262,12 @@ object ConfigFileSpec extends ZIOSpecDefault:
             stepUp.policy.autoAllowReads,
             stepUp.policy.sessionGrantTtl.toSeconds == 45,
             stepUp.policy.alwaysRequire == Set(terret.mcp.McpStepUpAction.GhPrView),
+          ) && assertTrue(
             stepUp.policy.readOnlyCalls.map(row => row.server.value -> row.tool.value) == Set("histos" -> "version"),
             stepUp.approvedReadRoots.map(_.path).toList == List(project),
             stepUp.classifier == McpStepUpSettings.Classifier.Rules,
             stepUp.classifierTimeout.toSeconds == 2,
+          ) && assertTrue(
             !off.process.passkey.mcpStepUp.policy.enabled,
             off.process.passkey.mcpStepUp.policy.autoAllowReads,
           )
@@ -531,10 +535,12 @@ object ConfigFileSpec extends ZIOSpecDefault:
             fileError(env) == Some(ConfigFileError.Missing(missing.normalize)),
             bare.process.policy == PermissionPolicy.Closed,
             idleTimeoutOf(bare).contains(15.minutes),
+          ) && assertTrue(
             bare.process.mcp == McpPolicy.empty,
             !bare.process.passkey.mcpStepUp.policy.enabled,
             bare.process.readRoots.isEmpty,
             bare.process.key.isEmpty,
+          ) && assertTrue(
             bare.process.worktreeRoot == WorktreeRoot.default,
             ConfigFile.source(None, None, home) == Right(ConfigFile.Source.Default(ConfigFile.defaultPath(home))),
           )

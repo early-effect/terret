@@ -114,14 +114,17 @@ object GithubWatchAuthSpec extends ZIOSpecDefault:
           started.status == Status.SeeOther,
           target.query.get("redirect_uri").contains(origin.callback),
           target.query.get("code_challenge_method").contains("S256"),
+        ) && assertTrue(
           target.query.get("code_challenge") == pkce,
           form.get("client_secret").contains("secret"),
           form.get("client_id").contains("client"),
           wrongState.status == Status.Unauthorized,
+        ) && assertTrue(
           wrongBrowser.status == Status.Unauthorized,
           duplicate.status == Status.Unauthorized,
           before.isEmpty,
           accepted.status == Status.Ok,
+        ) && assertTrue(
           accepted.body.text.exists(_.contains("Open watch")),
           accepted.headers
             .getAll("Set-Cookie")
@@ -131,10 +134,12 @@ object GithubWatchAuthSpec extends ZIOSpecDefault:
             ),
           replay.status == Status.Unauthorized,
           forbidden.body.text == replay.body.text,
+        ) && assertTrue(
           expired.body.text == replay.body.text,
           sent.size == 4,
           sent.lift(1).flatMap(_.header("Authorization")).contains("Bearer owner"),
           byGithub.body.text.contains("github:owner"),
+        ) && assertTrue(
           byAccess.body.text.contains(AccessJwt.viewer(AccessToken)),
           neither.header("Location").contains("/watch/login"),
           mcpDenied.status == Status.Unauthorized,

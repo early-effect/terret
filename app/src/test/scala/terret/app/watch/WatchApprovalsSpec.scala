@@ -134,30 +134,37 @@ object WatchApprovalsSpec extends ZIOSpecDefault:
                 s"formaction=\"/watch/mcp/approvals/${pending.id}/deny\""
               )
             ),
+          ) && assertTrue(
             boot.status.code == 401,
             badCsrf.status.code == 401,
             cross.status.code == 403,
             wrongPort.status.code == 403,
+          ) && assertTrue(
             outsider.status.code == 401,
             unknown.status.code == 404,
             challenge.status.code == 403,
             challengeJson.flatMap(_.get("error")).contains(Json.Str(StepUp.ApprovalRequired)),
+          ) && assertTrue(
             challengeJson.flatMap(_.get("challenge")).contains(Json.Str(pending.id)),
             challengeJson.flatMap(_.get("rpId")).contains(Json.Str(rpId)),
             challengeJson.flatMap(_.get("userVerification")).contains(Json.Str("required")),
             wrongId.status.code == 400,
+          ) && assertTrue(
             wrongOrigin.status.code == 403,
             wrongRp.status.code == 403,
             unverified.status.code == 403,
             before.isEmpty,
+          ) && assertTrue(
             done.status.code == 200,
             done.header("Location").isEmpty,
             !last.contains("data-mcp-approval="),
             replay.status.code == 409,
+          ) && assertTrue(
             after.size == 1,
             tool.status.code == 200,
             after.exists(session => toolText.contains(session.id.value)),
             wrongDeny.status.code == 403,
+          ) && assertTrue(
             denied.status.code == 200,
             deniedResult.contains("approval_denied"),
             finalRows == after,

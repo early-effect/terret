@@ -38,10 +38,12 @@ object KeySpec extends ZIOSpecDefault:
           accepts(owner),
           exposed == Exit.fail(KeyError.Exposed),
           grouped == Exit.fail(KeyError.Exposed),
+        ) && assertTrue(
           marked == Exit.fail(KeyError.Exposed),
           blank == Exit.fail(KeyError.Empty),
           linked == Exit.fail(KeyError.Unreadable),
           folder == Exit.fail(KeyError.Unreadable),
+        ) && assertTrue(
           missing == Exit.fail(KeyError.Unreadable),
           !KeyError.Exposed.render.contains(Secret),
           !KeyError.Unreadable.render.contains(Secret),
@@ -56,10 +58,12 @@ object KeySpec extends ZIOSpecDefault:
         KeyFile.parse("TERRET_KEY=\"a$b\"\n") == Right("a$b"),
         KeyFile.parse("TERRET_KEY='a$b'\n") == Right("a$b"),
         KeyFile.parse("TERRET_KEY=\"\"\n") == Left(KeyError.Empty),
+      ) && assertTrue(
         KeyFile.parse("TERRET_KEY=\n") == Left(KeyError.Empty),
         KeyFile.parse("TERRET_KEY=\"unterminated\n") == Left(KeyError.Malformed),
         KeyFile.parse("NOT AN ASSIGNMENT\n") == Left(KeyError.Malformed),
         KeyFile.parse("") == Left(KeyError.Malformed),
+      ) && assertTrue(
         KeyFile.parse(s"TERRET_KEY=$secret\nTERRET_KEY=$secret\n") == Left(KeyError.Malformed),
         !KeyError.Malformed.render.contains(secret),
         !KeyError.Empty.render.contains("a$b"),
@@ -73,10 +77,12 @@ object KeySpec extends ZIOSpecDefault:
         !args.exists(_.contains(secret)),
         Keychain.interpret(44, secret + "\n") == Left(KeyError.Missing),
         Keychain.interpret(1, secret) == Left(KeyError.Missing),
+      ) && assertTrue(
         Keychain.interpret(0, secret + "\n") == Right(secret),
         Keychain.interpret(0, secret + "\n\n") == Right(secret + "\n"),
         Keychain.interpret(0, "a$b\n") == Right("a$b"),
         Keychain.interpret(0, "\n") == Left(KeyError.Empty),
+      ) && assertTrue(
         Keychain.interpret(0, "") == Left(KeyError.Empty),
         !KeyError.Missing.render.contains(secret),
         !KeyError.Empty.render.contains(secret),
@@ -97,7 +103,8 @@ object KeySpec extends ZIOSpecDefault:
           found.toString == "EventsKey",
           !found.toString.contains(secret),
           missed == Exit.fail(KeyError.Missing),
-          !KeyError.Missing.render.contains(secret),
+        ) && assertTrue(
+          !KeyError.Missing.render.contains(secret)
         )
       load.provide(stubbed[Keychain])
     },
@@ -125,19 +132,23 @@ object KeySpec extends ZIOSpecDefault:
         KeySource.parse(None, Some("terret"), Some("mcp")) ==
           Right(Some(KeySource.Keychain("terret", "mcp"))),
         KeySource.parse(Some("/var/terret/key.env"), Some("terret"), Some("mcp")) == Left(ProcessError.KeyBoth),
+      ) && assertTrue(
         KeySource.parse(None, Some("terret"), None) == Left(ProcessError.KeyPair),
         KeySource.parse(None, None, Some("mcp")) == Left(ProcessError.KeyPair),
         KeySource.parse(Some("  "), Some(""), None) == Right(None),
         KeyGate.ready(Listen.Stdio, None) == Right(None),
+      ) && assertTrue(
         KeyGate.ready(Listen.Stdio, file) == Right(file),
         KeyGate.ready(Listen.Http("127.0.0.1", 8080), None) == Left(ProcessError.KeyMissing),
         KeyGate.ready(Listen.Http("127.0.0.1", 8080), file) == Right(file),
         ProcessError.KeyMissing.render.contains("terret.key.file"),
+      ) && assertTrue(
         !ProcessError.KeyMissing.render.contains("TERRET_EVENTS_KEY"),
         !ProcessError.KeyMissing.render.contains(Secret),
         !ProcessError.KeyBoth.render.contains(Secret),
         !ProcessError.KeyPair.render.contains(Secret),
-        !ProcessError.KeyPath.render.contains(Secret),
+      ) && assertTrue(
+        !ProcessError.KeyPath.render.contains(Secret)
       )
     },
   )

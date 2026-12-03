@@ -121,14 +121,17 @@ object WatchEnrollmentSpec extends ZIOSpecDefault:
           wrongCsrf.status.code == 401,
           List(claims._1.status.code, claims._2.status.code).sorted == List(303, 401),
           setupPage.body.text.exists(_.contains("data-watch-bootstrap")),
+        ) && assertTrue(
           privateWatch.status.code == 303,
           privateWatch.header("Location").contains("/watch/login"),
           enrolled.status.code == 200,
           closed.status.code == 401,
+        ) && assertTrue(
           newCode.isEmpty,
           loginPage.body.text.exists(_.contains("Sign in with a passkey")),
           loginPage.body.text.forall(!_.contains("One-time enrollment code")),
           wrongBrowser.status.code == 401,
+        ) && assertTrue(
           replayed.status.code == 401,
           loggedIn.headers
             .getAll("Set-Cookie")
@@ -138,11 +141,13 @@ object WatchEnrollmentSpec extends ZIOSpecDefault:
             ),
           tampered.status.code == 303,
           authenticated.status.code == 200,
+        ) && assertTrue(
           wrongLogout.status.code == 401,
           signedOut.status.code == 303,
           signedOut.headers.setCookies.exists(c => c.name == "__Host-" + WatchCookie.Session && c.maxAge.contains(0L)),
           revoked.status.code == 303,
-          expired.status.code == 303,
+        ) && assertTrue(
+          expired.status.code == 303
         )
       check.provide(enrollmentServices(Policy, None))
     },
@@ -203,14 +208,17 @@ object WatchEnrollmentSpec extends ZIOSpecDefault:
           started.header("Cache-Control").contains("no-store"),
           first.status.code == 200,
           field(next, "excludeCredentials").contains(Json.Arr(Json.Str(b64(bytes(1))))),
+        ) && assertTrue(
           unsigned.status.code == 403,
           code(unsigned).contains(StepUp.ApprovalRequired),
           code(denied).contains(StepUp.UnknownCredential),
           pending.isEmpty,
+        ) && assertTrue(
           code(mismatch).contains(StepUp.Mismatch),
           success.status.code == 200,
           row.exists(_.userHandle.exists(_.length == 32)),
           other.isEmpty,
+        ) && assertTrue(
           code(replay).contains(StepUp.Replay),
           code(spent).contains("registration_challenge_denied"),
         )
@@ -282,19 +290,17 @@ object WatchEnrollmentSpec extends ZIOSpecDefault:
                 opened.exists(session => decoded.exists(_.session == session.id.value))
               case _ => false
             }
-            assertTrue(
-              enrolled.status.code == 200,
-              first.nonEmpty,
-              mcp.status.code == 200,
-              openedByMcp,
+            assertTrue(enrolled.status.code == 200, first.nonEmpty, mcp.status.code == 200, openedByMcp) && assertTrue(
               opened.length == 1,
               unsignedWatch.status.code == 403,
               code(unsignedWatch).contains(StepUp.ApprovalRequired),
               beforeWatch == opened,
+            ) && assertTrue(
               sent.status.code == 200,
               afterWatch.length == 2,
               unsignedSecond.status.code == 403,
               code(unsignedSecond).contains(StepUp.ApprovalRequired),
+            ) && assertTrue(
               pending.isEmpty,
               added.status.code == 200,
               second.nonEmpty,
@@ -333,6 +339,7 @@ object WatchEnrollmentSpec extends ZIOSpecDefault:
           csrf.status.code == 401,
           code(wrong).contains("registration_origin_denied"),
           cross.status.code == 403,
+        ) && assertTrue(
           badEncoding.status.code == 400,
           invalid.status.code == 401,
           denied.status.code == 401,
@@ -352,6 +359,7 @@ object WatchEnrollmentSpec extends ZIOSpecDefault:
         empty.contains("data-enroll-passkey"),
         enrolled.contains("Approve additional enrollment with an existing passkey."),
         enrolled.contains("data-enroll-passkey"),
+      ) && assertTrue(
         disabled.contains("Passkey enrollment is disabled until an allowed origin is configured."),
         !disabled.contains("data-enroll-passkey"),
       )

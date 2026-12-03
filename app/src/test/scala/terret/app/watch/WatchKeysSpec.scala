@@ -10,10 +10,12 @@ object WatchKeysSpec extends ZIOSpecDefault:
         WatchKeys.decide(Keys.Vim, KeyFocus.Page, "k", ctrl = false).contains(KeyAction.ScrollUp),
         WatchKeys.decide(Keys.Vim, KeyFocus.Page, "Enter", ctrl = false).contains(KeyAction.Open),
         WatchKeys.decide(Keys.Vim, KeyFocus.Page, "/", ctrl = false).contains(KeyAction.Search),
+      ) && assertTrue(
         WatchKeys.decide(Keys.Vim, KeyFocus.Page, "i", ctrl = false).contains(KeyAction.Insert),
         WatchKeys.decide(Keys.Vim, KeyFocus.Page, "Escape", ctrl = false).contains(KeyAction.Blur),
         WatchKeys.decide(Keys.Vim, KeyFocus.Page, "ArrowDown", ctrl = false).isEmpty,
         WatchKeys.decide(Keys.Vim, KeyFocus.Page, "j", ctrl = true).isEmpty,
+      ) && assertTrue(
         WatchKeys.decide(Keys.Vim, KeyFocus.Page, "j", ctrl = false, meta = true).isEmpty,
         WatchKeys.decide(Keys.Vim, KeyFocus.Page, "j", ctrl = false, alt = true).isEmpty,
       )
@@ -24,10 +26,12 @@ object WatchKeysSpec extends ZIOSpecDefault:
         WatchKeys.decide(Keys.Plain, KeyFocus.Page, "ArrowUp", ctrl = false).contains(KeyAction.ScrollUp),
         WatchKeys.decide(Keys.Plain, KeyFocus.Page, "Enter", ctrl = false).contains(KeyAction.Open),
         WatchKeys.decide(Keys.Plain, KeyFocus.Page, "f", ctrl = true).contains(KeyAction.Search),
+      ) && assertTrue(
         WatchKeys.decide(Keys.Plain, KeyFocus.Page, "F", ctrl = true).contains(KeyAction.Search),
         WatchKeys.decide(Keys.Plain, KeyFocus.Page, "i", ctrl = true).contains(KeyAction.Insert),
         WatchKeys.decide(Keys.Plain, KeyFocus.Page, "I", ctrl = true).contains(KeyAction.Insert),
         WatchKeys.decide(Keys.Plain, KeyFocus.Page, "j", ctrl = false).isEmpty,
+      ) && assertTrue(
         WatchKeys.decide(Keys.Plain, KeyFocus.Page, "f", ctrl = false).isEmpty,
         WatchKeys.decide(Keys.Plain, KeyFocus.Page, "ArrowDown", ctrl = false, meta = true).isEmpty,
       )
@@ -38,7 +42,8 @@ object WatchKeysSpec extends ZIOSpecDefault:
         WatchKeys.decide(Keys.Plain, KeyFocus.Field, "ArrowDown", ctrl = false).isEmpty,
         WatchKeys.decide(Keys.Vim, KeyFocus.Field, "Escape", ctrl = false).contains(KeyAction.Blur),
         WatchKeys.decide(Keys.Plain, KeyFocus.Field, "Escape", ctrl = false).contains(KeyAction.Blur),
-        WatchKeys.decide(Keys.Vim, KeyFocus.Field, "Escape", ctrl = true).isEmpty,
+      ) && assertTrue(
+        WatchKeys.decide(Keys.Vim, KeyFocus.Field, "Escape", ctrl = true).isEmpty
       )
     },
   )
