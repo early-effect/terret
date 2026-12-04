@@ -29,13 +29,17 @@ object GrokModels:
     fromSource(GrokConfigSource.toml(file), file)
 
   private def fromSource(source: GrokConfigSource, file: Path): ModelCatalog = new:
+    private def load: IO[CatalogError, GrokSettings] =
+      source.load.mapError {
+        case GrokConfigSource.Error.Unreadable            => CatalogError.Unreadable(file.toString)
+        case GrokConfigSource.Error.Malformed(diagnostic) => CatalogError.Malformed(file.toString, diagnostic.catalog)
+      }
+
     def known: IO[CatalogError, Chunk[ModelKey]] =
-      source.load
-        .mapError {
-          case GrokConfigSource.Error.Unreadable            => CatalogError.Unreadable(file.toString)
-          case GrokConfigSource.Error.Malformed(diagnostic) => CatalogError.Malformed(file.toString, diagnostic.catalog)
-        }
-        .map(settings => Chunk.fromIterable(settings.models.keys.toList.sorted).map(ModelKey(_)))
+      load.map(settings => Chunk.fromIterable(settings.models.keys.toList.sorted).map(ModelKey(_)))
+
+    override def default: IO[CatalogError, Option[ModelKey]] =
+      load.map(settings => settings.defaults.default.map(_.trim).filter(_.nonEmpty).map(ModelKey(_)))
 end GrokModels
 
 enum GrokModelsPathError:

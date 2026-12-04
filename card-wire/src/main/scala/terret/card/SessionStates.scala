@@ -13,3 +13,11 @@ final case class SessionStates(sessions: Chunk[SessionStatus]) derives JsonCodec
 object SessionStates:
   val uri      = "terret://session-states"
   val mimeType = "application/json"
+
+/** Labels the view and the server share where a result has no value of its own. */
+object CardDefaults:
+  /** The model label when the grok config names no default. */
+  val model = "default"
+
+  /** The workspace label when a result carries none. */
+  val workspace = "unknown"

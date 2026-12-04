@@ -384,9 +384,18 @@ object McpJobsSpec extends ZIOSpecDefault:
         }
       yield out
     },
-    test("an omitted model does not read the catalog") {
+    test("an omitted model reads the configured default for display") {
       catalogued(Script.echo, stubbed[ModelCatalog]) { host =>
-        host.open.map(opened => assertTrue(opened.model.isEmpty))
+        for
+          _      <- stub[ModelCatalog](_.known)(ZIO.succeed(Chunk(ModelKey("grok-4.7"))))
+          _      <- stub[ModelCatalog](_.default)(ZIO.succeed(Some(ModelKey("grok-4.7"))))
+          opened <- host.open
+        yield assertTrue(opened.model.contains("grok-4.7"), opened.workspace.contains("/work"))
+      }
+    },
+    test("an omitted model without a configured default is labeled default") {
+      hosted(Script.echo) { (_, host) =>
+        host.open.map(opened => assertTrue(opened.model.contains("default"), opened.workspace.contains("/work")))
       }
     },
     test("an unknown model names itself and lists the known keys") {
@@ -407,7 +416,7 @@ object McpJobsSpec extends ZIOSpecDefault:
           _     <- stub[ModelCatalog](_.known)(ZIO.succeed(Chunk(ModelKey("grok-4.7"))))
           reply <- host.call("open", OpenJob("/work", Chunk(Permission.ReadWorkspace), Some("grok-4.7")))
           found <- ZIO.fromEither(structured(reply.result).flatMap(_.as[Opened])).mapError(Fail.Decode(_))
-        yield assertTrue(found.model == Some("grok-4.7"))
+        yield assertTrue(found.model.contains("grok-4.7"), found.workspace.contains("/work"))
       }
     },
     test("an unreadable model file fails open") {
@@ -439,7 +448,7 @@ object McpJobsSpec extends ZIOSpecDefault:
           Json.Obj(obj.fields.filter((name, _) => name != "model" && name != "worktree")).toJson.fromJson[OpenJob]
         case Right(other) => Left(other.toJson)
         case Left(error)  => Left(error)
-      val opened = Opened("s", Chunk.empty, Chunk.empty, WireState.Open, Some("grok-4.7"))
+      val opened = Opened("s", Chunk.empty, Chunk.empty, WireState.Open, Some("grok-4.7"), Some("/work"))
       assertTrue(
         decoded == Right(job),
         opened.toJson.fromJson[Opened] == Right(opened),

@@ -34,23 +34,60 @@ object SessionViewSpec extends ZIOSpecDefault:
     tests @@ TestAspect.sequential @@ NodeDom.aspect @@ TestAspect.timeout(30.seconds)
 
   private def cases = suite("session view")(
-    test("a host without the capability paints the launch result and makes no resource requests") {
+    test("a host without resource subscriptions still paints the launch result") {
       framed(Offer.Unsupported) { (root, peer) =>
         ZIO.scoped {
           for
             _       <- SessionView.mount(peer.view, root)
             _       <- launch(peer.host)
             _       <- painted(root, "session-state", "Open")
-            _       <- peer.host.send(updated(SessionStates.uri))
+            _       <- peer.calls.get.repeatUntil(_.nonEmpty)
+            _       <- painted(root, "liveness", "Live")
             methods <- peer.methods.get
             label   <- ZIO.succeed(text(root, "liveness"))
             card    <- ZIO.succeed(text(root, "session"))
+            model   <- ZIO.succeed(text(root, "model"))
+            work    <- ZIO.succeed(text(root, "workspace"))
+            calls   <- peer.calls.get
           yield assertTrue(
-            label.contains(SessionView.NotLive),
-            card.exists(_.contains("SpawnSubagents")),
-            card.exists(_.contains("/work")),
-            methods == Chunk("ui/initialize"),
+            label.contains("Live"),
+            card.exists(_.contains("Subagents")),
+            model.contains("grok"),
+            work.contains("/work"),
+            methods == Chunk("ui/initialize", Methods.CallTool),
+            calls == Chunk("status"),
           )
+        }
+      }
+    },
+    test("a host without resource subscription polls status for the session") {
+      framed(Offer.Unsupported) { (root, peer) =>
+        ZIO.scoped {
+          for
+            _     <- SessionView.mount(peer.view, root)
+            _     <- launch(peer.host)
+            _     <- peer.calls.get.repeatUntil(_.nonEmpty)
+            _     <- TestClock.adjust(5.seconds)
+            _     <- ZIO.yieldNow
+            _     <- painted(root, "liveness", "Live")
+            calls <- peer.calls.get
+            label <- ZIO.succeed(text(root, "liveness"))
+          yield assertTrue(calls.contains("status"), label.contains("Live"))
+        }
+      }
+    },
+    test("a host whose server rejects status calls stays connecting without losing the card") {
+      framed(Offer.Unavailable) { (root, peer) =>
+        ZIO.scoped {
+          for
+            _     <- SessionView.mount(peer.view, root)
+            _     <- launch(peer.host)
+            _     <- peer.calls.get.repeatUntil(_.nonEmpty)
+            _     <- TestClock.adjust(5.seconds)
+            _     <- ZIO.yieldNow
+            state <- ZIO.succeed(text(root, "session-state"))
+            label <- ZIO.succeed(text(root, "liveness"))
+          yield assertTrue(state.contains("Open"), label.contains("Connecting"))
         }
       }
     },
@@ -89,7 +126,7 @@ object SessionViewSpec extends ZIOSpecDefault:
           }
           methods <- peer.methods.get
         yield assertTrue(
-          reads.contains("live"),
+          reads.contains("Live"),
           methods == Chunk(
             "ui/initialize",
             Methods.SubscribeResource,
@@ -104,9 +141,15 @@ object SessionViewSpec extends ZIOSpecDefault:
   )
 
   private enum Offer:
-    case Unsupported, Refused, Live
+    case Unsupported, Unavailable, Refused, Live
 
-  private final case class Peer(view: ViewPort, host: ViewPort, methods: Ref[Chunk[String]], reads: Queue[RequestId])
+  private final case class Peer(
+      view: ViewPort,
+      host: ViewPort,
+      methods: Ref[Chunk[String]],
+      reads: Queue[RequestId],
+      calls: Ref[Chunk[String]],
+  )
 
   private def framed[E](offer: Offer)(use: (Element, Peer) => ZIO[Scope, E, TestResult]): ZIO[Any, E, TestResult] =
     ZIO.scoped {
@@ -116,7 +159,8 @@ object SessionViewSpec extends ZIOSpecDefault:
         (view, host) = ends
         methods <- Ref.make(Chunk.empty[String])
         reads   <- Queue.unbounded[RequestId]
-        peer = Peer(view, host, methods, reads)
+        calls   <- Ref.make(Chunk.empty[String])
+        peer = Peer(view, host, methods, reads, calls)
         _      <- answer(peer, offer).forkScoped
         result <- use(root, peer)
       yield result
@@ -142,6 +186,16 @@ object SessionViewSpec extends ZIOSpecDefault:
             peer.host.send(Message.Result(id, Json.Obj()))
           case Methods.ReadResource if params.get("uri").contains(Json.Str(SessionStates.uri)) =>
             peer.reads.offer(id).unit
+          case Methods.CallTool if offer == Offer.Unavailable =>
+            peer.calls.update(_ :+ "status") *> peer.host.send(
+              Message.Error(Some(id), RpcError.methodNotFound("status"))
+            )
+          case Methods.CallTool =>
+            val name  = params.get("name").collect { case Json.Str(value) => value }.getOrElse("")
+            val state = Json.Obj("Running" -> Json.Obj())
+            val body  = Json.Obj("session" -> Json.Str(opened.session), "state" -> state)
+            peer.calls.update(_ :+ name) *>
+              obj(CallToolResult(Chunk.empty, Some(body))).flatMap(result => peer.host.send(Message.Result(id, result)))
           case _ => peer.host.send(Message.Error(Some(id), RpcError.methodNotFound(method)))
         peer.methods.update(_ :+ method) *> response
       case _ => ZIO.unit
@@ -181,7 +235,7 @@ object SessionViewSpec extends ZIOSpecDefault:
     }
 
   private def initBody(offer: Offer): IO[JsonError, Json.Obj] =
-    val experimental = Option.unless(offer == Offer.Unsupported)(
+    val experimental = Option.when(offer == Offer.Refused || offer == Offer.Live)(
       Json.Obj("serverResources" -> Json.Obj("subscribe" -> Json.Bool(true)))
     )
     obj(

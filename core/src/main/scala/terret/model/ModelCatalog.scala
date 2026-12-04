@@ -6,6 +6,10 @@ import zio.{Chunk, IO, ZIO, ZLayer}
 trait ModelCatalog:
   def known: IO[CatalogError, Chunk[ModelKey]]
 
+  /** The configured default model, for display. A catalog with no default answers `None`. */
+  def default: IO[CatalogError, Option[ModelKey]] = ZIO.succeed(None)
+end ModelCatalog
+
 object ModelCatalog:
   /** No keys. A requested model is unknown. An omitted model does not call `known`. */
   val empty: ModelCatalog = new:

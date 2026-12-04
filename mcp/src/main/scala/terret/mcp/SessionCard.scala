@@ -1,6 +1,7 @@
 package terret.mcp
 
 import heddle.endpoint.Endpoint
+import heddle.route.PathDsl./
 import heddle.http.header.Headers
 import heddle.mcp.{Mcp, ResourceAccessError, ServedResource, SessionOwner}
 import heddle.mcp.apps.{AppOrigin, Grant, Network, Shed, UiDocument, UiPolicy, UiUri, Visibility}
@@ -8,6 +9,7 @@ import heddle.mcp.protocol.{Resource, ResourceContents}
 import terret.Terret
 import terret.card.{SessionPhase, SessionStates, SessionStatus}
 import terret.event.TurnOutcome
+import scala.NamedTuple.NamedTuple
 import terret.session.{Session, SessionState}
 import zio.{Chunk, IO, UIO, ZIO}
 import zio.json.*
@@ -77,7 +79,16 @@ object SessionCard:
       .flatMap(source => Using(source)(stream => new String(stream.readAllBytes(), StandardCharsets.UTF_8)).toOption)
       .getOrElse("")
 
-  /** `open` stays model-only, so the card is not granted a tool it could call. */
-  def shed[In, Err, Out](launch: Endpoint[In, Err, Out]): Shed[Grant[In, Err, Out], EmptyTuple, EmptyTuple] =
-    Shed.only(uri, title, Grant(launch, Visibility.Model)).withPolicy(policy)
+  /** `open` is the model's launch. The card may call the read-only `status` of the session it renders. */
+  private type Tools       = "status" *: EmptyTuple
+  private type Grants[Err] = Grant[SessionJob, Err, StatusView] *: EmptyTuple
+
+  private def tools[Err](status: Endpoint[SessionJob, Err, StatusView]): NamedTuple[Tools, Grants[Err]] =
+    (status = Grant(status, Visibility.ModelAndApp))
+
+  def shed[In, Err, Out](
+      launch: Endpoint[In, Err, Out],
+      status: Endpoint[SessionJob, Err, StatusView],
+  ): Shed[Grant[In, Err, Out], Tools, Grants[Err]] =
+    Shed(uri, title, Grant(launch, Visibility.Model), tools(status), policy)
 end SessionCard

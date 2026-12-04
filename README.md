@@ -16,7 +16,7 @@ The host drives typed Scala jobs such as `open`, `run`, and `status`, plus nativ
 
 ## Sessions and models
 
-`open` can create a linked Git checkout under `terret.worktreeRoot`; `remove_worktree` removes a managed checkout and keeps the branch. Sessions stream events, and compatible MCP Apps hosts can show a read-only Scala.js session card and subscribe to live state. The card calls no tools. With `SpawnSubagents` granted, a helper stays inside its parent session's confinement.
+`open` can create a linked Git checkout under `terret.worktreeRoot`; `remove_worktree` removes a managed checkout and keeps the branch. Sessions stream events, and compatible MCP Apps hosts can show a read-only Scala.js session card and subscribe to live state. The card calls only the read-only `status` tool when its host cannot relay resource subscriptions. With `SpawnSubagents` granted, a helper stays inside its parent session's confinement.
 
 Grok Build is the default adapter. Local Grok launches can select a model from your Grok config, including a model served at a local endpoint or a Bedrock provider configured with an SSO credential helper. [Model configuration](https://www.earlyeffect.rocks/terret/config.html#models-and-supervisor)
 

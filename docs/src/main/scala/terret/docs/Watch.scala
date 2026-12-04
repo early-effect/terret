@@ -194,24 +194,27 @@ still sends `Origin`.
     section("Session card")(
       md"""
 `open` is the launch tool for a read-only MCP App. `tools/list` puts
-`_meta.ui.resourceUri` of `ui://terret/session` on `open` and on no other tool. `open` is visible
-to the model only, so the card is not granted a tool. `resources/read` of that uri returns one
-static document, `text/html;profile=mcp-app`. Heddle also publishes the document's script hash on
-the resource. The card asks for no network origins and no browser permissions, and for an opaque
-origin, a fresh one per mount.
+`_meta.ui.resourceUri` of `ui://terret/session` on `open`, and on `status`, the read-only tool the
+card may call. `resources/read` of that uri returns one static document,
+`text/html;profile=mcp-app`. Heddle also publishes the document's script hash on the resource. The
+card asks for no network origins and no browser permissions, and for an opaque origin, a fresh one
+per mount.
 
 The document is the same bytes for every session. Its script is the linked Scala.js view, rendered
 with ascent's DOM and inlined so the resource carries that script's hash. That link is build
-output and is not stored in the repository. It does not contain an
-access key, an Access JWT, a workspace path, or a session id. The host paints the first view from
-the `open` tool result (`ui/notifications/tool-result`). The card calls no tools and uses no
-polling. The [Security](security.html) page covers passkey assertions and resource authorization.
+output and is not stored in the repository. It does not contain an access key, an Access JWT, a
+workspace path, or a session id. The host paints the first view from the `open` tool result
+(`ui/notifications/tool-result`). The result carries the session id, the workspace, the resolved
+model name (or `default` when the grok config names none), the effective grants, and the dropped
+grants. `open` is visible to the model only, so the model cannot call the view's status grant.
+The [Security](security.html) page covers passkey assertions and resource authorization.
 
 A host that advertises `experimental.serverResources.subscribe` can relay `resources/subscribe`
 for `terret://session-states`. It must have a session-capable MCP connection and forward
 `notifications/resources/updated`. The card reads once after subscribing, then after matching
-notifications, and updates only the launch session's phase. Unsupported hosts and rejected
-subscriptions keep the initial result and show `not live`.
+notifications, and updates only the launch session's phase. Hosts without that capability get the
+same phases by calling `status` on a short poll; a rejected subscription leaves the card visibly
+`Not live`.
 
 The view attempts to unsubscribe on teardown. Heddle releases membership on disconnect, and a
 reconnected host must subscribe again. A host that shares one MCP session across mounted views

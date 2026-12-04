@@ -134,6 +134,10 @@ final class Terret private (
   def lease(id: SessionId): ZIO[Scope, TerretError, Session] =
     require(id).flatMap(session => holdWorkspace(session.workspace) *> heldSession(id))
 
+  /** The configured default model, for display. Does not affect launches. */
+  def defaultModel: IO[TerretError, Option[ModelKey]] =
+    catalog.default.mapError(TerretError.Models(_))
+
   /** Sessions this process still holds, with the state of each one. */
   def list: UIO[Chunk[Session]] =
     sessions.get.map(visibleSessions)

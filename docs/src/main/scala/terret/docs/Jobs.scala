@@ -50,8 +50,10 @@ its state. `GET /watch` is served only on the tunnel listener and reads the feed
 on that listener: `POST /watch/{id}/run`, `/cancel`, `/resume`, and `POST /watch/open`. The local
 listener does not serve those paths. The watch form does not take a worktree.
 
-`open` launches a read-only Scala.js session card in hosts that support MCP Apps. The card does
-not call tools. See [Watch](watch.html) for how live state updates work.
+`open` launches a read-only Scala.js session card in hosts that support MCP Apps. The result
+carries the workspace, the resolved model name (or `default`), and the effective and dropped
+grants. The card calls only the read-only `status` tool, and only when its host does not relay
+resource subscriptions. See [Watch](watch.html) for how live state updates work.
 
 ## HTTP authorization
 

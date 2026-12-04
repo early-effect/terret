@@ -27,13 +27,17 @@ object SessionCardSpec extends ZIOSpecDefault:
           val open    = tools.find(_.name.value == "open")
           val decoded = open.map(tool => UiMeta.decodeTool(tool.meta)._1)
           val legacy  = open.flatMap(_.meta).flatMap(_.get(UiMeta.LegacyResourceKey))
-          val others  = tools.filter(_.name.value != "open")
+          val status  = tools.find(_.name.value == "status")
+          val others  = tools.filter(tool => tool.name.value != "open" && tool.name.value != "status")
           assertTrue(
             decoded.contains(ToolUi(Some(SessionCard.uri), Visibility.Model)),
             legacy.forall {
               case Json.Str(value) => value == SessionCard.uri.value
               case _               => false
             },
+            status
+              .map(tool => UiMeta.decodeTool(tool.meta)._1)
+              .contains(ToolUi(Some(SessionCard.uri), Visibility.ModelAndApp)),
             others.forall(tool => UiMeta.decodeTool(tool.meta)._1.resourceUri.isEmpty),
           )
         }

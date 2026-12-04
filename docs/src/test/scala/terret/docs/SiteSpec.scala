@@ -74,7 +74,7 @@ object SiteSpec extends ZIOSpecDefault:
                   watch.contains("experimental.serverResources.subscribe"),
                   watch.contains("terret://session-states"),
                   watch.contains("notifications/resources/updated"),
-                  watch.contains("not live"),
+                  watch.contains("Not live"),
                 ) && assertTrue(
                   security.contains("id=\"protected-personal-directories\""),
                   security.contains("id=\"github-credentials\""),

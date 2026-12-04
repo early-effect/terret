@@ -7,6 +7,16 @@ import zio.test.*
 import java.nio.file.{Files, Path}
 object GrokModelsSpec extends ZIOSpecDefault:
   def spec = suite("Grok models")(
+    test("default rereads [models].default and is independent of the catalog") {
+      ZIO.scoped {
+        for
+          root <- GrokHomeSpec.scratch
+          path = root.resolve("config.toml")
+          _    <- ZIO.attemptBlocking(Files.writeString(path, "[models]\ndefault = 'grok-4.7'\n")).orDie
+          read <- GrokModels.read(path).default
+        yield assertTrue(read.contains(ModelKey("grok-4.7")))
+      }
+    },
     test("known rereads the source and sorts model names, including quoted keys and empty tables") {
       val original =
         """|[model.vertigo-qwen]

@@ -10,6 +10,7 @@ import heddle.route.{Route, Routes}
 import terret.Terret
 import terret.activity.{Activity, ActivityEvent, ActivityMemory, ActivityNote}
 import terret.find.{Enable, FindHint, FindResult, ToolRef}
+import terret.card.CardDefaults
 import terret.github.{Gh, GhAccess}
 import terret.milestone.Milestones
 import terret.permission.{Ceiling, Permission}
@@ -142,7 +143,7 @@ private[mcp] object Jobs:
     )
 
   private[mcp] def withSessionCard[R](mcp: Mcp[R]): Either[NonEmptyChunk[AppBuildError], Mcp[R]] =
-    mcp.withApp(SessionCard.shed(open), SessionCard.document)
+    mcp.withApp(SessionCard.shed(open, status), SessionCard.document)
 
   private[mcp] def fallible[In, Out](endpoint: Endpoint[In, Nothing, Out]): Endpoint[In, JobFailure, Out] =
     endpoint.outErrors[JobFailure](
@@ -347,18 +348,21 @@ private[mcp] object Jobs:
         readOnly = allow == Set(Permission.ReadWorkspace) && job.worktree.isEmpty && job.resume.isEmpty,
         permissions = allow,
       )
-      val run = terret
-        .open(workspace, Ceiling(allow), job.model, worktree = job.worktree.map(asked), resume = job.resume)
-        .mapError(JobFailure.from)
-        .map(session =>
-          Opened(
-            session.id.value,
-            named(session.effective.allow),
-            named(session.dropped),
-            WireState.from(session.state),
-            session.model.map(_.value),
-            Option.when(job.worktree.nonEmpty || job.resume.nonEmpty)(session.workspace.path.toString),
-          )
+      val run =
+        for
+          fallback <-
+            if job.model.isDefined then ZIO.succeed(None)
+            else terret.defaultModel.mapError(JobFailure.from).catchAll(_ => ZIO.succeed(None))
+          session <- terret
+            .open(workspace, Ceiling(allow), job.model, worktree = job.worktree.map(asked), resume = job.resume)
+            .mapError(JobFailure.from)
+        yield Opened(
+          session.id.value,
+          named(session.effective.allow),
+          named(session.dropped),
+          WireState.from(session.state),
+          Some(session.model.orElse(fallback).fold(CardDefaults.model)(_.value)),
+          Some(session.workspace.path.toString),
         )
       Prepared(request, run, (opened: Opened) => SessionId.from(opened.session).toOption)
     }
