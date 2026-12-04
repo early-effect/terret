@@ -14,6 +14,9 @@ private[card] object CardView:
   val LiveId    = "liveness"
   val CopyId    = "copy-session"
   val SessionId = "session-id"
+  val OutcomeId = "session-outcome"
+  val NowId     = "now"
+  val ElapsedId = "elapsed"
 
   def installStyle(): Unit =
     if document.getElementById(StyleId).isEmpty then
@@ -43,7 +46,7 @@ private[card] object CardView:
     }
 
   def chip(label: String, warning: Boolean): HTMLElement =
-    val node = document.createElement(HtmlTag.span).asInstanceOf[HTMLElement]
+    val node = document.createElement(HtmlTag.span)
     val _    = node.setAttribute("class", if warning then "tc-chip tc-chip-warn" else "tc-chip")
     node.textContent = Some(label)
     node
@@ -72,44 +75,111 @@ private[card] object CardView:
             val _ = card.setAttribute("data-phase", value.phase.toString.toLowerCase)
             append(
               card,
-              header(CardModel.label(value.phase), style(value.phase), value.liveness),
+              header(value),
+              outcomeLine(value),
               fields(value),
               footer(value.session, copy),
             )
 
   private def header(label: String, styleName: String, liveness: Liveness): HTMLElement =
+    renderHeader(label, styleName, liveness, None)
+
+  private def header(model: CardModel): HTMLElement =
+    renderHeader(
+      CardModel.label(model.phase),
+      style(model.phase),
+      model.liveness,
+      CardModel.endedLabel(model.phase),
+    )
+
+  private def renderHeader(
+      label: String,
+      styleName: String,
+      liveness: Liveness,
+      ended: Option[String],
+  ): HTMLElement =
     val bar    = div("tc-header")
-    val pill   = document.createElement(HtmlTag.span).asInstanceOf[HTMLElement]
+    val pill   = document.createElement(HtmlTag.span)
     val _      = pill.setAttribute("id", StateId)
     val _      = pill.setAttribute("class", s"tc-pill tc-$styleName")
     val _      = pill.setAttribute("role", "status")
     val _      = pill.setAttribute("aria-live", "polite")
     val marker = dot()
-    val text   = document.createElement(HtmlTag.span).asInstanceOf[HTMLElement]
+    val text   = document.createElement(HtmlTag.span)
     text.textContent = Some(label)
     append(pill, marker, text)
-    val live     = document.createElement(HtmlTag.span).asInstanceOf[HTMLElement]
+    val live     = document.createElement(HtmlTag.span)
     val _        = live.setAttribute("id", LiveId)
     val _        = live.setAttribute("class", "tc-live")
-    val _        = live.setAttribute("data-live", liveness.toString.toLowerCase)
-    val liveDot  = dot()
-    val liveText = document.createElement(HtmlTag.span).asInstanceOf[HTMLElement]
-    liveText.textContent = Some(CardModel.livenessLabel(liveness))
-    append(live, liveDot, liveText)
+    val _        = live.setAttribute("data-live", ended.fold(liveness.toString.toLowerCase)(_ => "ended"))
+    val liveText = document.createElement(HtmlTag.span)
+    liveText.textContent = Some(ended.getOrElse(CardModel.livenessLabel(liveness)))
+    append(live, dot(), liveText)
     append(bar, pill, live)
     bar
+
+  /** The outcome line sits under the pill. A failure keeps the full reason in the title. */
+  private def outcomeLine(model: CardModel): HTMLElement =
+    val row = div("tc-outcome")
+    val _   = row.setAttribute("id", OutcomeId)
+    CardModel.outcome(model.phase, model.reason).foreach { text =>
+      val _ = row.setAttribute("title", text)
+      row.textContent = Some(text)
+    }
+    row
 
   private def fields(model: CardModel): HTMLElement =
     val body = div("tc-body")
     append(
       body,
-      field("Workspace", value(model.workspace, "tc-value tc-path", Some("workspace"))),
+      field("Workspace", path(model)),
       field("Model", value(model.model, "tc-value", Some("model"))),
-      grants("Grants", model.effective, warning = false),
     )
+    if model.phase == SessionPhase.Running then
+      val _ = body.appendChild(now(model))
+    append(body, grants("Grants", model.effective, warning = false))
     if model.dropped.nonEmpty then
       val _ = body.appendChild(grants("Dropped", model.dropped, warning = true))
     body
+
+  private def path(model: CardModel): HTMLElement =
+    val node = value(CardModel.displayPath(model.workspace, model.home), "tc-value tc-path", Some("workspace"))
+    val _    = node.setAttribute("title", model.workspace)
+    node
+
+  private def now(model: CardModel): HTMLElement =
+    val row     = div("tc-now")
+    val _       = row.setAttribute("id", NowId)
+    val caption = div("tc-label")
+    caption.textContent = Some("Now")
+    val summary = div("tc-now-text")
+    val text    = model.progress.flatMap(_.summary)
+    text.foreach(summary.title = _)
+    summary.textContent = Some(text.getOrElse("Waiting for progress…"))
+    append(row, caption, summary)
+    model.progress.foreach { progress =>
+      val elapsed = document.createElement(HtmlTag.span)
+      elapsed.id = ElapsedId
+      val _ = elapsed.setAttribute("class", "tc-elapsed")
+      val _ = elapsed.setAttribute("data-started", progress.startedAt.toString)
+      elapsed.textContent = Some(CardModel.elapsed(progress.startedAt, System.currentTimeMillis()))
+      append(row, elapsed)
+    }
+    row
+
+  /** True once the painted phase is terminal. */
+  def terminal(card: HTMLElement): Boolean =
+    card.getAttribute("data-phase").exists(p => p == "completed" || p == "cancelled" || p == "failed")
+
+  /** Updates the elapsed label in place. Terminal cards do not tick. */
+  def refreshElapsed(card: HTMLElement, now: Long): Unit =
+    if !terminal(card) then
+      val _ = card
+        .querySelector(s"#$ElapsedId")
+        .flatMap(node => node.getAttribute("data-started").flatMap(_.toLongOption).map(node -> _))
+        .map { (node, started) =>
+          node.textContent = Some(CardModel.elapsed(started, now))
+        }
 
   private def field(label: String, body: HTMLElement): HTMLElement =
     val row     = div("tc-field")
@@ -131,7 +201,7 @@ private[card] object CardView:
     val chips = div("tc-chips")
     val _     = chips.setAttribute("id", if warning then "dropped" else "effective")
     if permissions.isEmpty then
-      val none = document.createElement(HtmlTag.span).asInstanceOf[HTMLElement]
+      val none = document.createElement(HtmlTag.span)
       val _    = none.setAttribute("class", "tc-muted")
       none.textContent = Some("None")
       val _ = chips.appendChild(none)
@@ -144,12 +214,12 @@ private[card] object CardView:
 
   private def footer(session: String, copy: String => Unit): HTMLElement =
     val foot = div("tc-footer")
-    val id   = document.createElement(HtmlTag.code).asInstanceOf[HTMLElement]
+    val id   = document.createElement(HtmlTag.code)
     val _    = id.setAttribute("id", SessionId)
     val _    = id.setAttribute("class", "tc-session")
     val _    = id.setAttribute("title", session)
     id.textContent = Some(CardModel.shortSession(session))
-    val button = document.createElement(HtmlTag.button).asInstanceOf[HTMLButtonElement]
+    val button = document.createElement(HtmlTag.button)
     val _      = button.setAttribute("id", CopyId)
     val _      = button.setAttribute("class", "tc-copy")
     val _      = button.setAttribute("type", "button")
@@ -174,7 +244,7 @@ private[card] object CardView:
     line.textContent = Some(text)
     val _ = body.appendChild(line)
     detail.filter(_.nonEmpty).foreach { raw =>
-      val pre = document.createElement(HtmlTag.pre).asInstanceOf[HTMLElement]
+      val pre = document.createElement(HtmlTag.pre)
       val _   = pre.setAttribute("class", "tc-detail")
       pre.textContent = Some(raw)
       val _ = body.appendChild(pre)
@@ -182,12 +252,12 @@ private[card] object CardView:
     body
 
   private def div(className: String): HTMLElement =
-    val node = document.createElement(HtmlTag.div).asInstanceOf[HTMLElement]
+    val node = document.createElement(HtmlTag.div)
     val _    = node.setAttribute("class", className)
     node
 
   private def dot(): HTMLElement =
-    val node = document.createElement(HtmlTag.span).asInstanceOf[HTMLElement]
+    val node = document.createElement(HtmlTag.span)
     val _    = node.setAttribute("class", "tc-dot")
     val _    = node.setAttribute("aria-hidden", "true")
     node
@@ -286,6 +356,22 @@ private[card] object CardView:
     |.tc-live[data-live="live"] { color: var(--color-text-success, var(--tc-success-text)); }
     |.tc-live[data-live="live"] .tc-dot { animation: tc-pulse 2s ease-in-out infinite; }
     |.tc-live[data-live="connecting"] { color: var(--color-text-warning, var(--tc-warning-text)); }
+    |.tc-live[data-live="ended"] { color: var(--color-text-tertiary, var(--tc-muted)); }
+    |.tc-outcome {
+    |  margin-top: 8px;
+    |  color: var(--color-text-secondary, var(--tc-muted));
+    |  font-size: var(--font-text-sm-size, 13px);
+    |  line-height: var(--font-text-sm-line-height, 1.4);
+    |  display: -webkit-box;
+    |  -webkit-line-clamp: 2;
+    |  -webkit-box-orient: vertical;
+    |  overflow: hidden;
+    |  overflow-wrap: anywhere;
+    |}
+    |.tc-outcome:empty { display: none; }
+    |.terret-card[data-phase="failed"] .tc-outcome {
+    |  color: var(--color-text-danger, var(--tc-danger-text));
+    |}
     |.tc-body { display: grid; gap: 10px; margin-top: 12px; }
     |.tc-field { display: grid; gap: 3px; min-width: 0; }
     |.tc-label {
@@ -297,6 +383,24 @@ private[card] object CardView:
     |}
     |.tc-value { font-weight: var(--font-weight-medium, 500); overflow-wrap: anywhere; min-width: 0; }
     |.tc-path { font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace); font-size: var(--font-text-xs-size, 12px); }
+    |.tc-now {
+    |  display: flex; align-items: baseline; gap: 8px; min-width: 0;
+    |  padding: 6px 8px;
+    |  border-radius: var(--border-radius-sm, 6px);
+    |  background: var(--color-background-secondary, var(--tc-subtle));
+    |}
+    |.tc-now-text {
+    |  flex: 1; min-width: 0;
+    |  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    |  color: var(--color-text-secondary, var(--tc-text));
+    |}
+    |.tc-elapsed {
+    |  flex: none;
+    |  color: var(--color-text-tertiary, var(--tc-muted));
+    |  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
+    |  font-size: var(--font-text-xs-size, 11px);
+    |  font-variant-numeric: tabular-nums;
+    |}
     |.tc-chips { display: flex; flex-wrap: wrap; gap: 6px; min-width: 0; }
     |.tc-chip {
     |  display: inline-flex; align-items: center;

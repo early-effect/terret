@@ -79,7 +79,8 @@ object ExportCatchUpSpec extends ZIOSpecDefault:
           status   <- call(mcp, "status", SessionJob(id), 1)
           exported <- call(mcp, "export", ExportJob(id, milestones = Some(true)), 2)
         yield assertTrue(
-          structured(status).flatMap(_.as[StatusView]) == Right(StatusView(id, state)),
+          structured(status).flatMap(_.as[StatusView]) ==
+            Right(StatusView(id, state, reason = Some(s"rejected -32603: $message"))),
           log(exported) == Right(Log(id, Chunk(WireEvent.TurnFinished(failed)), Some(0), state)),
         )
       }

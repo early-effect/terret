@@ -24,6 +24,8 @@ object CardModelSpec extends ZIOSpecDefault:
         model.effective == Chunk(CardPermission.ReadWorkspace, CardPermission.SpawnSubagents),
         model.dropped == Chunk(CardPermission.Network),
         model.liveness == Liveness.Connecting,
+        model.reason.isEmpty,
+        model.progress.isEmpty,
       )
     },
     test("blank and missing model/workspace render clear labels") {
@@ -45,6 +47,44 @@ object CardModelSpec extends ZIOSpecDefault:
         CardModel.label(completed.phase) == "Completed",
         CardModel.label(cancelled.phase) == "Cancelled",
         CardModel.label(failed.phase) == "Failed",
+        CardModel.outcome(completed.phase, completed.reason).contains("The turn finished successfully."),
+        CardModel.outcome(cancelled.phase, cancelled.reason).contains("The turn was cancelled."),
+        CardModel.outcome(failed.phase, failed.reason).contains("The session could not be resumed"),
+      )
+    },
+    test("a failed state carries the rejection reason for the outcome line") {
+      val failed = CardModel.from(
+        full.copy(state =
+          CardState.Ended(
+            CardOutcome.Failed(CardFailure.Protocol(CardFault.Rejected(-32603, "policy denied access", None)))
+          )
+        )
+      )
+      assertTrue(
+        failed.reason.contains("rejected -32603: policy denied access"),
+        CardModel.outcome(failed.phase, failed.reason).contains("rejected -32603: policy denied access"),
+      )
+    },
+    test("an ended session reads as ended, not live") {
+      val done = CardModel.from(full.copy(state = CardState.Ended(CardOutcome.Completed)))
+      assertTrue(
+        CardModel.endedLabel(done.phase).contains("Ended"),
+        CardModel.endedLabel(SessionPhase.Running).isEmpty,
+      )
+    },
+    test("workspace paths collapse the home prefix") {
+      assertTrue(
+        CardModel.displayPath("/Users/russ/projects/terret", Some("/Users/russ")) == "~/projects/terret",
+        CardModel.displayPath("/Users/russ", Some("/Users/russ")) == "~",
+        CardModel.displayPath("/work", None) == "/work",
+        CardModel.displayPath("/work", Some("/Users/russ")) == "/work",
+      )
+    },
+    test("elapsed time formats for the running card") {
+      assertTrue(
+        CardModel.elapsed(1000L, 5000L) == "4s",
+        CardModel.elapsed(0L, 252000L) == "4m 12s",
+        CardModel.elapsed(0L, 3720000L) == "1h 2m",
       )
     },
     test("long session ids are shortened but keep both ends") {

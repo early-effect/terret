@@ -13,14 +13,14 @@ import zio.json.*
 import zio.json.ast.Json
 
 import scala.NamedTuple.NamedTuple
+import scala.annotation.unused
 import scala.scalajs.js
 import scala.scalajs.js.annotation.JSGlobal
 import scala.util.Try
 
 /** The browser API the card needs to report its own content size to the host. */
 @js.native @JSGlobal("ResizeObserver")
-@scala.annotation.nowarn("cat=unused")
-private class ResizeObserver(callback: js.Function1[js.Array[js.Any], Unit]) extends js.Object:
+private class ResizeObserver(@unused callback: js.Function1[js.Array[js.Any], Unit]) extends js.Object:
   def observe(target: js.Any): Unit = js.native
   def disconnect(): Unit            = js.native
 
@@ -105,7 +105,18 @@ object SessionView extends ZIOAppDefault:
         }
         .forkScoped
       _ <- follow(bridge, opened, updates, stopped, offline, publish).forkScoped
+      _ <- tickElapsed(card, stopped).forkScoped
     yield ()
+
+  /** The elapsed label is derived from the turn start, so it keeps moving without new server traffic. */
+  private def tickElapsed(
+      card: HTMLElement,
+      stopped: Promise[Nothing, Unit],
+  ): UIO[Unit] =
+    val tick = ZIO.sleep(1.second) *> Clock.currentTime(java.util.concurrent.TimeUnit.MILLISECONDS).flatMap { now =>
+      ZIO.succeed(CardView.refreshElapsed(card, now))
+    }
+    tick.repeatUntil(_ => CardView.terminal(card)).unit.raceFirst(stopped.await).unit
 
   /** Resource subscription is the push path. Hosts that do not offer it get a bounded status poll. */
   private def follow(
@@ -116,55 +127,61 @@ object SessionView extends ZIOAppDefault:
       offline: Promise[Nothing, Unit],
       publish: CardModel => UIO[Unit],
   ): ZIO[Scope, Nothing, Unit] =
-    val poll =
-      opened.await.flatMap { model =>
-        val tick = refresh(bridge, model).flatMap { (next, reached) =>
-          val shown = next.copy(liveness = if reached then Liveness.Live else Liveness.Connecting)
-          publish(shown) *> ZIO.sleep(2.seconds).as(next)
-        }
-        publish(model.copy(liveness = Liveness.Connecting)) *>
-          tick.repeatUntil(current => CardModel.isTerminal(current.phase)).unit
-      }
-    val live =
-      opened.await.flatMap { model =>
-        ZIO
-          .scoped {
-            ZIO.acquireReleaseInterruptible(bridge.subscribeResource(SessionStates.uri))(
-              bridge.unsubscribeResource(SessionStates.uri).ignore.unlessZIO(offline.isDone).unit
-            ) *> {
-              val read = bridge.readResource(SessionStates.uri).flatMap(decode).flatMap { snapshot =>
-                val next = snapshot.sessions
-                  .find(_.session == model.session)
-                  .fold(model.copy(liveness = Liveness.Offline)) { status =>
-                    model.copy(phase = status.phase, liveness = Liveness.Live)
-                  }
-                publish(next).as(next)
-              }
-              read.flatMap { current =>
-                if CardModel.isTerminal(current.phase) then ZIO.unit
-                else (updates.take *> read).forever
-              }
-            }
-          }
-          .catchAll(_ => publish(model.copy(liveness = Liveness.Offline)))
-      }
-    val start =
-      if bridge.offersResourceSubscribe then live
-      else poll
-    start.raceFirst(stopped.await).unit
+    def active(model: CardModel): Boolean = !CardModel.isTerminal(model.phase)
 
-  private def refresh(
-      bridge: Bridge,
-      model: CardModel,
-  ): UIO[(CardModel, Boolean)] =
-    if CardModel.isTerminal(model.phase) then ZIO.succeed((model, true))
-    else
-      val answer: IO[heddle.mcp.client.McpCallFailure[Nothing], CardStatusView] =
-        bridge.call(_.status)(CardStatusRequest(model.session))
-      answer.foldZIO(
-        _ => ZIO.succeed((model, false)),
-        result => ZIO.succeed((model.copy(phase = CardModel.phase(result.state)), true)),
-      )
+    def poll(model: CardModel): UIO[Unit] =
+      def read(current: CardModel): UIO[CardModel] =
+        bridge
+          .call(_.status)(CardStatusRequest(current.session))
+          .foldZIO(
+            _ => publish(current.copy(liveness = Liveness.Connecting)).as(current),
+            result =>
+              val next = fromStatus(current, result)
+              publish(next).as(next),
+          )
+      read(model).flatMap(first => ZIO.iterate(first)(active)(current => ZIO.sleep(2.seconds) *> read(current))).unit
+
+    def live(model: CardModel): UIO[Unit] =
+      def read(current: CardModel) =
+        bridge.readResource(SessionStates.uri).flatMap(decode).flatMap { snapshot =>
+          val next = snapshot.sessions
+            .find(_.session == current.session)
+            .fold(current.copy(liveness = Liveness.Offline))(fromResource(current, _))
+          publish(next).as(next)
+        }
+      ZIO
+        .scoped {
+          ZIO.acquireReleaseInterruptible(bridge.subscribeResource(SessionStates.uri))(
+            bridge.unsubscribeResource(SessionStates.uri).ignore.unlessZIO(offline.isDone).unit
+          ) *> read(model).flatMap(first => ZIO.iterate(first)(active)(current => updates.take *> read(current))).unit
+        }
+        .catchAll(_ => publish(model.copy(liveness = Liveness.Offline)))
+
+    val start = opened.await.flatMap { model =>
+      if !active(model) then ZIO.unit
+      else if bridge.offersResourceSubscribe then live(model)
+      else poll(model)
+    }
+    start.raceFirst(stopped.await).unit
+  end follow
+
+  private def fromResource(model: CardModel, status: SessionStatus): CardModel =
+    model.copy(
+      phase = status.phase,
+      liveness = Liveness.Live,
+      reason = status.reason,
+      workspace = status.workspace.filter(_.nonEmpty).getOrElse(model.workspace),
+      home = status.home.filter(_.nonEmpty).orElse(model.home),
+      progress = status.activity,
+    )
+
+  private def fromStatus(model: CardModel, status: CardStatusView): CardModel =
+    model.copy(
+      phase = CardModel.phase(status.state),
+      liveness = Liveness.Live,
+      reason = status.reason.orElse(CardModel.outcomeReason(status.state)),
+      progress = status.activity,
+    )
 
   private def mountCard(root: Element): HTMLElement =
     root.textContent = None
@@ -259,4 +276,10 @@ end SessionView
 
 final case class CardStatusRequest(session: String) derives Schema, JsonCodec
 
-final case class CardStatusView(session: String, state: CardState) derives Schema, JsonCodec
+final case class CardStatusView(
+    session: String,
+    state: CardState,
+    activity: Option[CardActivity] = None,
+    reason: Option[String] = None,
+) derives Schema,
+      JsonCodec

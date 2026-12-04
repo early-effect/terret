@@ -6,7 +6,7 @@ import terret.event.{Event, TurnOutcome}
 import terret.git.{SessionWorktree, WorktreeError, WorktreeLeases, WorktreeRemoval, WorktreeRequest}
 import terret.harness.{Harness, HarnessFailure, ProtocolFault}
 import terret.hooks.Hooks
-import terret.milestone.MilestoneSink
+import terret.milestone.{MilestoneSink, Milestones}
 import terret.model.{ModelCatalog, ModelKey}
 import terret.permission.{Ceiling, Permission, SessionTools}
 import terret.prompt.Prompt
@@ -14,9 +14,10 @@ import terret.session.{Session, SessionId, SessionIndex, SessionRow, SessionStat
 import terret.transcript.{Entry, Page, Transcript}
 import terret.workspace.Workspace
 import zio.stream.{SubscriptionRef, ZStream}
-import zio.{Chunk, Duration, Exit, Fiber, IO, Ref, Scope, Semaphore, UIO, URIO, ZIO, ZLayer}
+import zio.{Chunk, Clock, Duration, Exit, Fiber, IO, Ref, Scope, Semaphore, UIO, URIO, ZIO, ZLayer}
 
 import java.nio.file.Path
+import java.time.Instant
 
 final class Terret private (
     harness: Harness,
@@ -146,6 +147,18 @@ final class Terret private (
   def sessionChanges: ZStream[Any, Nothing, Chunk[Session]] =
     sessions.changes.map(visibleSessions).changes
 
+  private[terret] def sessionSnapshot(id: SessionId): IO[TerretError, Terret.SessionSnapshot] =
+    sessions.get.map(_.get(id).map(_.snapshot)).someOrFail(TerretError.UnknownSession(id))
+
+  private[terret] def sessionSnapshots: UIO[Chunk[Terret.SessionSnapshot]] =
+    sessions.get.map(snapshots)
+
+  private[terret] def sessionSnapshotChanges: ZStream[Any, Nothing, Chunk[Terret.SessionSnapshot]] =
+    sessions.changes.map(snapshots).changes
+
+  private def snapshots(rows: Map[SessionId, Terret.Held]): Chunk[Terret.SessionSnapshot] =
+    Chunk.fromIterator(rows.valuesIterator.map(_.snapshot)).sortBy(_.session.id.value)
+
   private def visibleSessions(rows: Map[SessionId, Terret.Held]): Chunk[Session] =
     Chunk.fromIterator(rows.valuesIterator.map(_.session)).sortBy(_.id.value)
 
@@ -203,8 +216,19 @@ final class Terret private (
       }
     TurnProgress.attach(TurnStall.attach(ran, stall), progress).tap {
       case stalled: Event.Stalled => harness.note(session.id, stalled)
-      case moved: Event.Progress  => harness.note(session.id, moved)
+      case moved: Event.Progress  => noteActivity(session.id, epoch, moved.summary) *> harness.note(session.id, moved)
+      case Event.Assistant(text)  => noteActivity(session.id, epoch, text)
       case _                      => ZIO.unit
+    }
+
+  private def noteActivity(id: SessionId, epoch: Long, text: String): UIO[Unit] =
+    ZIO.foreachDiscard(text.linesIterator.map(_.trim).find(_.nonEmpty).map(Milestones.clip)) { summary =>
+      sessions.update { rows =>
+        rows.get(id) match
+          case Some(held) if held.epoch == epoch && held.session.state == SessionState.Running =>
+            rows.updated(id, held.copy(activity = held.activity.map(_.copy(summary = Some(summary)))))
+          case _ => rows
+      }
     }
 
   private def observe(session: Session, event: Event, epoch: Long): UIO[Unit] =
@@ -236,20 +260,22 @@ final class Terret private (
     harness.page(id, None).map(_.cursor).catchAll(_ => ZIO.succeed(None))
 
   private def begin(id: SessionId): IO[TerretError, (Session, SessionState, Long)] =
-    sessions
-      .modify { rows =>
-        rows.get(id) match
-          case None =>
-            (Left(TerretError.UnknownSession(id)), rows)
-          case Some(held) if held.session.state == SessionState.Running =>
-            (Left(TerretError.Busy(id)), rows)
-          case Some(held) =>
-            val running = held.session.copy(state = SessionState.Running)
-            val next    = held.epoch + 1
-            val active  = held.copy(session = running, epoch = next)
-            (Right((running, held.session.state, next)), rows.updated(id, active))
-      }
-      .flatMap(ZIO.fromEither)
+    Clock.instant.flatMap { now =>
+      sessions
+        .modify { rows =>
+          rows.get(id) match
+            case None =>
+              (Left(TerretError.UnknownSession(id)), rows)
+            case Some(held) if held.session.state == SessionState.Running =>
+              (Left(TerretError.Busy(id)), rows)
+            case Some(held) =>
+              val running = held.session.copy(state = SessionState.Running)
+              val next    = held.epoch + 1
+              val active  = held.copy(session = running, epoch = next, activity = Some(Terret.Activity(now, None)))
+              (Right((running, held.session.state, next)), rows.updated(id, active))
+        }
+        .flatMap(ZIO.fromEither)
+    }
 
   // The epoch is the turn `begin` installed. A finalizer that loses the race with the next
   // turn must not halt that turn: its state is Running too.
@@ -381,7 +407,7 @@ final class Terret private (
     sessions.modify { rows =>
       rows.get(id) match
         case Some(held) if held.epoch == epoch && held.session.state == SessionState.Running =>
-          (true, rows.updated(id, held.copy(session = held.session.copy(state = state))))
+          (true, rows.updated(id, held.withState(state)))
         case _ =>
           (false, rows)
     }
@@ -390,7 +416,7 @@ final class Terret private (
     sessions.update { rows =>
       rows.get(id) match
         case None       => rows
-        case Some(held) => rows.updated(id, held.copy(session = held.session.copy(state = state)))
+        case Some(held) => rows.updated(id, held.withState(state))
     }
 
   private def checkedOut(workspace: Workspace, worktree: Option[WorktreeRequest]): IO[TerretError, Workspace] =
@@ -436,11 +462,21 @@ final class Terret private (
 end Terret
 
 object Terret:
+  private[terret] final case class Activity(startedAt: Instant, summary: Option[String])
+
+  private[terret] final case class SessionSnapshot(session: Session, activity: Option[Activity])
+
   private final case class Held(
       session: Session,
       epoch: Long = 0L,
       turn: Option[Fiber[TerretError, Unit]] = None,
-  )
+      activity: Option[Activity] = None,
+  ):
+    def snapshot: SessionSnapshot = SessionSnapshot(session, activity)
+
+    def withState(state: SessionState): Held =
+      copy(session = session.copy(state = state), activity = activity.filter(_ => state == SessionState.Running))
+  end Held
 
   def make(
       harness: Harness,

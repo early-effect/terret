@@ -14,7 +14,7 @@ import terret.workspace.Workspace
 import zio.json.ast.Json
 import zio.stream.ZStream
 import zio.test.*
-import zio.{Chunk, Promise, Ref, Scope, ZIO, ZLayer}
+import zio.{Chunk, Clock, Promise, Ref, Scope, ZIO, ZLayer}
 import zio.durationInt
 
 import java.nio.file.{Files, Path}
@@ -45,6 +45,26 @@ object TerretSpec extends ZIOSpecDefault:
           replayed == streamed,
           seen == 1,
           cancelled.isEmpty,
+        )
+      }
+    },
+    test("card activity records the latest progress summary and turn start") {
+      ZIO.scoped {
+        for
+          finish <- Promise.make[Nothing, Unit]
+          script = Script((_, _) =>
+            ZStream(Event.Assistant("  Checking the build\nMore detail"), Event.ToolStarted(readCall)) ++
+              ZStream.fromZIO(finish.await.as(Event.TurnFinished(TurnOutcome.Completed)))
+          )
+          (_, terret, session) <- opened(script)
+          now                  <- Clock.instant
+          _                    <- terret.start(session.id, Prompt("hello"))
+          active               <- terret.sessionSnapshot(session.id).repeatUntil(_.activity.exists(_.summary.nonEmpty))
+          _                    <- finish.succeed(())
+          ended <- terret.sessionSnapshot(session.id).repeatUntil(_.session.state != SessionState.Running)
+        yield assertTrue(
+          active.activity.contains(Terret.Activity(now, Some("Checking the build"))),
+          ended.activity.isEmpty,
         )
       }
     },

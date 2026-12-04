@@ -13,7 +13,7 @@ enum CardPermission derives Schema, JsonCodec:
 enum CardFault derives Schema, JsonCodec:
   case Malformed
   case BindMissing
-  case Rejected(code: Int)
+  case Rejected(code: Int, message: String, data: Option[String])
   case Incomplete
   case Refused
   case PermissionDenied
@@ -53,5 +53,7 @@ final case class CardOpened(
     state: CardState,
     model: Option[String] = None,
     workspace: Option[String] = None,
+    home: Option[String] = None,
+    activity: Option[CardActivity] = None,
 ) derives Schema,
       JsonCodec

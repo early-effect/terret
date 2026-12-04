@@ -207,16 +207,19 @@ workspace path, or a session id. The host paints the first view from the `open` 
 (`ui/notifications/tool-result`). The result carries the session id, the workspace, the resolved
 model name (or `default` when the grok config names none), the effective grants, and the dropped
 grants. `open` is visible to the model only, so the model cannot call the view's status grant.
-The [Security](security.html) page covers passkey assertions and resource authorization.
+The card shows the workspace with a `~` home prefix, a status pill, an outcome line for a finished
+turn, and a `Now` row with the latest progress summary and elapsed time while it runs. An ended
+session reads `Ended`. The [Security](security.html) page covers passkey assertions and resource
+authorization.
 
 A host that advertises `experimental.serverResources.subscribe` can relay `resources/subscribe`
 for `terret://session-states`. It must have a session-capable MCP connection and forward
 `notifications/resources/updated`. The card reads once after subscribing, then after matching
-notifications, and updates only the launch session's phase. Hosts without that capability get the
-same phases by calling `status` on a short poll; a rejected subscription leaves the card visibly
-`Not live`.
+notifications, and updates only the launch session's phase, outcome, and progress. Hosts without
+that capability get the same phases by calling `status` on a short poll; a rejected subscription
+leaves the card visibly `Not live`.
 
-The view attempts to unsubscribe on teardown. Heddle releases membership on disconnect, and a
+The view stops polling or unsubscribes when the session ends, and also unsubscribes on teardown. Heddle releases membership on disconnect, and a
 reconnected host must subscribe again. A host that shares one MCP session across mounted views
 must keep their subscriptions independently scoped or reference-count the shared resource.
 

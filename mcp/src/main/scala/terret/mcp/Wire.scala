@@ -405,12 +405,20 @@ final case class Opened(
     state: WireState,
     model: Option[String] = None,
     workspace: Option[String] = None,
+    home: Option[String] = None,
+    activity: Option[terret.card.CardActivity] = None,
 ) derives Schema,
       JsonCodec
 
 final case class RunAccepted(session: String, state: WireState) derives Schema, JsonCodec
 
-final case class StatusView(session: String, state: WireState) derives Schema, JsonCodec
+final case class StatusView(
+    session: String,
+    state: WireState,
+    activity: Option[terret.card.CardActivity] = None,
+    reason: Option[String] = None,
+) derives Schema,
+      JsonCodec
 
 final case class Log(
     session: String,

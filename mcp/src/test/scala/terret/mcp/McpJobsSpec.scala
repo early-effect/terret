@@ -165,8 +165,10 @@ object McpJobsSpec extends ZIOSpecDefault:
           yield assertTrue(
             accepted(ran) == Right(RunAccepted(opened.session, WireState.Running)),
             mid.isEmpty,
-            asStatus(running) == Right(StatusView(opened.session, WireState.Running)),
+            asStatus(running).exists(status => status.session == opened.session && status.state == WireState.Running),
+            asStatus(running).exists(_.activity.isDefined),
             ended.state == WireState.Ended(WireOutcome.Completed),
+            ended.activity.isEmpty,
             log(exported) == Right(
               Log(opened.session, Chunk(WireEvent.Assistant("stay"), finished), Some(1), done)
             ),

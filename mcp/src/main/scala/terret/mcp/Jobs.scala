@@ -129,7 +129,10 @@ private[mcp] object Jobs:
         .job(run)(job => forSession(terret, Action.Run, job.session)(session => runTurn(terret, session.id, job)))
         .job(status, mark = false)(job =>
           forSession(terret, Action.Status, job.session) { session =>
-            ZIO.succeed(StatusView(job.session, WireState.from(session.state)))
+            terret.sessionSnapshot(session.id).mapError(JobFailure.from).map { current =>
+              val state = current.session.state
+              StatusView(job.session, WireState.from(state), SessionCard.activity(current), SessionCard.reason(state))
+            }
           }
         )
         .job(resume)(job => forSession(terret, Action.Resume, job.session)(session => replay(terret, session.id, job)))
@@ -353,9 +356,11 @@ private[mcp] object Jobs:
           fallback <-
             if job.model.isDefined then ZIO.succeed(None)
             else terret.defaultModel.mapError(JobFailure.from).catchAll(_ => ZIO.succeed(None))
-          session <- terret
+          opened <- terret
             .open(workspace, Ceiling(allow), job.model, worktree = job.worktree.map(asked), resume = job.resume)
             .mapError(JobFailure.from)
+          snapshot <- terret.sessionSnapshot(opened.id).mapError(JobFailure.from)
+          session = snapshot.session
         yield Opened(
           session.id.value,
           named(session.effective.allow),
@@ -363,6 +368,8 @@ private[mcp] object Jobs:
           WireState.from(session.state),
           Some(session.model.orElse(fallback).fold(CardDefaults.model)(_.value)),
           Some(session.workspace.path.toString),
+          SessionCard.home,
+          SessionCard.activity(snapshot),
         )
       Prepared(request, run, (opened: Opened) => SessionId.from(opened.session).toOption)
     }

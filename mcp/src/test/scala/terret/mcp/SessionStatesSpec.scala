@@ -142,11 +142,16 @@ object SessionStatesSpec extends ZIOSpecDefault:
       session   <- terret.open(workspace)
       _         <- inbox.take
       _         <- terret.start(session.id, Prompt("complete"))
-      running   <- inbox.take
-      active    <- route(post(read, Some(secret), Some(sid))).flatMap(states)
-      _         <- finish.succeed(())
-      ended     <- inbox.take
-      complete  <- route(post(read, Some(secret), Some(sid))).flatMap(states)
+      next = inbox.take.flatMap(method => route(post(read, Some(secret), Some(sid))).flatMap(states).map(method -> _))
+      running <- next.repeatUntil { (_, snapshot) =>
+        snapshot.sessions.exists(status => status.session == session.id.value && status.phase == SessionPhase.Running)
+      }
+      _     <- finish.succeed(())
+      ended <- next.repeatUntil { (_, snapshot) =>
+        snapshot.sessions.exists(status => status.session == session.id.value && status.phase == SessionPhase.Completed)
+      }
+      (runningNote, active) = running
+      (endedNote, complete) = ended
       _         <- reader.interrupt
       remaining <- served.mcp.listeners(sid)
       second    <- route(listen(sid))
@@ -163,9 +168,12 @@ object SessionStatesSpec extends ZIOSpecDefault:
       wrongKey.status == Status.Forbidden,
       refused.status == Status.Forbidden,
       member.isInstanceOf[Message.Result],
-      List(initial, running, ended, updated).forall(_ == Notifications.ResourceUpdated),
-      active == SessionStates(Chunk(SessionStatus(session.id.value, SessionPhase.Running))),
-      complete == SessionStates(Chunk(SessionStatus(session.id.value, SessionPhase.Completed))),
+      List(initial, runningNote, endedNote, updated).forall(_ == Notifications.ResourceUpdated),
+      phases(active) == Chunk(SessionStatus(session.id.value, SessionPhase.Running)),
+      active.sessions.headOption.flatMap(_.activity).exists(_.summary.isEmpty),
+      phases(complete) == Chunk(SessionStatus(session.id.value, SessionPhase.Completed)),
+      complete.sessions.headOption.flatMap(_.reason).contains("Turn finished"),
+      complete.sessions.headOption.flatMap(_.workspace).contains("/work"),
       remaining == 0,
       sentinel == Notifications.ToolsListChanged,
       renewed.isInstanceOf[Message.Result],
@@ -205,6 +213,9 @@ object SessionStatesSpec extends ZIOSpecDefault:
 
   private def result(response: Response): IO[ReplyError, Message] =
     response.body.utf8.mapError(ReplyError.Io(_)).flatMap(raw => ZIO.fromEither(decode(raw)))
+
+  private def phases(states: SessionStates): Chunk[SessionStatus] =
+    states.sessions.map(status => SessionStatus(status.session, status.phase))
 
   private def states(response: Response): IO[ReplyError, SessionStates] = result(response).flatMap {
     case Message.Result(_, json) =>

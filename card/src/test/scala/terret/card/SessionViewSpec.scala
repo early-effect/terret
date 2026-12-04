@@ -40,7 +40,6 @@ object SessionViewSpec extends ZIOSpecDefault:
           for
             _       <- SessionView.mount(peer.view, root)
             _       <- launch(peer.host)
-            _       <- painted(root, "session-state", "Open")
             _       <- peer.calls.get.repeatUntil(_.nonEmpty)
             _       <- painted(root, "liveness", "Live")
             methods <- peer.methods.get
@@ -108,7 +107,33 @@ object SessionViewSpec extends ZIOSpecDefault:
         }
       }
     },
-    test("buffers an update during the first read, paints only its launch session, and unsubscribes on close") {
+    test("terminal state stops polling and reads as ended") {
+      framed(Offer.Unsupported) { (root, peer) =>
+        ZIO.scoped {
+          for
+            _      <- SessionView.mount(peer.view, root)
+            _      <- launch(peer.host)
+            _      <- peer.calls.get.repeatUntil(_.nonEmpty)
+            _      <- peer.state.set(CardState.Ended(CardOutcome.Failed(CardFailure.BadResume)))
+            _      <- TestClock.adjust(3.seconds)
+            _      <- ZIO.yieldNow
+            _      <- painted(root, "session-state", "Failed")
+            calls  <- peer.calls.get
+            _      <- TestClock.adjust(10.seconds)
+            _      <- ZIO.yieldNow
+            after  <- peer.calls.get
+            label  <- ZIO.succeed(text(root, "liveness"))
+            reason <- ZIO.succeed(text(root, "session-outcome"))
+          yield assertTrue(
+            calls.nonEmpty,
+            after == calls,
+            label.contains("Ended"),
+            reason.contains("The session could not be resumed"),
+          )
+        }
+      }
+    },
+    test("buffers an update during the first read and unsubscribes when its launch session ends") {
       framed(Offer.Live) { (root, peer) =>
         for
           reads <- ZIO.scoped {
@@ -121,12 +146,14 @@ object SessionViewSpec extends ZIOSpecDefault:
               next  <- peer.reads.take
               _     <- reply(peer.host, next, SessionPhase.Completed)
               _     <- painted(root, "session-state", "Completed")
+              _     <- peer.methods.get.repeatUntil(_.contains(Methods.UnsubscribeResource))
+              _     <- peer.host.send(updated(SessionStates.uri))
               label <- ZIO.succeed(text(root, "liveness"))
             yield label
           }
           methods <- peer.methods.get
         yield assertTrue(
-          reads.contains("Live"),
+          reads.contains("Ended"),
           methods == Chunk(
             "ui/initialize",
             Methods.SubscribeResource,
@@ -149,6 +176,7 @@ object SessionViewSpec extends ZIOSpecDefault:
       methods: Ref[Chunk[String]],
       reads: Queue[RequestId],
       calls: Ref[Chunk[String]],
+      state: Ref[CardState],
   )
 
   private def framed[E](offer: Offer)(use: (Element, Peer) => ZIO[Scope, E, TestResult]): ZIO[Any, E, TestResult] =
@@ -160,7 +188,8 @@ object SessionViewSpec extends ZIOSpecDefault:
         methods <- Ref.make(Chunk.empty[String])
         reads   <- Queue.unbounded[RequestId]
         calls   <- Ref.make(Chunk.empty[String])
-        peer = Peer(view, host, methods, reads, calls)
+        state   <- Ref.make[CardState](CardState.Running)
+        peer = Peer(view, host, methods, reads, calls, state)
         _      <- answer(peer, offer).forkScoped
         result <- use(root, peer)
       yield result
@@ -191,11 +220,15 @@ object SessionViewSpec extends ZIOSpecDefault:
               Message.Error(Some(id), RpcError.methodNotFound("status"))
             )
           case Methods.CallTool =>
-            val name  = params.get("name").collect { case Json.Str(value) => value }.getOrElse("")
-            val state = Json.Obj("Running" -> Json.Obj())
-            val body  = Json.Obj("session" -> Json.Str(opened.session), "state" -> state)
-            peer.calls.update(_ :+ name) *>
-              obj(CallToolResult(Chunk.empty, Some(body))).flatMap(result => peer.host.send(Message.Result(id, result)))
+            val name = params.get("name").collect { case Json.Str(value) => value }.getOrElse("")
+            peer.state.get.flatMap { state =>
+              peer.calls.update(_ :+ name) *>
+                obj(CardStatusView(opened.session, state)).flatMap { body =>
+                  obj(CallToolResult(Chunk.empty, Some(body))).flatMap(result =>
+                    peer.host.send(Message.Result(id, result))
+                  )
+                }
+            }
           case _ => peer.host.send(Message.Error(Some(id), RpcError.methodNotFound(method)))
         peer.methods.update(_ :+ method) *> response
       case _ => ZIO.unit

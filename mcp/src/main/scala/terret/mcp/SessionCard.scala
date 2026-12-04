@@ -1,16 +1,16 @@
 package terret.mcp
 
 import heddle.endpoint.Endpoint
-import heddle.route.PathDsl./
 import heddle.http.header.Headers
 import heddle.mcp.{Mcp, ResourceAccessError, ServedResource, SessionOwner}
 import heddle.mcp.apps.{AppOrigin, Grant, Network, Shed, UiDocument, UiPolicy, UiUri, Visibility}
 import heddle.mcp.protocol.{Resource, ResourceContents}
 import terret.Terret
-import terret.card.{SessionPhase, SessionStates, SessionStatus}
+import terret.card.{CardActivity, SessionPhase, SessionStates, SessionStatus}
 import terret.event.TurnOutcome
 import scala.NamedTuple.NamedTuple
-import terret.session.{Session, SessionState}
+import terret.milestone.Milestones
+import terret.session.SessionState
 import zio.{Chunk, IO, UIO, ZIO}
 import zio.json.*
 
@@ -45,8 +45,9 @@ object SessionCard:
 
   private[mcp] def states(terret: Terret, identity: Option[Identity]): ServedResource[Any] =
     val resource = Resource(SessionStates.uri, "Terret session states", mimeType = Some(SessionStates.mimeType))
-    val read     = terret.list.map { sessions =>
-      Chunk(ResourceContents.Text(resource.uri, resource.mimeType, snapshot(sessions).toJson, None))
+    val read     = terret.sessionSnapshots.map { sessions =>
+      val states = SessionStates(sessions.map(status))
+      Chunk(ResourceContents.Text(resource.uri, resource.mimeType, states.toJson, None))
     }
     ServedResource(resource, read).authorize { (request, _) =>
       ZIO.fail(denied).unless(identity.exists(i => request.owner.contains(i.owner))).unit
@@ -54,19 +55,36 @@ object SessionCard:
 
   private[mcp] def publish(terret: Terret, mcp: Mcp[?], identity: Option[Identity]): UIO[Unit] =
     ZIO.foreachDiscard(identity) { i =>
-      terret.sessionChanges.map(snapshot).changes.runForeach(_ => mcp.resourceUpdated(i.owner, SessionStates.uri))
+      terret.sessionSnapshotChanges.runForeach(_ => mcp.resourceUpdated(i.owner, SessionStates.uri))
     }
 
-  private def snapshot(sessions: Chunk[Session]): SessionStates =
-    SessionStates(sessions.map { session =>
-      val phase = session.state match
-        case SessionState.Open                         => SessionPhase.Open
-        case SessionState.Running                      => SessionPhase.Running
-        case SessionState.Ended(TurnOutcome.Completed) => SessionPhase.Completed
-        case SessionState.Ended(TurnOutcome.Cancelled) => SessionPhase.Cancelled
-        case SessionState.Ended(TurnOutcome.Failed(_)) => SessionPhase.Failed
-      SessionStatus(session.id.value, phase)
-    })
+  private def status(snapshot: Terret.SessionSnapshot): SessionStatus =
+    val session = snapshot.session
+    val phase   = session.state match
+      case SessionState.Open                         => SessionPhase.Open
+      case SessionState.Running                      => SessionPhase.Running
+      case SessionState.Ended(TurnOutcome.Completed) => SessionPhase.Completed
+      case SessionState.Ended(TurnOutcome.Cancelled) => SessionPhase.Cancelled
+      case SessionState.Ended(TurnOutcome.Failed(_)) => SessionPhase.Failed
+    SessionStatus(
+      session.id.value,
+      phase,
+      reason(session.state),
+      activity(snapshot),
+      Some(session.workspace.path.toString),
+      home,
+    )
+
+  private[mcp] def reason(state: SessionState): Option[String] = state match
+    case SessionState.Ended(TurnOutcome.Failed(failure)) => Some(Milestones.label(failure))
+    case SessionState.Ended(TurnOutcome.Completed)       => Some("Turn finished")
+    case SessionState.Ended(TurnOutcome.Cancelled)       => Some("Cancelled")
+    case SessionState.Open | SessionState.Running        => None
+
+  private[mcp] def activity(snapshot: Terret.SessionSnapshot): Option[CardActivity] =
+    snapshot.activity.map(found => CardActivity(found.summary, found.startedAt.toEpochMilli))
+
+  private[mcp] val home: Option[String] = Option(System.getProperty("user.home")).filter(_.nonEmpty)
 
   /** No network origins, no browser permissions, and a fresh origin per mount. */
   val policy: UiPolicy =
