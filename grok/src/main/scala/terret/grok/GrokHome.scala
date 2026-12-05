@@ -26,15 +26,16 @@ object GrokHome:
   private val directoryAttr = PosixFilePermissions.asFileAttribute(directoryMode)
   private val configAttr    = PosixFilePermissions.asFileAttribute(configMode)
   private val historyDir    = "grok-history"
+  private val authName      = "auth.json"
 
   def layer(source: Path, state: Path): ZLayer[Any, Nothing, GrokHome] =
     ZLayer.succeed(live(source, state))
 
   def live(source: Path, state: Path): GrokHome =
-    fromSource(GrokConfigSource.toml(source), state)
+    fromSource(source, GrokConfigSource.toml(source), state)
 
-  private def fromSource(source: GrokConfigSource, state: Path): GrokHome = new:
-    private def settings = source.load.mapError {
+  private def fromSource(source: Path, config: GrokConfigSource, state: Path): GrokHome = new:
+    private def settings = config.load.mapError {
       case GrokConfigSource.Error.Unreadable            => GrokHomeError.SourceUnreadable
       case GrokConfigSource.Error.Malformed(diagnostic) => GrokHomeError.SourceMalformed(diagnostic)
     }
@@ -69,6 +70,7 @@ object GrokHome:
         _ <- ZIO
           .attemptBlocking(Files.createSymbolicLink(dir.resolve("sessions"), store))
           .mapError(_ => GrokHomeError.HomeUnavailable)
+        _ <- linkAuth(dir, source)
       yield Prepared(dir, history)
 
     def backing(history: UUID): IO[GrokHomeError, Backing] =
@@ -101,6 +103,28 @@ object GrokHome:
       .mapError(_ => error)
       .filterOrFail(identity)(error)
       .unit
+
+  private def linkAuth(home: Path, source: Path): IO[GrokHomeError, Unit] =
+    credentialBeside(source).flatMap {
+      case None         => ZIO.unit
+      case Some(target) =>
+        ZIO
+          .attemptBlocking(Files.createSymbolicLink(home.resolve(authName), target))
+          .mapError(_ => GrokHomeError.HomeUnavailable)
+          .unit
+    }
+
+  private def credentialBeside(source: Path): IO[GrokHomeError, Option[Path]] =
+    ZIO
+      .attemptBlocking {
+        // Stat the directory entry only. Never open, copy, or log the credential.
+        Option(source.getParent).map(_.resolve(authName).toAbsolutePath).filter { target =>
+          val noFollow = LinkOption.NOFOLLOW_LINKS
+          Files.exists(target, noFollow) &&
+          (Files.isSymbolicLink(target) || Files.isRegularFile(target, noFollow))
+        }
+      }
+      .mapError(_ => GrokHomeError.HomeUnavailable)
 
   private def write(path: Path, safe: String): IO[GrokHomeError, Unit] =
     ZIO
