@@ -74,7 +74,7 @@ object AcpHarnessSpec extends ZIOSpecDefault:
         )
       }
     },
-    test("a granted helper keeps the parent confinement and cancel stops it") {
+    test("a granted helper keeps the parent confinement, including its isolated home, and cancel stops it") {
       val temp    = Path.of("/session-temp")
       val ceiling = Ceiling(
         Set(
@@ -94,21 +94,29 @@ object AcpHarnessSpec extends ZIOSpecDefault:
           seat     <- session.helperSeat("call_h")
           _        <- prepared.turn.stop
           log      <- turn.join
-        yield assertTrue(
-          seat.exists { found =>
-            found.workspace == root.path.normalize &&
-            found.temp.contains(temp.normalize) &&
-            found.reads == Chunk(root.path.normalize) &&
-            found.writes == Chunk(root.path.normalize) &&
-            found.exec == Chunk(root.path.normalize) &&
-            found.hosts.isEmpty &&
-            found.allow == ceiling.allow
-          },
-          log.exists {
-            case Event.Progress(text, _) => text == "helper call_h cancelled"
-            case _                       => false
-          },
-        )
+        yield
+          val rootPath = root.path.normalize
+          val homeRoot = Path.of("/isolated-grok-home")
+          assertTrue(
+            seat.exists { found =>
+              val extra = found.reads.filterNot(_ == rootPath)
+              val home  = extra match
+                case Chunk(path) => path.startsWith(homeRoot) && path.getNameCount == homeRoot.getNameCount + 1
+                case _           => false
+              found.workspace == rootPath &&
+              found.temp.contains(temp.normalize) &&
+              home &&
+              found.reads == rootPath +: extra &&
+              found.writes == found.reads &&
+              found.exec == Chunk(rootPath) &&
+              found.hosts.isEmpty &&
+              found.allow == ceiling.allow
+            },
+            log.exists {
+              case Event.Progress(text, _) => text == "helper call_h cancelled"
+              case _                       => false
+            },
+          )
       }
     },
     test("a completed turn releases its helper seat and output callback") {

@@ -6,7 +6,15 @@ import terret.harness.*
 import terret.model.ModelKey
 import terret.permission.{Ceiling, Permission, PermissionPolicy, SessionTools}
 import terret.prompt.Prompt
-import terret.session.{CheckpointReceipt, SessionGhConnection, SessionGhPort, SessionId, TurnRef}
+import terret.session.{
+  CheckpointReceipt,
+  ManagedDir,
+  ManagedDirs,
+  SessionGhConnection,
+  SessionGhPort,
+  SessionId,
+  TurnRef,
+}
 import terret.transcript.Retain
 import terret.workspace.Workspace
 import zio.json.ast.Json
@@ -24,6 +32,7 @@ final class GrokHarness private (
     sandboxes: SessionSandboxes,
     homes: GrokHome,
     github: SessionGhPort,
+    dirs: ManagedDirs,
 ) extends Harness:
   import GrokHarness.*
   import GrokContinuation.{Context, Delivery}
@@ -155,7 +164,7 @@ final class GrokHarness private (
   ): ZIO[Scope, HarnessFailure, (Generation, GrokContinuation, ContinuationRef)] =
     for
       servers    <- serversFor(request.workspace, runtime.grants)
-      home       <- prepareHome(history)
+      home       <- prepareHome(id, history)
       pipe       <- connect(request, runtime, home)
       advertised <- initialize(pipe)
       renew      <- runtime.binding.get.map(_.isDefined)
@@ -202,8 +211,20 @@ final class GrokHarness private (
       binding  <- Ref.make(Option.empty[AcpMcp.Attachment])
     yield Runtime(resources, workers, bound, helpers, network, mcpFor(request.tools), serial, state, delivery, binding)
 
-  private def prepareHome(history: Option[java.util.UUID]): ZIO[Scope, HarnessFailure, Option[GrokHome.Prepared]] =
-    ZIO.foreach(history)(id => withHomeDiagnostic(homes.open(id)))
+  private def prepareHome(
+      session: SessionId,
+      history: Option[java.util.UUID],
+  ): ZIO[Scope, HarnessFailure, Option[GrokHome.Prepared]] =
+    ZIO.foreach(history) { historyId =>
+      withHomeDiagnostic(homes.open(historyId)).tap(prepared => grant(session, prepared.path))
+    }
+
+  private def grant(session: SessionId, path: Path): ZIO[Scope, HarnessFailure, Unit] =
+    ZIO
+      .fromEither(ManagedDir.from(path))
+      .tapError(_ => ZIO.logWarning("harness directory was not a usable absolute path"))
+      .mapError(_ => incomplete)
+      .flatMap(dirs.declare(session, _))
 
   private def connect(request: SessionRequest, runtime: Runtime, home: Option[GrokHome.Prepared]) =
     acp.open(request.workspace, request.policy, request.ceiling, runtime.grants, runtime.network, request.model, home)
@@ -399,7 +420,7 @@ final class GrokHarness private (
             runtime.network,
             request.model,
           )
-          found <- prepareHome(remote.history).mapError(TurnFailure.Adapter(_))
+          found <- prepareHome(id, remote.history).mapError(TurnFailure.Adapter(_))
           home  <- ZIO.fromOption(found).orElseFail(TurnFailure.Adapter(incomplete))
           _     <- checkpointDispatch(output, remote)
           child <- ZIO.uninterruptibleMask { restore =>
@@ -441,8 +462,8 @@ final class GrokHarness private (
           _          <- checkpointDispatch(output, remote)
           number     <- generation.nextId.getAndUpdate(_ + 1)
           signals    <- generation.signals.get
-          context = protocolScope(generation, signals, runtime.helpers, operation.cancelled, emit(output, _))
-          body    = Json.Obj(
+          context    <- protocolScope(generation, signals, runtime.helpers, operation.cancelled, emit(output, _))
+          body = Json.Obj(
             "sessionId" -> Json.Str(remote.session.value),
             "prompt"    -> Json.Arr(Json.Obj("type" -> Json.Str("text"), "text" -> Json.Str(prompt.text))),
           )
@@ -527,7 +548,7 @@ final class GrokHarness private (
               val opened = for
                 current    <- identity.get
                 servers    <- serversFor(request.workspace, runtime.grants)
-                home       <- prepareHome(current.history)
+                home       <- prepareHome(id, current.history)
                 pipe       <- connect(request, runtime, home)
                 generation <- generationOf(attempt, pipe, servers)
                 advertised <- initialize(pipe)
@@ -568,8 +589,9 @@ final class GrokHarness private (
           helpers   <- Helpers.make
           entries   <- mode match
             case HydrationMode.Discard =>
-              val scope = protocolScope(generation, signals, helpers, cancelled, _ => ZIO.unit)
-              (send *> AcpTurn.load(generation.pipe, Json.Num(number), scope).runDrain).as(Chunk.empty)
+              protocolScope(generation, signals, helpers, cancelled, _ => ZIO.unit).flatMap { scope =>
+                (send *> AcpTurn.load(generation.pipe, Json.Num(number), scope).runDrain).as(Chunk.empty)
+              }
             case HydrationMode.Stage(bound) =>
               Ref.make((Queue.empty[Event.Output], 0)).flatMap { staged =>
                 def stage(event: Event): UIO[Unit] = event match
@@ -579,11 +601,12 @@ final class GrokHarness private (
                       if count == bound.limit then (added.drop(1), count) else (added, count + 1)
                     }
                   case _ => ZIO.unit
-                val scope = protocolScope(generation, signals, helpers, cancelled, stage)
-                send *> Retain
-                  .coalesce(AcpTurn.load(generation.pipe, Json.Num(number), scope))(stage)
-                  .runForeach(stage) *>
-                  staged.get.map((events, _) => Chunk.fromIterable(events))
+                protocolScope(generation, signals, helpers, cancelled, stage).flatMap { scope =>
+                  send *> Retain
+                    .coalesce(AcpTurn.load(generation.pipe, Json.Num(number), scope))(stage)
+                    .runForeach(stage) *>
+                    staged.get.map((events, _) => Chunk.fromIterable(events))
+                }
               }
           _ <- generation.signals.set(signals)
         yield entries
@@ -625,31 +648,33 @@ final class GrokHarness private (
         helpers: Helpers,
         cancelled: Ref[Boolean],
         note: Event => UIO[Unit],
-    ): AcpTurn.Scope =
-      AcpTurn.Scope(
-        request.policy,
-        request.ceiling,
-        request.workspace,
-        settings.readRoots,
-        settings.writeRoots,
-        settings.files,
-        signals.names,
-        signals.refusals,
-        signals.printed,
-        cancelled,
-        McpAccess(runtime.grants, generation.servers.map(_.server).toSet),
-        runtime.network,
-        runtime.bound.sandbox,
-        runtime.bound.terminals,
-        settings.budget,
-        helpers,
-        note,
-        (_, method, params) =>
-          runtime.binding.get.flatMap {
-            case Some(bound) => AcpMcp.answer(github, bound, method, params)
-            case None        => ZIO.succeed(AcpMcp.Dispatch.Skip)
-          },
-      )
+    ): UIO[AcpTurn.Scope] =
+      dirs.roots(id, settings.readRoots, settings.writeRoots).map { roots =>
+        AcpTurn.Scope(
+          request.policy,
+          request.ceiling,
+          request.workspace,
+          roots.reads,
+          roots.writes,
+          settings.files,
+          signals.names,
+          signals.refusals,
+          signals.printed,
+          cancelled,
+          McpAccess(runtime.grants, generation.servers.map(_.server).toSet),
+          runtime.network,
+          runtime.bound.sandbox,
+          runtime.bound.terminals,
+          settings.budget,
+          helpers,
+          note,
+          (_, method, params) =>
+            runtime.binding.get.flatMap {
+              case Some(bound) => AcpMcp.answer(github, bound, method, params)
+              case None        => ZIO.succeed(AcpMcp.Dispatch.Skip)
+            },
+        )
+      }
   end Session
 end GrokHarness
 
@@ -791,7 +816,7 @@ object GrokHarness:
       homes: GrokHome,
       github: SessionGhPort = SessionGhPort.closed,
   ): UIO[GrokHarness] =
-    ZIO.succeed(
+    ManagedDirs.make.map { dirs =>
       GrokHarness(
         config,
         spawner,
@@ -800,8 +825,9 @@ object GrokHarness:
         sandboxes,
         homes,
         github,
+        dirs,
       )
-    )
+    }
 
   def layer(
       config: GrokConfig,
