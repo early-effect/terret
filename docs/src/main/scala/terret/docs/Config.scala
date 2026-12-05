@@ -372,12 +372,13 @@ selection, including settings in unused providers.
 An unreadable source, invalid TOML (including duplicate tables), or invalid data in supported
 settings fails the load. Diagnostics omit source values and lines. Local launch warnings redact
 dynamic keys in setting paths, for example `model.<name>.api_backend`. MCP catalog errors give
-the configured file path and a fixed summary. The source file stays unchanged. When `auth.json`
-is in the same directory as `grok.config`, the private home's `auth.json` is a symlink to that
-file. Terret does not read, copy, or log it, and it does not link `mcp_credentials.json`. If that
-file is absent, the link is omitted and a launch with no cached credential still fails closed. An
-inherited `GROK_AUTH_PATH` stays in the child environment and is not opened. Terret clears
-inherited `GROK_CONFIG`, `GROK_CONFIG_PATH`, and `GROK_WORKSPACE_HOME`,
+the configured file path and a fixed summary. The source file stays unchanged. When a regular
+file or symlink named `auth.json` is in the same directory as `grok.config`, the private home's
+`auth.json` is a symlink to that path. Terret does not read, copy, or log it, and it does not link
+`mcp_credentials.json`. Any other directory entry of that name, or a missing one, leaves the link
+out, so a launch with no cached credential still fails closed. An inherited `GROK_AUTH_PATH` stays
+in the child environment and is not opened. Terret clears inherited `GROK_CONFIG`,
+`GROK_CONFIG_PATH`, and `GROK_WORKSPACE_HOME`,
 disables shared daemon mode, and turns off Grok's Claude and Cursor MCP compatibility imports for
 local launches. The private launch home is removed when its process scope closes, including at
 ACP stdio idle expiry. Session history persists under `terret.state/grok-history/` and is available
