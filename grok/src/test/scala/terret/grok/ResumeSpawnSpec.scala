@@ -121,7 +121,7 @@ object ResumeSpawnSpec extends ZIOSpecDefault:
           after.map(_.session).contains(session.id),
           before.map(_.continuation) != after.map(_.continuation),
           refused == Left(TerretError.Sessions(SessionIndexError.Unwritable)),
-          failed.state == SessionState.Ended(TurnOutcome.CheckpointFailed(SessionIndexError.Unwritable)),
+          failed.state == SessionState.Settled(TurnOutcome.CheckpointFailed(SessionIndexError.Unwritable)),
           seen.size == 2,
           stores.size() == 1,
         )
@@ -175,7 +175,7 @@ object ResumeSpawnSpec extends ZIOSpecDefault:
           stores  <- historyDirectories(fixture)
         yield assertTrue(
           ready.nonEmpty,
-          ended.state == SessionState.Ended(TurnOutcome.Cancelled),
+          ended.state == SessionState.Settled(TurnOutcome.Cancelled),
           before.events.map(_.event).contains(Event.TurnFinished(TurnOutcome.Cancelled)),
           resumed == Chunk(Event.Assistant("memory from first turn"), Event.TurnFinished(TurnOutcome.Completed)),
           after.events.map(_.event) == resumed,

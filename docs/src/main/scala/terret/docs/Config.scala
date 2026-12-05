@@ -114,6 +114,7 @@ terret {
     approvalTimeout = 120 seconds
     # file = "/absolute/passkeys.json"
   }
+  # sessions.retireAfter = "7 days"
   supervisor = none
 }
 ```
@@ -126,6 +127,7 @@ terret {
 | `host` | `TERRET_HOST` | `127.0.0.1` | HTTP bind host. |
 | `port` | `TERRET_PORT` | `8080` | HTTP bind port. |
 | `sessionGh.port` | `TERRET_SESSIONGH_PORT` | unset | Loopback port for session GitHub HTTP. Unset means that listener does not start. It is not the main listen port. The host is `127.0.0.1` and is not configurable. |
+| `sessions.retireAfter` | `TERRET_SESSIONS_RETIREAFTER` | `7 days` | How long a session with no run, resume, or gh call may sit before it is retired. `off` disables the sweep. Any other value is a positive finite duration, for example `12 hours`. Invalid values fail startup. A running turn is not retired. Retirement revokes the bearer. Status, export, and follow stay readable. The sweep wakes about once a minute. |
 | `harness` | `TERRET_HARNESS` | `grok` | `grok` or `dsh`. |
 | `command` | `TERRET_COMMAND` | the harness name | An unset command follows the harness. |
 | `profile` | `TERRET_PROFILE` | `headless` on dsh | Belongs to dsh. A profile on grok is rejected. |

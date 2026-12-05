@@ -11,11 +11,11 @@ import terret.Terret
 import terret.activity.{Activity, ActivityEvent, ActivityMemory, ActivityNote}
 import terret.error.TerretError
 import terret.find.{Enable, FindHint, FindResult, ToolRef}
-import terret.github.{Gh, GhAccess}
+import terret.github.{Gh, GhAccess, WorkspaceOrigin}
 import terret.milestone.Milestones
 import terret.permission.{Ceiling, Permission}
 import terret.prompt.Prompt
-import terret.session.{Session, SessionId, SessionIdError, SessionState}
+import terret.session.{Session, SessionClosure, SessionId, SessionIdError}
 import terret.event.Event
 import terret.transcript.Entry
 import terret.git.{WorktreeRemoval, WorktreeRequest}
@@ -128,9 +128,13 @@ private[mcp] object Jobs:
     GhJobs.attach(
       Dispatch(reads)
         .job(open)(prepareOpen(terret, _))
+        .job(listSessions, mark = false)(_ =>
+          ZIO.succeed(Prepared(StepUpRequest(Action.ListSessions, readOnly = true), listed(terret)))
+        )
+        .job(close)(job => forSession(terret, Action.Close, job.session)(session => closeSession(terret, session)))
         .job(run)(job =>
           forSession(terret, Action.Run, job.session)(session =>
-            refuseEnded(session) *> runTurn(terret, session.id, job)
+            requireWork(session) *> terret.touch(session.id) *> runTurn(terret, session.id, job)
           )
         )
         .job(status, mark = false)(job =>
@@ -181,8 +185,9 @@ private[mcp] object Jobs:
       ErrorCase[JobFailure.WorktreeFailed.type](Status.BadGateway),
       ErrorCase[JobFailure.WorktreePruneFailed.type](Status.BadGateway),
       ErrorCase[JobFailure.BadResume.type](Status.BadRequest),
-      ErrorCase[JobFailure.Closed.type](Status.ServiceUnavailable),
-      ErrorCase[JobFailure.Ended](Status.Conflict),
+      ErrorCase[JobFailure.Stopping.type](Status.ServiceUnavailable),
+      ErrorCase[JobFailure.Closed](Status.Forbidden),
+      ErrorCase[JobFailure.Revoked](Status.Forbidden),
       ErrorCase[JobFailure.SessionsUnreadable.type](Status.BadGateway),
       ErrorCase[JobFailure.SessionsUnwritable.type](Status.BadGateway),
       ErrorCase[JobFailure.SessionsMalformed.type](Status.BadGateway),
@@ -206,12 +211,37 @@ private[mcp] object Jobs:
   private val list =
     fallible(Endpoint.get("sessions").out[Chunk[ListedSession]])
       .name("list")
-      .summary("List the sessions this process holds, with the state of each one.")
+      .summary(
+        "List the sessions this process holds. state is the turn. closure is set once the session is shut down, " +
+          "revoked, or retired. origin is the workspace git origin when it can be read."
+      )
       .hints(Hint.ReadOnly, Hint.Idempotent)
+
+  private val listSessions =
+    fallible(Endpoint.post("sessions" / "list").in[ListSessionsJob].out[Chunk[ListedSession]])
+      .name("list_sessions")
+      .summary(
+        "List the sessions this process holds, with turn state, workspace, git origin, created time, " +
+          "last-activity time, and closure. Status, export, and follow still read a closed session. " +
+          "A running turn is not stale."
+      )
+      .hints(Hint.ReadOnly, Hint.Idempotent)
+      .mcp("list_sessions")
+
+  private val closeSummary =
+    "End a session for good. Revoke its GitHub bearer and refuse later run, resume, and gh calls with Closed. " +
+      "Status, export, and follow stay readable. Closing a session that is already closed succeeds."
+
+  private val close =
+    fallible(Endpoint.post("sessions" / "close").in[CloseJob].out[ClosedView])
+      .name("close")
+      .summary(closeSummary)
+      .hints(Hint.Destructive, Hint.Idempotent)
+      .mcp("close")
 
   private val runSummary =
     "Accept a prompt and start the turn. Returns when the turn is running, not when it finishes. " +
-      "The turn keeps going if this call is cancelled. Poll status until the state is Ended, then export for the log. " +
+      "The turn keeps going if this call is cancelled. Poll status until the state is Settled, then export for the log. " +
       "cancel stops the turn."
 
   private val run =
@@ -223,7 +253,7 @@ private[mcp] object Jobs:
   private val status =
     fallible(Endpoint.post("sessions" / "status").in[SessionJob].out[StatusView])
       .name("status")
-      .summary("Return the session state, including the outcome once the turn has ended.")
+      .summary("Return the session state, including the outcome once the turn has settled.")
       .hints(Hint.ReadOnly, Hint.Idempotent)
       .mcp("status")
 
@@ -342,9 +372,21 @@ private[mcp] object Jobs:
       case Enable.DefineServer(server) => WireEnable.DefineServer(server.value)
 
   private def listed(terret: Terret): UIO[Chunk[ListedSession]] =
-    terret.list.map(_.map { session =>
-      ListedSession(session.id.value, WireState.from(session.state), session.workspace.path.toString)
-    })
+    terret.list.flatMap { sessions =>
+      ZIO.foreach(sessions) { session =>
+        WorkspaceOrigin.slug(session.workspace.path).map { origin =>
+          ListedSession(
+            session.id.value,
+            WireState.from(session.state),
+            session.workspace.path.toString,
+            origin,
+            session.createdAt.toString,
+            session.activeAt.toString,
+            session.closure.map(WireClosure.from),
+          )
+        }
+      }
+    }
 
   private def prepareOpen(terret: Terret, job: OpenJob): IO[JobFailure, Prepared[Opened]] =
     job.resume match
@@ -352,7 +394,7 @@ private[mcp] object Jobs:
         for
           id      <- ZIO.fromEither(SessionId.from(raw.trim)).orElseFail(JobFailure.BadResume)
           session <- terret.inspect(id).mapError(resumeFailure)
-          _       <- refuseEnded(session)
+          _       <- requireWork(session)
         yield openPrepared(
           StepUpRequest(
             McpStepUpAction.Open,
@@ -441,18 +483,19 @@ private[mcp] object Jobs:
 
   private def replay(terret: Terret, expected: Session, job: SessionJob): IO[JobFailure, Log] =
     val id = expected.id
-    (for
-      _       <- terret.resumeAuthorized(id, expected)
-      _       <- terret.resume(id).runDrain
-      session <- terret.status(id)
-      page    <- terret.page(id, None)
+    for
+      _       <- requireWork(expected)
+      _       <- terret.touch(id)
+      _       <- terret.resumeAuthorized(id, expected).mapError(JobFailure.from)
+      _       <- terret.resume(id).runDrain.mapError(JobFailure.from)
+      session <- terret.status(id).mapError(JobFailure.from)
+      page    <- terret.page(id, None).mapError(JobFailure.from)
     yield Log(
       job.session,
       page.events.map(entry => WireEvent.from(entry.event)),
       page.cursor,
       WireState.from(session.state),
-    ))
-      .mapError(JobFailure.from)
+    )
 
   private def prepareExport(terret: Terret, job: ExportJob): ZIO[Scope, JobFailure, Prepared[Log]] =
     bounded(job.after) *> positive(job.latest) *>
@@ -460,7 +503,7 @@ private[mcp] object Jobs:
 
   private def exported(terret: Terret, id: SessionId, job: ExportJob): ZIO[Milestones, JobFailure, Log] =
     for
-      // Ended is published after the terminal entry. Read state first so an Ended cursor includes that entry.
+      // Settled is published after the terminal entry. Read state first so a Settled cursor includes that entry.
       session <- terret.status(id).mapError(JobFailure.from)
       page    <- terret.page(id, job.after).mapError(JobFailure.from)
       kept    <- select(page.events, job.milestones.contains(true), job.latest)
@@ -538,10 +581,18 @@ private[mcp] object Jobs:
   private def stop(terret: Terret, id: SessionId, job: SessionJob): IO[JobFailure, Stopped] =
     terret.cancel(id).mapError(JobFailure.from).as(Stopped(job.session))
 
-  private[mcp] def refuseEnded(session: Session): IO[JobFailure, Unit] =
-    session.state match
-      case SessionState.Ended(_)                    => ZIO.fail(JobFailure.Ended(session.id.value))
-      case SessionState.Open | SessionState.Running => ZIO.unit
+  private def closeSession(terret: Terret, session: Session): IO[JobFailure, ClosedView] =
+    terret.close(session.id).mapError(JobFailure.from).map { (closed, closure) =>
+      ClosedView(closed.id.value, WireClosure.from(closure))
+    }
+
+  /** New work is admitted for an open, running, or settled turn. Only a real closure refuses it. */
+  private[mcp] def requireWork(session: Session): IO[JobFailure, Unit] =
+    session.closure match
+      case None                                                   => ZIO.unit
+      case Some(SessionClosure.Revoked)                           => ZIO.fail(JobFailure.Revoked(session.id.value))
+      case Some(SessionClosure.Shutdown | SessionClosure.Retired) =>
+        ZIO.fail(JobFailure.Closed(session.id.value))
 
   private[mcp] def sessionOf(raw: String): IO[JobFailure, SessionId] =
     ZIO.fromEither(SessionId.from(raw)).mapError { case SessionIdError.Empty =>

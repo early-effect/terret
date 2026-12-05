@@ -664,9 +664,18 @@ final class GrokHarness private (
     private def expire(reset: Promise[Nothing, Unit]): UIO[Unit] =
       runtime.serial.withPermit {
         runtime.acp.get.flatMap {
-          case AcpState.Idle(generation, current) if current == reset => closeGeneration(generation, Exit.unit)
-          case _                                                      => ZIO.unit
+          case AcpState.Idle(generation, current) if current == reset =>
+            releaseBinding *> closeGeneration(generation, Exit.unit)
+          case _ => ZIO.unit
         }.uninterruptible
+      }
+
+    /** Idle expiry drops this process's bearer. The Terret session stays settled and the next process mints a new one.
+      */
+    private def releaseBinding: UIO[Unit] =
+      runtime.binding.get.flatMap {
+        case None        => ZIO.unit
+        case Some(bound) => github.revoke(bound.id) *> runtime.binding.set(None)
       }
 
     private def closeGeneration(generation: Generation, exit: Exit[Any, Any]): UIO[Unit] =

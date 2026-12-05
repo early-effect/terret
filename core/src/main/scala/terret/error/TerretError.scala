@@ -3,7 +3,7 @@ package terret.error
 import terret.git.WorktreeError
 import terret.harness.HarnessFailure
 import terret.model.CatalogError
-import terret.session.{SessionId, SessionIndexError}
+import terret.session.{SessionClosure, SessionId, SessionIndexError}
 import terret.workspace.{Workspace, WorkspaceError}
 import zio.Chunk
 
@@ -18,4 +18,5 @@ enum TerretError:
   case Worktree(error: WorktreeError)
   case BadResume
   case Closed
+  case SessionClosed(id: SessionId, closure: SessionClosure)
   case Sessions(error: SessionIndexError)

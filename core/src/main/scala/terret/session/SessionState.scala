@@ -2,8 +2,11 @@ package terret.session
 
 import terret.event.TurnOutcome
 
-/** `Ended` always carries the outcome. A turn with no outcome is still `Running`. */
+/** `Settled` always carries the outcome. A turn with no outcome is still `Running`.
+  *
+  * Settled is not closure. A settled session can take another turn. `SessionClosure` is what ends it.
+  */
 enum SessionState:
   case Open
   case Running
-  case Ended(outcome: TurnOutcome)
+  case Settled(outcome: TurnOutcome)

@@ -4,7 +4,7 @@ import terret.permission.Permission
 import zio.json.ast.Json
 import zio.{Chunk, Random, UIO, ZIO}
 
-import scala.annotation.publicInBinary
+import scala.annotation.{publicInBinary, unused}
 
 /** An unguessable id for the GitHub server declared on one session's ACP connection. */
 opaque type SessionGhId = String
@@ -48,12 +48,13 @@ object SessionGhCredential:
   extension (credential: SessionGhCredential) def value: String = credential
 end SessionGhCredential
 
-/** What a presented bearer is allowed to do. `Ended` is a live credential on a finished session. */
+/** What a presented bearer is allowed to do. A settled turn stays `Live`. Closure and a revoked bearer do not. */
 enum SessionGhAdmission:
   case Live(id: SessionGhId, connection: SessionGhConnection, session: SessionId)
   case Foreign
   case Revoked
-  case Ended(session: SessionId)
+  case Closed(session: SessionId)
+  case Unknown
   case Unavailable
 
 private object SessionGhToken:
@@ -95,6 +96,9 @@ trait SessionGhPort:
   def admit(credential: SessionGhCredential): UIO[SessionGhAdmission]
 
   def revoke(id: SessionGhId): UIO[Unit]
+
+  /** Revoke the bearer bound to `session`, if this process still has one. */
+  def revokeSession(@unused session: SessionId): UIO[Unit] = ZIO.unit
 
   def handle(id: SessionGhId, connection: SessionGhConnection, message: Json): UIO[SessionGhOutcome]
 end SessionGhPort

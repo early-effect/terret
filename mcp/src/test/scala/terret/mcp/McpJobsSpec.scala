@@ -59,6 +59,8 @@ import scala.jdk.CollectionConverters.*
 object McpJobsSpec extends ZIOSpecDefault:
   private val jobs = Set(
     "open",
+    "list_sessions",
+    "close",
     "remove_worktree",
     "run",
     "status",
@@ -108,7 +110,7 @@ object McpJobsSpec extends ZIOSpecDefault:
           yield assertTrue(
             listed.toSet == jobs,
             accepted(ran) == Right(RunAccepted(opened.session, WireState.Running)),
-            ended.state == WireState.Ended(WireOutcome.Completed),
+            ended.state == WireState.Settled(WireOutcome.Completed),
             log(exported) == Right(Log(opened.session, Chunk(WireEvent.Assistant("hello"), finished), Some(1), done)),
             log(exported) == log(resumed),
             prompts == 1,
@@ -116,7 +118,7 @@ object McpJobsSpec extends ZIOSpecDefault:
         }
       yield out
     },
-    test("a second run is busy while the turn runs, and a run after it ends is refused") {
+    test("a second run is busy while the turn runs, and a settled session takes another") {
       for
         started <- Ref.make(0)
         hold    <- Promise.make[Nothing, Unit]
@@ -132,15 +134,16 @@ object McpJobsSpec extends ZIOSpecDefault:
             _       <- hold.succeed(())
             ended   <- host.untilEnded(opened.session)
             again   <- host.call("run", RunJob(opened.session, "next"))
+            _       <- started.get.repeatUntil(_ == 2)
             stopped <- memory.cancelled
             count   <- started.get
           yield assertTrue(
             accepted(ran) == Right(RunAccepted(opened.session, WireState.Running)),
             failure(busy) == Right(JobFailure.Busy(opened.session)),
-            ended.state == WireState.Ended(WireOutcome.Cancelled),
-            failure(again) == Right(JobFailure.Ended(opened.session)),
+            ended.state == WireState.Settled(WireOutcome.Cancelled),
+            accepted(again) == Right(RunAccepted(opened.session, WireState.Running)),
             stopped.length == 1,
-            count == 1,
+            count == 2,
           )
         }
       yield out
@@ -166,7 +169,7 @@ object McpJobsSpec extends ZIOSpecDefault:
             accepted(ran) == Right(RunAccepted(opened.session, WireState.Running)),
             mid.isEmpty,
             asStatus(running) == Right(StatusView(opened.session, WireState.Running)),
-            ended.state == WireState.Ended(WireOutcome.Completed),
+            ended.state == WireState.Settled(WireOutcome.Completed),
             log(exported) == Right(
               Log(opened.session, Chunk(WireEvent.Assistant("stay"), finished), Some(1), done)
             ),
@@ -234,13 +237,14 @@ object McpJobsSpec extends ZIOSpecDefault:
         )
       }
     },
-    test("work that starts on an ended session is refused, and status and export stay open") {
-      hosted(Script.echo, access = GhAccess(Set(GhGrant.Read, GhGrant.Write))) { (_, host) =>
+    test("a settled session takes another run and a resume, and close is what ends it") {
+      hosted(Script.echo) { (_, host) =>
         for
           opened   <- host.open
           _        <- host.call("run", RunJob(opened.session, "hello"))
-          _        <- host.untilEnded(opened.session)
+          settled  <- host.untilEnded(opened.session)
           again    <- host.call("run", RunJob(opened.session, "again"))
+          _        <- host.untilEnded(opened.session)
           listed   <- host.call("gh_pr_list", GhPrListJob(opened.session, 10, GhPrState.Open))
           pushed   <- host.call("gh_push", GhPushJob(opened.session))
           status   <- host.call("status", SessionJob(opened.session))
@@ -249,13 +253,29 @@ object McpJobsSpec extends ZIOSpecDefault:
             "open",
             OpenJob("/work", Chunk(Permission.ReadWorkspace), resume = Some(opened.session)),
           )
+          rows   <- host.call("list_sessions", ListSessionsJob())
+          closed <- host.call("close", CloseJob(opened.session))
+          after  <- host.call("run", RunJob(opened.session, "no"))
+          still  <- host.call("status", SessionJob(opened.session))
+          kept   <- host.call("export", SessionJob(opened.session))
         yield assertTrue(
-          failure(again) == Right(JobFailure.Ended(opened.session)),
-          failure(listed) == Right(JobFailure.Ended(opened.session)),
-          failure(pushed) == Right(JobFailure.Ended(opened.session)),
-          failure(resumed) == Right(JobFailure.Ended(opened.session)),
+          settled.state == done,
+          accepted(again) == Right(RunAccepted(opened.session, WireState.Running)),
+          failure(listed) == Right(
+            JobFailure.GhDenied("read", "pr list", "pr list needs a gh read grant in terret.gh")
+          ),
+          failure(pushed) == Right(
+            JobFailure.GhDenied("write", "push", "push needs a gh write grant in terret.gh")
+          ),
           asStatus(status).exists(_.state == done),
           log(exported).exists(_.state == done),
+          resumed.result.toJson.contains(opened.session),
+          rows.result.toJson.contains(opened.session),
+          rows.result.toJson.contains("/work"),
+          closed.result.toJson.contains("Shutdown"),
+          failure(after) == Right(JobFailure.Closed(opened.session)),
+          asStatus(still).exists(_.state == done),
+          log(kept).exists(found => found.state == done && found.events.nonEmpty),
         )
       }
     },
@@ -691,7 +711,7 @@ object McpJobsSpec extends ZIOSpecDefault:
 
   private val finished: WireEvent = WireEvent.TurnFinished(WireOutcome.Completed)
 
-  private val done: WireState = WireState.Ended(WireOutcome.Completed)
+  private val done: WireState = WireState.Settled(WireOutcome.Completed)
 
   private val readCall =
     terret.event.ToolCall(terret.event.CallId("c1"), terret.event.ToolName("read"), Json.Str("body"))
@@ -1166,7 +1186,7 @@ object McpJobsSpec extends ZIOSpecDefault:
 
   private def terminal(status: StatusView): Boolean =
     status.state match
-      case WireState.Ended(_)                 => true
+      case WireState.Settled(_)               => true
       case WireState.Open | WireState.Running => false
 
   private def toolNames(body: Json.Obj): Chunk[String] =
