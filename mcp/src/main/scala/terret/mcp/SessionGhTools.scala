@@ -82,7 +82,7 @@ private[mcp] enum SessionTool:
     case IssueComment => SessionGhJson.obj("number" -> SessionGhJson.integer, "body" -> SessionGhJson.string)("number", "body")
     case Push         => SessionGhJson.obj()()
 
-  def decode(args: Json): Either[String, SessionCall] = this match
+  def decode(args: Json): Either[SessionArg, SessionCall] = this match
     case PrList =>
       for
         map   <- SessionGhJson.fields(args, Set("limit", "state"))
@@ -156,6 +156,18 @@ private[mcp] enum SessionCall:
   case Op(op: GhOp)
   case Push
 
+/** A tool argument that does not match the schema. Text is rendered at the RPC boundary. */
+private[mcp] enum SessionArg:
+  case NotObject
+  case BoundSession
+  case Unexpected(name: String)
+  case Duplicate(name: String)
+  case Missing(name: String)
+  case Empty(name: String)
+  case NotString(name: String)
+  case NotInteger(name: String)
+  case NotAllowed(name: String)
+
 private[mcp] object SessionGhJson:
   val integer: Json = Json.Obj("type" -> Json.Str("integer"))
   val string: Json  = Json.Obj("type" -> Json.Str("string"))
@@ -171,46 +183,46 @@ private[mcp] object SessionGhJson:
       "additionalProperties" -> Json.Bool(false),
     )
 
-  def fields(json: Json, allowed: Set[String]): Either[String, Map[String, Json]] =
+  def fields(json: Json, allowed: Set[String]): Either[SessionArg, Map[String, Json]] =
     json match
       case obj: Json.Obj =>
-        obj.fields.foldLeft[Either[String, Map[String, Json]]](Right(Map.empty)) { (acc, field) =>
+        obj.fields.foldLeft[Either[SessionArg, Map[String, Json]]](Right(Map.empty)) { (acc, field) =>
           acc.flatMap { got =>
             val (key, value) = field
-            if key == "session" then Left("session is bound to this server and is not a tool argument")
-            else if !allowed.contains(key) then Left(s"unexpected argument $key")
-            else if got.contains(key) then Left(s"duplicate argument $key")
+            if key == "session" then Left(SessionArg.BoundSession)
+            else if !allowed.contains(key) then Left(SessionArg.Unexpected(key))
+            else if got.contains(key) then Left(SessionArg.Duplicate(key))
             else Right(got.updated(key, value))
           }
         }
-      case _ => Left("arguments must be an object")
+      case _ => Left(SessionArg.NotObject)
 
-  def required(map: Map[String, Json], key: String): Either[String, Json] =
-    map.get(key).toRight(s"$key is required")
+  def required(map: Map[String, Json], key: String): Either[SessionArg, Json] =
+    map.get(key).toRight(SessionArg.Missing(key))
 
-  def optional(map: Map[String, Json], key: String): Either[String, Option[String]] =
+  def optional(map: Map[String, Json], key: String): Either[SessionArg, Option[String]] =
     map.get(key) match
       case None        => Right(None)
       case Some(value) => text(value, key).map(Some(_))
 
-  def int(json: Json, key: String): Either[String, Int] =
+  def int(json: Json, key: String): Either[SessionArg, Int] =
     whole(json, key).flatMap { number =>
-      if number.isValidInt then Right(number.toInt) else Left(s"$key is not an integer")
+      if number.isValidInt then Right(number.toInt) else Left(SessionArg.NotInteger(key))
     }
 
-  def long(json: Json, key: String): Either[String, Long] =
+  def long(json: Json, key: String): Either[SessionArg, Long] =
     whole(json, key).flatMap { number =>
-      if number.isValidLong then Right(number.toLong) else Left(s"$key is not an integer")
+      if number.isValidLong then Right(number.toLong) else Left(SessionArg.NotInteger(key))
     }
 
-  def text(json: Json, key: String): Either[String, String] =
+  def text(json: Json, key: String): Either[SessionArg, String] =
     json match
       case Json.Str(value) if value.nonEmpty => Right(value)
-      case Json.Str(_)                       => Left(s"$key is empty")
-      case _                                  => Left(s"$key is not a string")
+      case Json.Str(_)                       => Left(SessionArg.Empty(key))
+      case _                                  => Left(SessionArg.NotString(key))
 
-  def oneOf[A](json: Json, key: String, parse: String => Option[A]): Either[String, A] =
-    text(json, key).flatMap(value => parse(value).toRight(s"$key is not allowed"))
+  def oneOf[A](json: Json, key: String, parse: String => Option[A]): Either[SessionArg, A] =
+    text(json, key).flatMap(value => parse(value).toRight(SessionArg.NotAllowed(key)))
 
   def pull(name: String): Option[PrState] = name match
     case "Open"   => Some(PrState.Open)
@@ -234,9 +246,8 @@ private[mcp] object SessionGhJson:
   private def enumerated(values: String*): Json =
     Json.Obj("type" -> Json.Str("string"), "enum" -> Json.Arr(values.map(Json.Str(_))*))
 
-  private def whole(json: Json, key: String): Either[String, BigDecimal] =
+  private def whole(json: Json, key: String): Either[SessionArg, BigDecimal] =
     json match
       case Json.Num(number) if number.scale <= 0 => Right(number)
-      case Json.Num(_)                           => Left(s"$key is not an integer")
-      case _                                      => Left(s"$key is not an integer")
+      case _                                      => Left(SessionArg.NotInteger(key))
 end SessionGhJson

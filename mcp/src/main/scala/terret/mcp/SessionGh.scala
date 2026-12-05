@@ -110,23 +110,16 @@ object SessionGh:
             }
       }
 
-    private def run(live: Installed, bound: Bound)(tool: SessionTool, args: Json): IO[String, String] =
+    private def run(live: Installed, bound: Bound)(tool: SessionTool, args: Json): IO[SessionFailure, String] =
       tool.decode(args) match
-        case Left(message) => ZIO.fail(message)
+        case Left(error) => ZIO.fail(SessionFailure.Argument(error))
         case Right(SessionCall.Push) =>
-          GhJobs.executePush(live.terret, live.gh, bound.grants, bound.session.value).mapBoth(explain, _.text)
+          GhJobs
+            .executePush(live.terret, live.gh, bound.grants, bound.session.value)
+            .mapBoth(SessionFailure.Job(_), _.text)
         case Right(SessionCall.Op(op)) =>
           GhJobs
             .execute(live.terret, live.gh, bound.grants, tool.action, bound.session.value, op)
-            .mapBoth(explain, _.text)
-
-    private def explain(failure: JobFailure): String = failure match
-      case JobFailure.GhDenied(_, _, message) => message
-      case JobFailure.GhRejected(_, message)  => message
-      case JobFailure.GhFailed(code, detail)   => if detail.isEmpty then s"gh exited $code" else detail
-      case JobFailure.GhUnavailable            => "gh is unavailable"
-      case JobFailure.GhTooLarge               => "gh output was too large"
-      case JobFailure.UnknownSession(_)        => "unknown or revoked session"
-      case other                               => s"GitHub job failed (${other.productPrefix})"
+            .mapBoth(SessionFailure.Job(_), _.text)
   end Live
 end SessionGh

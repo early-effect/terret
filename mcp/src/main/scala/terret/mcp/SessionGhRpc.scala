@@ -5,11 +5,16 @@ import terret.session.SessionGhPort
 import zio.json.ast.Json
 import zio.{Chunk, IO, UIO, ZIO}
 
+/** A session tool failed before it could return text. Rendered only by `SessionGhRpc`. */
+private[mcp] enum SessionFailure:
+  case Argument(error: SessionArg)
+  case Job(failure: JobFailure)
+
 /** MCP JSON-RPC for the session GitHub server. Tool failures are results with `isError`. */
 private[mcp] object SessionGhRpc:
   private val Protocol = "2024-11-05"
 
-  def answer(message: Json, granted: Set[GhGrant], call: (SessionTool, Json) => IO[String, String]): UIO[Json] =
+  def answer(message: Json, granted: Set[GhGrant], call: (SessionTool, Json) => IO[SessionFailure, String]): UIO[Json] =
     message match
       case obj: Json.Obj =>
         val id     = field(obj, "id").filter(_ != Json.Null)
@@ -29,7 +34,7 @@ private[mcp] object SessionGhRpc:
       id: Option[Json],
       params: Json,
       granted: Set[GhGrant],
-      call: (SessionTool, Json) => IO[String, String],
+      call: (SessionTool, Json) => IO[SessionFailure, String],
   ): UIO[Json] =
     params match
       case obj: Json.Obj =>
@@ -42,7 +47,10 @@ private[mcp] object SessionGhRpc:
                 ZIO.succeed(toolResult(id, s"${tool.wire} needs GitHub ${tool.grant.name} on this session", failed = true))
               case Some(tool) =>
                 val args = field(obj, "arguments").getOrElse(Json.Obj())
-                call(tool, args).fold(error => toolResult(id, error, failed = true), text => toolResult(id, text, failed = false))
+                call(tool, args).fold(
+                  failure => toolResult(id, describe(failure), failed = true),
+                  text => toolResult(id, text, failed = false),
+                )
       case _ => ZIO.succeed(fail(id, -32602, "tools/call parameters must be an object"))
 
   private def listed(granted: Set[GhGrant]): Json =
@@ -97,4 +105,112 @@ private[mcp] object SessionGhRpc:
 
   private def field(obj: Json.Obj, name: String): Option[Json] =
     obj.fields.collectFirst { case (key, value) if key == name => value }
+
+  private def describe(failure: SessionFailure): String = failure match
+    case SessionFailure.Argument(error) => argument(error)
+    case SessionFailure.Job(failure)    => job(failure)
+
+  private def argument(error: SessionArg): String = error match
+    case SessionArg.NotObject        => "arguments must be an object"
+    case SessionArg.BoundSession     => "session is bound to this server and is not a tool argument"
+    case SessionArg.Unexpected(name) => s"unexpected argument $name"
+    case SessionArg.Duplicate(name)  => s"duplicate argument $name"
+    case SessionArg.Missing(name)    => s"$name is required"
+    case SessionArg.Empty(name)      => s"$name is empty"
+    case SessionArg.NotString(name)  => s"$name is not a string"
+    case SessionArg.NotInteger(name) => s"$name is not an integer"
+    case SessionArg.NotAllowed(name) => s"$name is not allowed"
+
+  private def job(failure: JobFailure): String = failure match
+    case JobFailure.WorkspaceDenied(workspace, root)     => s"$workspace is outside $root"
+    case JobFailure.WorkspaceInvalid(problem)            => workspaceProblem(problem)
+    case JobFailure.UnknownSession(_)                    => "unknown or revoked session"
+    case JobFailure.Busy(id)                             => s"session $id is busy"
+    case JobFailure.EmptySession                         => "session id is empty"
+    case JobFailure.BadCursor                            => "cursor is not valid"
+    case JobFailure.BadLatest                            => "latest is not valid"
+    case JobFailure.Harness(failure)                     => harness(failure)
+    case JobFailure.UnknownModel(name, known)            =>
+      val listed = known.mkString(", ")
+      if listed.isEmpty then s"unknown model $name" else s"unknown model $name; known: $listed"
+    case JobFailure.ModelsUnreadable(path)               => s"model catalog is unreadable ($path)"
+    case JobFailure.ModelsMalformed(path, diagnostic)    => s"model catalog is malformed ($path): $diagnostic"
+    case JobFailure.EmptyQuery                           => "query is empty"
+    case JobFailure.BadLimit                             => "limit is not valid"
+    case JobFailure.NotCallable                          => "that tool cannot be called"
+    case JobFailure.NotGranted(server, tool)             => s"$server $tool is not granted"
+    case JobFailure.UnknownServer(server)                => s"unknown server $server"
+    case JobFailure.BadArguments                         => "arguments are not valid"
+    case JobFailure.BadTool                              => "unknown tool"
+    case JobFailure.ToolUnavailable(detail)              => detail
+    case JobFailure.GhDenied(_, _, message)              => message
+    case JobFailure.GhRejected(_, message)               => message
+    case JobFailure.GhFailed(code, detail)               => if detail.isEmpty then s"gh exited $code" else detail
+    case JobFailure.GhUnavailable                        => "gh is unavailable"
+    case JobFailure.GhTooLarge                           => "gh output was too large"
+    case JobFailure.WorktreeRefused(problem)             => worktree(problem)
+    case JobFailure.WorktreeFailed                       => "worktree command failed"
+    case JobFailure.WorktreePruneFailed                  => "worktree prune failed"
+    case JobFailure.BadResume                            => "session cannot be resumed"
+    case JobFailure.Closed                               => "terret is closed"
+    case JobFailure.SessionsUnreadable                   => "session index is unreadable"
+    case JobFailure.SessionsUnwritable                   => "session index is unwritable"
+    case JobFailure.SessionsMalformed                    => "session index is malformed"
+
+  private def workspaceProblem(problem: WorkspaceProblem): String = problem match
+    case WorkspaceProblem.Empty         => "workspace is empty"
+    case WorkspaceProblem.Relative(raw) => s"workspace is relative ($raw)"
+    case WorkspaceProblem.Invalid(raw)  => s"workspace is invalid ($raw)"
+
+  private def harness(failure: WireFailure): String = failure match
+    case WireFailure.UnknownSession(_)    => "unknown or revoked session"
+    case WireFailure.Cancelled            => "the turn was cancelled"
+    case WireFailure.Exited(code)         => s"the harness exited $code"
+    case WireFailure.Protocol(fault)      => protocol(fault)
+    case WireFailure.BadResume            => "session cannot be resumed"
+    case WireFailure.Unsupported(feature) => s"${featureName(feature)} is not supported"
+    case WireFailure.SessionsUnreadable   => "session index is unreadable"
+    case WireFailure.SessionsUnwritable   => "session index is unwritable"
+    case WireFailure.SessionsMalformed    => "session index is malformed"
+
+  private def protocol(fault: WireFault): String = fault match
+    case WireFault.Malformed                  => "the harness sent a malformed message"
+    case WireFault.Adapter(message)           => message
+    case WireFault.Rejected(_, message, _)    => message
+    case WireFault.RestoreRejected(_, message, _) => message
+    case WireFault.Incomplete                 => "the harness closed early"
+    case WireFault.Refused                    => "the harness refused the turn"
+    case WireFault.PermissionDenied           => "the harness denied permission"
+    case WireFault.TimedOut(phase)            => s"the harness timed out during $phase"
+
+  private def featureName(feature: WireHarnessFeature): String = feature match
+    case WireHarnessFeature.RestrictedExecution => "restricted execution"
+    case WireHarnessFeature.ModelSelection      => "model selection"
+    case WireHarnessFeature.ToolSelection       => "tool selection"
+    case WireHarnessFeature.Continuation        => "continuation"
+    case WireHarnessFeature.HistoryReplay       => "history replay"
+
+  private def worktree(problem: WireWorktree): String = problem match
+    case WireWorktree.NoRoot            => "no worktree root is configured"
+    case WireWorktree.NotRepository     => "the path is not a repository"
+    case WireWorktree.BadBranch         => "the branch is not a ref"
+    case WireWorktree.BadBase           => "the base is not a ref"
+    case WireWorktree.Protected         => "that branch is protected"
+    case WireWorktree.Occupied          => "that worktree path is occupied"
+    case WireWorktree.BranchTaken       => "that branch already has a worktree"
+    case WireWorktree.Escaped           => "the worktree path leaves the root"
+    case WireWorktree.MissingBase       => "the base commit is missing"
+    case WireWorktree.Detached          => "the repository is detached"
+    case WireWorktree.Failed            => "the worktree command failed"
+    case WireWorktree.InvalidRoot       => "the worktree root is invalid"
+    case WireWorktree.NotManaged        => "the checkout is not managed"
+    case WireWorktree.WrongRepository   => "the checkout belongs to another repository"
+    case WireWorktree.MainWorktree      => "the main worktree cannot be removed"
+    case WireWorktree.NestedCheckout    => "a nested checkout is in the way"
+    case WireWorktree.AddIncomplete     => "the worktree add did not finish"
+    case WireWorktree.Dirty             => "the worktree is dirty"
+    case WireWorktree.Locked            => "the worktree is locked"
+    case WireWorktree.UnsafeGitConfig   => "the git config is not safe to use"
+    case WireWorktree.InUse             => "the worktree is in use"
+    case WireWorktree.RetirementFailed  => "the worktree could not be retired"
 end SessionGhRpc
