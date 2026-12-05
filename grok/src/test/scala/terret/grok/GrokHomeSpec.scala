@@ -6,7 +6,7 @@ import zio.test.Assertion.{anything, isLeft, isSubtype}
 import zio.{Random, Scope, UIO, ZIO}
 
 import java.nio.file.attribute.PosixFilePermissions
-import java.nio.file.{Files, Path}
+import java.nio.file.{Files, LinkOption, Path}
 import java.util.UUID
 
 object GrokHomeSpec extends ZIOSpecDefault:
@@ -29,6 +29,51 @@ object GrokHomeSpec extends ZIOSpecDefault:
             }
           }
         yield results.reduceOption(_ && _).getOrElse(assertTrue(false))
+      }
+    },
+    test("auth.json beside the source is a symlink and ambient mcp_servers stay out of the home") {
+      ZIO.scoped {
+        for
+          root <- scratch
+          source = root.resolve("config.toml")
+          auth   = root.resolve("auth.json")
+          home   = GrokHome.live(source, root.resolve("state"))
+          _ <- ZIO.attemptBlocking {
+            Files.writeString(source, ambientInline + "\n" + sourceConfig)
+            Files.writeString(auth, "fixture-credential")
+          }.orDie
+          history  <- home.reserve
+          prepared <- home.open(history.history)
+          observed <- ZIO.attemptBlocking {
+            val link   = prepared.path.resolve("auth.json")
+            val target = Option.when(Files.isSymbolicLink(link))(Files.readSymbolicLink(link))
+            val config = Files.readString(prepared.path.resolve("config.toml"))
+            (target, Files.exists(auth), config)
+          }.orDie
+          (target, sourceRemains, config) = observed
+        yield assertTrue(
+          target.contains(auth.toAbsolutePath),
+          sourceRemains,
+          !config.contains("mcp_servers"),
+        )
+      }
+    },
+    test("a missing auth.json leaves no credential link and still drops mcp_servers") {
+      ZIO.scoped {
+        for
+          root <- scratch
+          source = root.resolve("config.toml")
+          home   = GrokHome.live(source, root.resolve("state"))
+          _        <- ZIO.attemptBlocking(Files.writeString(source, ambientInline + "\n" + sourceConfig)).orDie
+          history  <- home.reserve
+          prepared <- home.open(history.history)
+          observed <- ZIO.attemptBlocking {
+            val link   = prepared.path.resolve("auth.json")
+            val config = Files.readString(prepared.path.resolve("config.toml"))
+            (!Files.exists(link, LinkOption.NOFOLLOW_LINKS), config)
+          }.orDie
+          (absent, config) = observed
+        yield assertTrue(absent, !config.contains("mcp_servers"))
       }
     },
     test("invalid TOML and duplicate ignored tables fail before allocating the home state") {
