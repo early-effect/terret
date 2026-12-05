@@ -146,15 +146,17 @@ read.
 - A missing grant is `GhDenied` and names that grant, for example `pr list needs a gh read grant in
   terret.gh`.
 
-A harness session can use the same operations with no `session` argument. Terret declares them on
-that session's ACP connection under the server name `terret-github`, and only on a same-pipe
-transport the agent advertised (`mcp/message`, or Grok's `x.ai/mcp/sdk_call`). The server id is
-unguessable, it is sent again on `session/load`, and it is revoked when the session ends. The
-session sees a tool only where `open.allow` (`GitHubRead` or `GitHubWrite`) and `terret.gh` both
-allow it. `write` still does not include `read`. Host jobs stay gated only by `terret.gh` and
-still take a session id. `gh` runs on terret's side. dsh does not declare this server. An agent
-that advertises neither same-pipe transport fails the open when the intersection is non-empty.
-There is no HTTP or stdio fallback.
+A harness session can use the same operations with no `session` argument. Terret declares them
+under the server name `terret-github`. A same-pipe transport the agent advertised is used first
+(`mcp/message`, then Grok's `x.ai/mcp/sdk_call`), because it needs no listener. Otherwise the
+declaration is streamable HTTP on `terret.sessionGh.port`, with one `Authorization: Bearer` header.
+The bearer is unguessable, one per session, sent again on `session/load`, and revoked when the
+session ends. It is not a command environment, a file, or a session-home value. Legacy SSE without
+streamable HTTP fails the open and is not a third server. The session sees a tool only where
+`open.allow` (`GitHubRead` or `GitHubWrite`) and `terret.gh` both allow it. `write` still does not
+include `read`. Host jobs stay gated only by `terret.gh` and still take a session id. `run`, a gh
+job, and `open` with `resume` refuse a session in `Ended`. `status`, `export`, and `follow` do
+not. `gh` runs on terret's side. dsh does not declare this server.
 
 | Tool | Grant | Role |
 | --- | --- | --- |

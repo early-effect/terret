@@ -33,6 +33,7 @@ final class GrokHarness private (
     homes: GrokHome,
     github: SessionGhPort,
     dirs: ManagedDirs,
+    sessionGhUrl: Option[String],
 ) extends Harness:
   import GrokHarness.*
   import GrokContinuation.{Context, Delivery}
@@ -269,13 +270,24 @@ final class GrokHarness private (
       attached   <- bound match
         case None         => ZIO.none
         case Some(server) =>
-          AcpMcp.choose(advertised) match
-            case None =>
-              github.revoke(server) *> ZIO.fail(rejected(AcpMcp.missing(advertised)))
-            case Some(transport) =>
-              val next = AcpMcp.Attachment(server, connection, transport)
-              runtime.resources.addFinalizer(github.revoke(server)) *> runtime.binding.set(Some(next)).as(Some(next))
+          declared(server, connection, advertised).foldZIO(
+            error => github.revoke(server) *> ZIO.fail(error),
+            next =>
+              runtime.resources.addFinalizer(github.revoke(server)) *> runtime.binding.set(Some(next)).as(Some(next)),
+          )
     yield attached
+
+  private def declared(
+      server: terret.session.SessionGhId,
+      connection: SessionGhConnection,
+      advertised: AcpMcp.Advertised,
+  ): IO[HarnessFailure, AcpMcp.Attachment] =
+    AcpMcp.choose(advertised) match
+      case Left(message)    => ZIO.fail(rejected(message))
+      case Right(transport) =>
+        httpGrant(server, transport).map { grant =>
+          AcpMcp.Attachment(server, connection, transport, grant)
+        }
 
   private def renew(
       runtime: Runtime,
@@ -283,15 +295,33 @@ final class GrokHarness private (
       advertised: AcpMcp.Advertised,
   ): IO[HarnessFailure, Option[AcpMcp.Attachment]] =
     AcpMcp.choose(advertised) match
-      case None            => ZIO.fail(rejected(AcpMcp.missing(advertised)))
-      case Some(transport) =>
+      case Left(message)                                        => ZIO.fail(rejected(message))
+      case Right(AcpMcp.Transport.Http) if sessionGhUrl.isEmpty =>
+        ZIO.fail(rejected(AcpMcp.listenerMissing))
+      case Right(transport) =>
         for
           connection <- SessionGhConnection.mint
           adopted    <- github.adopt(current.id, connection)
           _          <- ZIO.fail(rejected("GitHub server is no longer bound to this session")).unless(adopted)
-          next = current.copy(connection = connection, transport = transport)
+          grant      <- httpGrant(current.id, transport)
+          next = current.copy(connection = connection, transport = transport, http = grant)
           _ <- runtime.binding.set(Some(next))
         yield Some(next)
+
+  private def httpGrant(
+      server: terret.session.SessionGhId,
+      transport: AcpMcp.Transport,
+  ): IO[HarnessFailure, Option[AcpMcp.HttpGrant]] =
+    transport match
+      case AcpMcp.Transport.Http =>
+        sessionGhUrl match
+          case None      => ZIO.fail(rejected(AcpMcp.listenerMissing))
+          case Some(url) =>
+            github.issue(server).flatMap {
+              case None             => ZIO.fail(rejected("GitHub server is no longer bound to this session"))
+              case Some(credential) => ZIO.succeed(Some(AcpMcp.HttpGrant(url, credential)))
+            }
+      case AcpMcp.Transport.Official | AcpMcp.Transport.Sdk => ZIO.none
 
   private def declared(params: Json, attachment: Option[AcpMcp.Attachment]): IO[HarnessFailure, Json] =
     ZIO.fromEither(AcpMcp.install(params, attachment)).mapError(rejected)
@@ -784,6 +814,7 @@ object GrokHarness:
       budget: CommandBudget = CommandBudget.default,
       homes: GrokHome,
       github: SessionGhPort = SessionGhPort.closed,
+      sessionGhUrl: Option[String] = None,
   ): UIO[GrokHarness] =
     build(
       config,
@@ -799,6 +830,7 @@ object GrokHarness:
       budget,
       homes,
       github,
+      sessionGhUrl,
     )
 
   private[grok] def build(
@@ -815,6 +847,7 @@ object GrokHarness:
       budget: CommandBudget = CommandBudget.default,
       homes: GrokHome,
       github: SessionGhPort = SessionGhPort.closed,
+      sessionGhUrl: Option[String] = None,
   ): UIO[GrokHarness] =
     ManagedDirs.make.map { dirs =>
       GrokHarness(
@@ -826,6 +859,7 @@ object GrokHarness:
         homes,
         github,
         dirs,
+        sessionGhUrl,
       )
     }
 
@@ -839,6 +873,8 @@ object GrokHarness:
       root: Option[Workspace] = None,
       budget: CommandBudget = CommandBudget.default,
       worktreeRoot: Option[Path] = None,
+      sessionGhUrl: Option[String] = None,
+      closedPorts: Chunk[Int] = Chunk.empty,
   ): ZLayer[Scope & GrokHome & Spawner & SessionGhPort, SandboxError, Harness] =
     val services = ZLayer.succeed(config) ++ ZLayer.service[Spawner]
     (services ++ (services >>> AcpOpen.layer) ++ ZLayer.service[GrokHome]) >>> ZLayer.scoped {
@@ -852,7 +888,14 @@ object GrokHarness:
           config,
           spawner,
           acp,
-          SessionSandboxes.fresh(FileRoots.home, root.map(_.path), denials, budget, worktreeRoot = worktreeRoot),
+          SessionSandboxes.fresh(
+            FileRoots.home,
+            root.map(_.path),
+            denials,
+            budget,
+            worktreeRoot = worktreeRoot,
+            closedPorts = closedPorts,
+          ),
           writeRoots,
           mcp,
           catalog,
@@ -861,6 +904,7 @@ object GrokHarness:
           budget = budget,
           homes = homes,
           github = github,
+          sessionGhUrl = sessionGhUrl,
         )
       yield harness: Harness
     }

@@ -3,7 +3,16 @@ package terret.mcp
 import terret.Terret
 import terret.github.{Gh, GhAccess, GhGrant}
 import terret.permission.Permission
-import terret.session.{SessionGhConnection, SessionGhId, SessionGhOutcome, SessionGhPort, SessionId}
+import terret.session.{
+  SessionGhAdmission,
+  SessionGhConnection,
+  SessionGhCredential,
+  SessionGhId,
+  SessionGhOutcome,
+  SessionGhPort,
+  SessionId,
+  SessionState,
+}
 import zio.json.ast.Json
 import zio.{IO, Ref, UIO, ZIO}
 
@@ -31,6 +40,12 @@ object SessionGh:
     def adopt(id: SessionGhId, connection: SessionGhConnection): UIO[Boolean] =
       ZIO.succeed(false)
 
+    def issue(id: SessionGhId): UIO[Option[SessionGhCredential]] =
+      ZIO.none
+
+    def admit(credential: SessionGhCredential): UIO[SessionGhAdmission] =
+      ZIO.succeed(SessionGhAdmission.Unavailable)
+
     def revoke(id: SessionGhId): UIO[Unit] =
       ZIO.unit
 
@@ -45,12 +60,22 @@ object SessionGh:
 
   private final case class Installed(terret: Terret, gh: Gh, access: GhAccess)
 
-  private final case class Bound(session: SessionId, connection: SessionGhConnection, grants: GhAccess)
+  private final case class Bound(
+      session: SessionId,
+      connection: SessionGhConnection,
+      grants: GhAccess,
+      credential: Option[SessionGhCredential],
+  )
 
-  private final case class Table(byId: Map[SessionGhId, Bound], bySession: Map[SessionId, SessionGhId])
+  private final case class Table(
+      byId: Map[SessionGhId, Bound],
+      bySession: Map[SessionId, SessionGhId],
+      byCredential: Map[SessionGhCredential, SessionGhId],
+      revoked: Set[SessionGhCredential],
+  )
 
   private object Table:
-    val empty: Table = Table(Map.empty, Map.empty)
+    val empty: Table = Table(Map.empty, Map.empty, Map.empty, Set.empty)
 
   private final class Live(installed: Ref[Option[Installed]], table: Ref[Table]) extends SessionGh:
     def install(terret: Terret, gh: Gh, access: GhAccess): UIO[Unit] =
@@ -68,7 +93,7 @@ object SessionGh:
             case None if grants == GhAccess.empty =>
               (None, current)
             case None =>
-              val bound = Bound(session, connection, grants)
+              val bound = Bound(session, connection, grants, None)
               val next  = current.copy(
                 byId = current.byId.updated(fresh, bound),
                 bySession = current.bySession.updated(session, fresh),
@@ -76,6 +101,50 @@ object SessionGh:
               (Some(fresh), next)
         }
       yield chosen
+
+    def issue(id: SessionGhId): UIO[Option[SessionGhCredential]] =
+      SessionGhCredential.mint.flatMap { fresh =>
+        table.modify { current =>
+          current.byId.get(id) match
+            case None        => (None, current)
+            case Some(bound) =>
+              bound.credential match
+                case Some(existing) => (Some(existing), current)
+                case None           =>
+                  val next = bound.copy(credential = Some(fresh))
+                  (
+                    Some(fresh),
+                    current.copy(
+                      byId = current.byId.updated(id, next),
+                      byCredential = current.byCredential.updated(fresh, id),
+                    ),
+                  )
+        }
+      }
+
+    def admit(credential: SessionGhCredential): UIO[SessionGhAdmission] =
+      table.get.flatMap { current =>
+        if current.revoked.contains(credential) then ZIO.succeed(SessionGhAdmission.Revoked)
+        else
+          current.byCredential.get(credential) match
+            case None     => ZIO.succeed(SessionGhAdmission.Foreign)
+            case Some(id) =>
+              current.byId.get(id) match
+                case None        => ZIO.succeed(SessionGhAdmission.Revoked)
+                case Some(bound) =>
+                  installed.get.flatMap {
+                    case None       => ZIO.succeed(SessionGhAdmission.Unavailable)
+                    case Some(live) =>
+                      live.terret.status(bound.session).either.map {
+                        case Right(session) =>
+                          session.state match
+                            case SessionState.Ended(_)                    => SessionGhAdmission.Ended(bound.session)
+                            case SessionState.Open | SessionState.Running =>
+                              SessionGhAdmission.Live(id, bound.connection, bound.session)
+                        case Left(_) => SessionGhAdmission.Ended(bound.session)
+                      }
+                  }
+      }
 
     def adopt(id: SessionGhId, connection: SessionGhConnection): UIO[Boolean] =
       table.modify { current =>
@@ -90,7 +159,13 @@ object SessionGh:
         current.byId.get(id) match
           case None        => current
           case Some(bound) =>
-            current.copy(byId = current.byId.removed(id), bySession = current.bySession.removed(bound.session))
+            val credential = bound.credential
+            current.copy(
+              byId = current.byId.removed(id),
+              bySession = current.bySession.removed(bound.session),
+              byCredential = credential.fold(current.byCredential)(current.byCredential.removed),
+              revoked = credential.fold(current.revoked)(current.revoked + _),
+            )
       }.unit
 
     def handle(id: SessionGhId, connection: SessionGhConnection, message: Json): UIO[SessionGhOutcome] =

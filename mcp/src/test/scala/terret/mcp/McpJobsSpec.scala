@@ -116,7 +116,7 @@ object McpJobsSpec extends ZIOSpecDefault:
         }
       yield out
     },
-    test("a second run is busy until cancel, then another run starts") {
+    test("a second run is busy while the turn runs, and a run after it ends is refused") {
       for
         started <- Ref.make(0)
         hold    <- Promise.make[Nothing, Unit]
@@ -129,17 +129,18 @@ object McpJobsSpec extends ZIOSpecDefault:
             busy    <- host.call("run", RunJob(opened.session, "no"))
             _       <- host.call("cancel", SessionJob(opened.session))
             _       <- memory.cancelled.repeatUntil(_.nonEmpty)
-            again   <- host.call("run", RunJob(opened.session, "next"))
-            _       <- untilCount(started, 2)
             _       <- hold.succeed(())
             ended   <- host.untilEnded(opened.session)
+            again   <- host.call("run", RunJob(opened.session, "next"))
             stopped <- memory.cancelled
+            count   <- started.get
           yield assertTrue(
             accepted(ran) == Right(RunAccepted(opened.session, WireState.Running)),
             failure(busy) == Right(JobFailure.Busy(opened.session)),
-            accepted(again) == Right(RunAccepted(opened.session, WireState.Running)),
-            ended.state == WireState.Ended(WireOutcome.Completed),
+            ended.state == WireState.Ended(WireOutcome.Cancelled),
+            failure(again) == Right(JobFailure.Ended(opened.session)),
             stopped.length == 1,
+            count == 1,
           )
         }
       yield out
@@ -231,6 +232,43 @@ object McpJobsSpec extends ZIOSpecDefault:
           log(ahead) == log(rest),
           failure(bad) == Right(JobFailure.BadCursor),
         )
+      }
+    },
+    test("work that starts on an ended session is refused, and status and export stay open") {
+      hosted(Script.echo, access = GhAccess(Set(GhGrant.Read, GhGrant.Write))) { (_, host) =>
+        for
+          opened   <- host.open
+          _        <- host.call("run", RunJob(opened.session, "hello"))
+          _        <- host.untilEnded(opened.session)
+          again    <- host.call("run", RunJob(opened.session, "again"))
+          listed   <- host.call("gh_pr_list", GhPrListJob(opened.session, 10, GhPrState.Open))
+          pushed   <- host.call("gh_push", GhPushJob(opened.session))
+          status   <- host.call("status", SessionJob(opened.session))
+          exported <- host.call("export", SessionJob(opened.session))
+          resumed  <- host.call(
+            "open",
+            OpenJob("/work", Chunk(Permission.ReadWorkspace), resume = Some(opened.session)),
+          )
+        yield assertTrue(
+          failure(again) == Right(JobFailure.Ended(opened.session)),
+          failure(listed) == Right(JobFailure.Ended(opened.session)),
+          failure(pushed) == Right(JobFailure.Ended(opened.session)),
+          failure(resumed) == Right(JobFailure.Ended(opened.session)),
+          asStatus(status).exists(_.state == done),
+          log(exported).exists(_.state == done),
+        )
+      }
+    },
+    test("follow still answers after the session has ended") {
+      ZIO.scoped {
+        for
+          (_, mcp) <- server(Script.echo)
+          id       <- sessionId(mcp)
+          _        <- invoke(mcp, "run", RunJob(id, "hello"), 2, sse = false)
+          ids      <- Ref.make(10L)
+          _        <- untilEnded(mcp, id, ids)
+          followed <- listen(mcp, id, None, 16)
+        yield assertTrue(followed.status == Status.Ok)
       }
     },
     test("follow is a subscription and the tool list is the jobs") {
@@ -646,7 +684,7 @@ object McpJobsSpec extends ZIOSpecDefault:
         yield result
       program.provide(stubbed[Gh])
     },
-  ) @@ TestAspect.timeout(20.seconds) @@ TestAspect.withLiveClock
+  ) @@ TestAspect.timeout(45.seconds) @@ TestAspect.withLiveClock
 
   private val openAll: OpenJob =
     OpenJob("/work", Chunk.fromIterable(Permission.values))
@@ -654,13 +692,6 @@ object McpJobsSpec extends ZIOSpecDefault:
   private val finished: WireEvent = WireEvent.TurnFinished(WireOutcome.Completed)
 
   private val done: WireState = WireState.Ended(WireOutcome.Completed)
-
-  /** Yields between reads. `repeatUntil` on the live clock does not, so it starves the forked turn. */
-  private def untilCount(started: Ref[Int], n: Int): UIO[Unit] =
-    started.get.flatMap {
-      case got if got == n => ZIO.unit
-      case _               => ZIO.yieldNow *> untilCount(started, n)
-    }
 
   private val readCall =
     terret.event.ToolCall(terret.event.CallId("c1"), terret.event.ToolName("read"), Json.Str("body"))

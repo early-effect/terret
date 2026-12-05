@@ -476,6 +476,45 @@ object ConfigFileSpec extends ZIOSpecDefault:
           )
         }
       },
+      test("session GitHub listens on its own loopback port") {
+        withHome { home =>
+          val input =
+            """terret.port = 8080
+              |terret.sessionGh.port = 8091
+              |""".stripMargin
+          for
+            path   <- write(home, "session-gh.conf", input)
+            result <- ConfigFile.loadFrom(Some(path.toString), None, home)
+            _      <- TestSystem.putEnv("TERRET_SESSIONGH_PORT", "8092")
+            bumped <- ConfigFile.loadFrom(Some(path.toString), None, home)
+            _      <- TestSystem.clearEnv("TERRET_SESSIONGH_PORT")
+          yield assertTrue(
+            result.process.sessionGh.map(_.port).contains(8091),
+            result.process.sessionGhUrl.contains("http://127.0.0.1:8091/mcp"),
+            result.process.closedPorts == Chunk(8080, 8091),
+            bumped.process.sessionGh.map(_.port).contains(8092),
+            bumped.process.closedPorts == Chunk(8080, 8092),
+          )
+        }
+      },
+      test("session GitHub port cannot reuse the main listen port") {
+        withHome { home =>
+          val input =
+            """terret.port = 8080
+              |terret.sessionGh.port = 8080
+              |""".stripMargin
+          for
+            path   <- write(home, "session-gh-same.conf", input)
+            result <- ConfigFile.loadFrom(Some(path.toString), None, home).either
+          yield assertTrue(
+            result.left.exists {
+              case AppFailure.Process(ProcessError.SessionGh(error)) =>
+                error.message.contains("8080") && error.message.contains("own port")
+              case _ => false
+            }
+          )
+        }
+      },
       test("passkey config accepts only valid relying-party domains and exact compatible browser origins") {
         withHome { home =>
           val invalid = List(

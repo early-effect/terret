@@ -1,8 +1,16 @@
 package terret.grok
 
 import terret.permission.Permission
-import terret.session.{SessionGhConnection, SessionGhId, SessionGhOutcome, SessionGhPort}
+import terret.session.{
+  SessionGhAdmission,
+  SessionGhConnection,
+  SessionGhCredential,
+  SessionGhId,
+  SessionGhOutcome,
+  SessionGhPort,
+}
 import terret.workspace.Workspace
+import zio.json.*
 import zio.json.ast.Json
 import zio.test.*
 import zio.{Chunk, Ref, ZIO}
@@ -16,31 +24,68 @@ object AcpMcpSpec extends ZIOSpecDefault:
       val both = capabilities(acp = true, sdk = true, http = true, sse = true)
       val read = AcpMcp.read(both)
       assertTrue(
-        AcpMcp.choose(read).contains(AcpMcp.Transport.Official),
+        AcpMcp.choose(read) == Right(AcpMcp.Transport.Official),
         read.named == Chunk("mcpCapabilities.http", "mcpCapabilities.sse", "mcpCapabilities.acp", AcpMcp.SdkFlag),
       )
     },
     test("Grok's SDK flag is the same-pipe transport when official MCP-over-ACP is absent") {
       val grok = capabilities(acp = false, sdk = true, http = true, sse = true)
       val read = AcpMcp.read(grok)
-      assertTrue(AcpMcp.choose(read).contains(AcpMcp.Transport.Sdk), !read.official, read.sdk)
+      assertTrue(AcpMcp.choose(read) == Right(AcpMcp.Transport.Sdk), !read.official, read.sdk)
     },
     test("a draft v2 session.mcp.acp object is official") {
       val draft = Json.Obj(
         "capabilities" -> Json.Obj("session" -> Json.Obj("mcp" -> Json.Obj("acp" -> Json.Obj(), "http" -> Json.Null)))
       )
       val read = AcpMcp.read(draft)
-      assertTrue(AcpMcp.choose(read).contains(AcpMcp.Transport.Official), read.named == Chunk("session.mcp.acp"))
+      assertTrue(AcpMcp.choose(read) == Right(AcpMcp.Transport.Official), read.named == Chunk("session.mcp.acp"))
     },
-    test("http and sse alone are named and are not a same-pipe transport") {
+    test("streamable HTTP is the transport when no same-pipe capability is advertised") {
       val http = capabilities(acp = false, sdk = false, http = true, sse = true)
       val read = AcpMcp.read(http)
+      val bare = AcpMcp.read(Json.Obj())
       assertTrue(
-        AcpMcp.choose(read).isEmpty,
-        AcpMcp.missing(read) ==
-          "GitHub tools were requested, but the agent advertised no same-pipe MCP transport. Advertised: mcpCapabilities.http, mcpCapabilities.sse.",
-        AcpMcp.missing(AcpMcp.none) ==
-          "GitHub tools were requested, but the agent advertised no same-pipe MCP transport. Advertised: none.",
+        AcpMcp.choose(read) == Right(AcpMcp.Transport.Http),
+        AcpMcp.choose(bare) == Right(AcpMcp.Transport.Http),
+        AcpMcp.choose(AcpMcp.none) == Right(AcpMcp.Transport.Http),
+        read.http,
+        read.sse,
+      )
+    },
+    test("legacy SSE without streamable HTTP fails and is not a third server") {
+      val sse  = capabilities(acp = false, sdk = false, http = false, sse = true)
+      val read = AcpMcp.read(sse)
+      assertTrue(
+        AcpMcp.choose(read) == Left(AcpMcp.legacySse(read)),
+        AcpMcp.legacySse(read).contains("legacy SSE"),
+        AcpMcp.legacySse(read).contains("mcpCapabilities.sse"),
+        !AcpMcp.legacySse(read).contains("http://"),
+      )
+    },
+    test("an HTTP declaration carries the bearer only in the server headers") {
+      val url = "http://127.0.0.1:8091/mcp"
+      for
+        id         <- minted
+        credential <- SessionGhCredential.mint
+        root       <- workspace
+        params = AcpOpen.sessionNew(GrokConfig.stdio, root, Chunk.empty)
+        grant  = AcpMcp.HttpGrant(url, credential)
+        installed <- ZIO.fromEither(
+          AcpMcp.install(
+            params,
+            Some(AcpMcp.Attachment(id, SessionGhConnection.trusted(pipe), AcpMcp.Transport.Http, Some(grant))),
+          )
+        )
+        entry  = firstNamed(field(installed, "mcpServers"))
+        header = entry.flatMap(field(_, "headers"))
+        token  = s"Bearer ${credential.value}"
+      yield assertTrue(
+        entry.flatMap(field(_, "type")).contains(Json.Str("http")),
+        entry.flatMap(field(_, "url")).contains(Json.Str(url)),
+        entry.flatMap(field(_, "command")).isEmpty,
+        entry.flatMap(field(_, "env")).isEmpty,
+        header.exists(bearer(token)),
+        !installed.toJson.replace(credential.value, "").contains(credential.value),
       )
     },
     test("the SDK declaration keeps yoloMode and stays out of mcpServers") {
@@ -201,6 +246,11 @@ object AcpMcpSpec extends ZIOSpecDefault:
   private def firstNamed(json: Option[Json]): Option[Json] =
     json.flatMap(namedEntry)
 
+  private def bearer(token: String)(json: Json): Boolean = json match
+    case Json.Arr(Chunk(only)) =>
+      field(only, "name").contains(Json.Str("Authorization")) && field(only, "value").contains(Json.Str(token))
+    case _ => false
+
   private def field(json: Json, name: String): Option[Json] = json match
     case obj: Json.Obj => obj.fields.collectFirst { case (key, value) if key == name => value }
     case _             => None
@@ -210,8 +260,10 @@ object AcpMcpSpec extends ZIOSpecDefault:
 
   private val quiet: SessionGhPort = new:
     def bind(session: terret.session.SessionId, allow: Set[Permission], connection: SessionGhConnection) = ZIO.none
-    def adopt(id: SessionGhId, connection: SessionGhConnection)                 = ZIO.succeed(false)
-    def revoke(id: SessionGhId)                                                 = ZIO.unit
+    def adopt(id: SessionGhId, connection: SessionGhConnection) = ZIO.succeed(false)
+    def issue(id: SessionGhId)                                  = ZIO.none
+    def admit(credential: SessionGhCredential)                  = ZIO.succeed(SessionGhAdmission.Unavailable)
+    def revoke(id: SessionGhId)                                 = ZIO.unit
     def handle(id: SessionGhId, connection: SessionGhConnection, message: Json) = ZIO.succeed(SessionGhOutcome.Noted)
 
   private def recording: ZIO[Any, Nothing, Recording] =
@@ -223,6 +275,10 @@ object AcpMcpSpec extends ZIOSpecDefault:
     def bind(session: terret.session.SessionId, allow: Set[Permission], connection: SessionGhConnection) = ZIO.none
 
     def adopt(id: SessionGhId, connection: SessionGhConnection) = ZIO.succeed(false)
+
+    def issue(id: SessionGhId) = ZIO.none
+
+    def admit(credential: SessionGhCredential) = ZIO.succeed(SessionGhAdmission.Unavailable)
 
     def revoke(id: SessionGhId) = ZIO.unit
 

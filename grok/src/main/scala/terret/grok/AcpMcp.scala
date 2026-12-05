@@ -1,6 +1,6 @@
 package terret.grok
 
-import terret.session.{SessionGhConnection, SessionGhId, SessionGhOutcome, SessionGhPort}
+import terret.session.{SessionGhConnection, SessionGhCredential, SessionGhId, SessionGhOutcome, SessionGhPort}
 import zio.json.ast.Json
 import zio.{Chunk, UIO, ZIO}
 
@@ -16,18 +16,32 @@ object AcpMcp:
   private val Unavailable   = -33001
 
   enum Transport:
-    case Official, Sdk
+    case Official, Sdk, Http
 
   enum Dispatch:
     case Done(result: Json)
     case Fail(code: Int, message: String)
     case Skip
 
-  final case class Advertised(official: Boolean, sdk: Boolean, named: Chunk[String])
+  final case class Advertised(
+      official: Boolean,
+      sdk: Boolean,
+      http: Boolean,
+      sse: Boolean,
+      named: Chunk[String],
+  )
 
-  final case class Attachment(id: SessionGhId, connection: SessionGhConnection, transport: Transport)
+  /** The bearer is written only into this session's `session/new` and `session/load` headers. */
+  final case class HttpGrant(url: String, credential: SessionGhCredential)
 
-  val none: Advertised = Advertised(false, false, Chunk.empty)
+  final case class Attachment(
+      id: SessionGhId,
+      connection: SessionGhConnection,
+      transport: Transport,
+      http: Option[HttpGrant] = None,
+  )
+
+  val none: Advertised = Advertised(false, false, false, false, Chunk.empty)
 
   def read(result: Json): Advertised =
     val root      = JsonFields.obj(result)
@@ -40,6 +54,8 @@ object AcpMcp:
     val agentMeta = agent.flatMap(JsonFields.field(_, "_meta")).flatMap(JsonFields.obj)
     val sdk       = truth(meta, SdkFlag) || truth(agentMeta, SdkFlag)
     val official  = present(v1, "acp") || present(v2, "acp")
+    val http      = present(v1, "http") || present(v2, "http")
+    val sse       = present(v1, "sse") || present(v2, "sse")
     val named     = Chunk.fromIterable(
       List(
         Option.when(present(v1, "http"))("mcpCapabilities.http"),
@@ -53,16 +69,21 @@ object AcpMcp:
         Option.when(sdk)(SdkFlag),
       ).flatten
     )
-    Advertised(official, sdk, named)
+    Advertised(official, sdk, http, sse, named)
 
-  def choose(advertised: Advertised): Option[Transport] =
-    if advertised.official then Some(Transport.Official)
-    else if advertised.sdk then Some(Transport.Sdk)
-    else None
+  /** Same-pipe when the agent advertised it. Otherwise streamable HTTP. Legacy SSE is not a server. */
+  def choose(advertised: Advertised): Either[String, Transport] =
+    if advertised.official then Right(Transport.Official)
+    else if advertised.sdk then Right(Transport.Sdk)
+    else if advertised.sse && !advertised.http then Left(legacySse(advertised))
+    else Right(Transport.Http)
 
-  def missing(advertised: Advertised): String =
+  def legacySse(advertised: Advertised): String =
     val shown = if advertised.named.isEmpty then "none" else advertised.named.mkString(", ")
-    s"GitHub tools were requested, but the agent advertised no same-pipe MCP transport. Advertised: $shown."
+    s"GitHub tools cannot use legacy SSE without streamable HTTP. Advertised: $shown."
+
+  val listenerMissing: String =
+    "GitHub tools need the session HTTP listener, and terret.sessionGh.port is not set."
 
   def install(params: Json, attachment: Option[Attachment]): Either[String, Json] =
     attachment match
@@ -75,6 +96,8 @@ object AcpMcp:
             bound.transport match
               case Transport.Official => Right(addOfficial(root, bound.id))
               case Transport.Sdk      => Right(addSdk(root, bound.id))
+              case Transport.Http     =>
+                bound.http.toRight(listenerMissing).map(grant => addHttp(root, grant))
         }
 
   def answer(port: SessionGhPort, attachment: Attachment, method: String, params: Json): UIO[Dispatch] =
@@ -153,6 +176,20 @@ object AcpMcp:
       "type"     -> Json.Str("acp"),
       "name"     -> Json.Str(SessionGhPort.serverName),
       "serverId" -> Json.Str(id.value),
+    )
+    append(root, "mcpServers", entry)
+
+  private def addHttp(root: Json.Obj, grant: HttpGrant): Json =
+    val entry = Json.Obj(
+      "type"    -> Json.Str("http"),
+      "name"    -> Json.Str(SessionGhPort.serverName),
+      "url"     -> Json.Str(grant.url),
+      "headers" -> Json.Arr(
+        Json.Obj(
+          "name"  -> Json.Str("Authorization"),
+          "value" -> Json.Str(s"Bearer ${grant.credential.value}"),
+        )
+      ),
     )
     append(root, "mcpServers", entry)
 

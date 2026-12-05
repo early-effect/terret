@@ -100,9 +100,10 @@ object ShellSandbox:
       home: Path,
       project: Option[Path] = None,
       worktreeRoot: Option[Path] = None,
+      closedPorts: Chunk[Int] = Chunk.empty,
   ): ZIO[Scope, SandboxError, ShellSandbox] =
     ZIO.acquireRelease(openTemp)(path => SessionTemp.remove(Path.of(path.text))).flatMap { temp =>
-      Ref.make(Noted.empty).map(noted => Live(home, temp, noted, project, worktreeRoot))
+      Ref.make(Noted.empty).map(noted => Live(home, temp, noted, project, worktreeRoot, closedPorts))
     }
 
   def layer(project: Option[Path] = None): ZLayer[Any, SandboxError, ShellSandbox] =
@@ -195,6 +196,7 @@ object ShellSandbox:
       sessionAliases: Chunk[RootPaths] = Chunk.empty,
       cwdAliases: Option[RootPaths] = None,
       protectedRoots: Chunk[AbsPath] = Chunk.empty,
+      closedPorts: Chunk[Int] = Chunk.empty,
   ): SeatbeltPolicy =
     val toolReads    = rootOf(jdk) ++ rootOf(sbt)
     val toolLinks    = linkOf(jdk) ++ linkOf(sbt)
@@ -226,6 +228,7 @@ object ShellSandbox:
         dedup(sessionReach.ancestors ++ sessionAliases.flatMap(_.ancestors) ++ sessionLinks),
         dedup(sessionReach.links ++ sessionLinks),
       ),
+      closedPorts = closedPorts,
     )
 
   private def reach(paths: Chunk[AbsPath]): Reach =
@@ -304,6 +307,7 @@ object ShellSandbox:
       noted: Ref[Noted],
       project: Option[Path],
       worktreeRoot: Option[Path],
+      closedPorts: Chunk[Int],
   ) extends ShellSandbox:
     override def launchEnv: UIO[Map[String, String]] =
       zio.System
@@ -386,6 +390,7 @@ object ShellSandbox:
             sessionAliases = reads ++ writes,
             cwdAliases = Some(cwd),
             protectedRoots = protectedRoots,
+            closedPorts = closedPorts,
           )
         )
         .refineOrDie { case _: IOException | _: SecurityException | _: InvalidPathException =>

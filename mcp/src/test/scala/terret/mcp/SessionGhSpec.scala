@@ -2,13 +2,25 @@ package terret.mcp
 
 import terret.Terret
 import terret.config.TerretConfig
+import terret.error.TerretError
 import terret.event.Event
 import terret.github.*
 import terret.hooks.Hooks
 import terret.memory.{InMemory, Script}
 import terret.permission.{Ceiling, Permission, PermissionPolicy}
-import terret.session.{SessionGhConnection, SessionGhId, SessionGhOutcome, SessionId}
+import terret.prompt.Prompt
+import terret.session.{
+  SessionGhAdmission,
+  SessionGhConnection,
+  SessionGhCredential,
+  SessionGhId,
+  SessionGhOutcome,
+  SessionId,
+  SessionState,
+}
 import terret.workspace.Workspace
+import heddle.http.Status
+import zio.json.*
 import zio.json.ast.Json
 import zio.test.*
 import zio.{Chunk, Ref, ZIO}
@@ -134,6 +146,89 @@ object SessionGhSpec extends ZIOSpecDefault:
         yield assertTrue(bound.isEmpty)
       }
     },
+    test("a credential stays until the session ends, and ended is not revoked") {
+      ZIO.scoped {
+        for
+          memory  <- InMemory.make(Script.echo)
+          terret  <- Terret.make(memory, TerretConfig(PermissionPolicy.Inherit, None), Hooks.identity)
+          port    <- SessionGh.make
+          _       <- port.install(terret, Gh.closed, both)
+          root    <- workspace("/work")
+          opened  <- terret.open(root, read)
+          conn    <- SessionGhConnection.mint
+          id      <- port.bind(opened.id, opened.effective.allow, conn)
+          unknown <- port.issue(SessionGhId.trusted("d" * 32))
+          first   <- port.issue(must(id))
+          second  <- port.issue(must(id))
+          live    <- admit(port, first)
+          _       <- terret.start(opened.id, Prompt("hi"))
+          _       <- untilEnded(terret, opened.id)
+          ended   <- admit(port, first)
+          still   <- port.issue(must(id))
+          _       <- port.revoke(must(id))
+          revoked <- admit(port, first)
+          foreign <- SessionGhCredential.mint.flatMap(port.admit)
+        yield assertTrue(
+          unknown.isEmpty,
+          first == second,
+          first == still,
+          live.exists {
+            case SessionGhAdmission.Live(_, connection, session) => connection == conn && session == opened.id
+            case _                                               => false
+          },
+          ended.contains(SessionGhAdmission.Ended(opened.id)),
+          revoked.contains(SessionGhAdmission.Revoked),
+          foreign == SessionGhAdmission.Foreign,
+        )
+      }
+    },
+    test("HTTP admits a live bearer and refuses a foreign, revoked, or ended one without echoing it") {
+      ZIO.scoped {
+        for
+          memory <- InMemory.make(Script.echo)
+          terret <- Terret.make(memory, TerretConfig(PermissionPolicy.Inherit, None), Hooks.identity)
+          port   <- SessionGh.make
+          _      <- port.install(terret, Gh.closed, both)
+          root   <- workspace("/work")
+          opened <- terret.open(root, read)
+          conn   <- SessionGhConnection.mint
+          id     <- port.bind(opened.id, opened.effective.allow, conn)
+          minted <- port.issue(must(id))
+          token = bearer(minted)
+          listed  <- SessionGhHttp.answer(port, Some(s"Bearer $token"), rpc("tools/list").toJson)
+          blank   <- SessionGhHttp.answer(port, None, rpc("tools/list").toJson)
+          shaped  <- SessionGhHttp.answer(port, Some("Bearer nope"), rpc("tools/list").toJson)
+          other   <- SessionGhCredential.mint
+          unknown <- SessionGhHttp.answer(port, Some(s"bearer ${other.value}"), rpc("tools/list").toJson)
+          broken  <- SessionGhHttp.answer(port, Some(s"Bearer $token"), "not-json")
+          _       <- terret.start(opened.id, Prompt("hi"))
+          _       <- untilEnded(terret, opened.id)
+          closed  <- SessionGhHttp.answer(port, Some(s"Bearer $token"), rpc("tools/list").toJson)
+          _       <- port.revoke(must(id))
+          gone    <- SessionGhHttp.answer(port, Some(s"Bearer $token"), rpc("tools/list").toJson)
+          absent  <- SessionGhCredential.mint
+          missing <- SessionGhHttp.answer(SessionGh.inactive, Some(s"Bearer ${absent.value}"), rpc("tools/list").toJson)
+        yield assertTrue(
+          listed.status == Status.Ok,
+          !textOf(listed).contains(token),
+          blank.status == Status.Unauthorized,
+          textOf(blank).contains("foreign"),
+          shaped.status == Status.Unauthorized,
+          unknown.status == Status.Unauthorized,
+          textOf(unknown).contains("foreign"),
+          !textOf(unknown).contains(other.value),
+          broken.status == Status.BadRequest,
+          closed.status == Status.Conflict,
+          textOf(closed).contains(opened.id.value),
+          !textOf(closed).contains(token),
+          gone.status == Status.Unauthorized,
+          textOf(gone).contains("revoked"),
+          !textOf(gone).contains(token),
+          missing.status == Status.ServiceUnavailable,
+          !textOf(missing).contains(absent.value),
+        )
+      }
+    },
   )
 
   private def recording(seen: Ref[Chunk[String]]): Gh = new:
@@ -169,6 +264,24 @@ object SessionGhSpec extends ZIOSpecDefault:
 
   private def must(id: Option[SessionGhId]): SessionGhId =
     id.getOrElse(SessionGhId.trusted("c" * 32))
+
+  private def admit(port: SessionGh, credential: Option[SessionGhCredential]) =
+    credential match
+      case None        => ZIO.none
+      case Some(value) => port.admit(value).map(Some(_))
+
+  private def untilEnded(terret: Terret, id: SessionId): ZIO[Any, TerretError, Unit] =
+    terret.inspect(id).flatMap { session =>
+      session.state match
+        case SessionState.Ended(_)                    => ZIO.unit
+        case SessionState.Open | SessionState.Running => ZIO.yieldNow *> untilEnded(terret, id)
+    }
+
+  private def bearer(credential: Option[SessionGhCredential]): String =
+    credential.fold("")(_.value)
+
+  private def textOf(response: heddle.http.Response): String =
+    response.body.text.getOrElse("")
 
   private def refused(outcome: SessionGhOutcome): Option[String] = outcome match
     case SessionGhOutcome.Refused(detail) => Some(detail)

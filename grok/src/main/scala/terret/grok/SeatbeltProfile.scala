@@ -44,6 +44,7 @@ final case class SeatbeltPolicy(
     deniedFiles: Chunk[AbsPath] = Chunk.empty,
     protectedRoots: Chunk[AbsPath] = Chunk.empty,
     session: SeatbeltAccess = SeatbeltAccess.empty,
+    closedPorts: Chunk[Int] = Chunk.empty,
 )
 
 object SeatbeltProfile:
@@ -72,7 +73,8 @@ object SeatbeltProfile:
         allows(policy.session) ++
         policy.deniedFiles.map(path => s"(deny file-read* (literal ${quote(path)}))") ++
         policy.deniedFiles.map(path => s"(deny file-write* (literal ${quote(path)}))") ++
-        (if policy.network then Chunk("(allow network*)") else Chunk.empty)
+        (if policy.network then Chunk("(allow network*)") else Chunk.empty) ++
+        closed(policy.closedPorts)
     body.mkString("", "\n", "\n")
 
   private def allows(access: SeatbeltAccess): Chunk[String] =
@@ -111,8 +113,10 @@ object SeatbeltProfile:
       "(allow process*)",
       "(allow signal)",
       "(allow sysctl*)",
-      "(allow mach*)",
-      "(allow ipc*)",
+      // Bootstrap and per-pid registration. Lookups of named services are the allowlist below.
+      "(allow mach-bootstrap)",
+      "(allow mach-register (local-name-prefix \"\"))",
+    ) ++ MachLookup.rules ++ Chunk(
       "(allow system*)",
       "(allow file-map-executable)",
       "(allow file-ioctl (literal \"/dev/null\"))",
@@ -126,4 +130,13 @@ object SeatbeltProfile:
       // Absolute lookup needs the root directory inode. A subpath of /usr does not cover it.
       "(allow file-read* (literal \"/\"))",
     )
+
+  /** Loopback only. The compiler accepts `*` or `localhost` as the host, and `localhost` matches `127.0.0.1` and `::1`.
+    * `remote ip` is the form in `application.sb`. These lines follow `(allow network*)`, so a network grant does not
+    * reopen them.
+    */
+  private def closed(ports: Chunk[Int]): Chunk[String] =
+    ports.distinct.filter(port => port >= 1 && port <= 65535).map { port =>
+      s"""(deny network-outbound (remote ip "localhost:$port"))"""
+    }
 end SeatbeltProfile

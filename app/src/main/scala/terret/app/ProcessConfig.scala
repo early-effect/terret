@@ -23,7 +23,7 @@ import terret.grok.{
 }
 import terret.git.{WorktreeRoot, WorktreeRootError}
 import terret.github.{GhAccess, GhCoordinates, GhGrantError}
-import terret.mcp.{ApprovedReadRoots, EventPolicy, EventPolicyError}
+import terret.mcp.{ApprovedReadRoots, EventPolicy, EventPolicyError, SessionGhListen, SessionGhListenError}
 import terret.mcp.McpApprovalQueue.Lifetime
 import terret.permission.{Ceiling, Permission, PermissionPolicy}
 import terret.transcript.{JournalBound, JournalBoundError}
@@ -61,7 +61,16 @@ final case class ProcessConfig(
     worktreeRoot: WorktreeRoot = WorktreeRoot.default,
     watchAuth: WatchAuthSettings = WatchAuthSettings.disabled,
     approvedReads: ApprovedReadRoots = ApprovedReadRoots.empty,
-)
+    sessionGh: Option[SessionGhListen] = None,
+):
+  def closedPorts: Chunk[Int] =
+    val main = listen match
+      case Listen.Http(_, port) => Chunk(port)
+      case Listen.Stdio         => Chunk.empty
+    sessionGh.fold(main)(gh => main :+ gh.port)
+
+  def sessionGhUrl: Option[String] = sessionGh.map(_.url)
+end ProcessConfig
 
 object ProcessConfig:
   val local: ProcessConfig = ProcessConfig(
@@ -117,6 +126,7 @@ object ProcessConfig:
       commandStall: Duration,
       commandProgress: Duration,
       state: Option[String],
+      sessionGhPort: Option[Int],
   )
 
   /** One value so the process config product stays inside what `Config.++` flattens. */
@@ -132,9 +142,25 @@ object ProcessConfig:
   private val boundRaw: Config[BoundRaw] =
     (
       journalLimit ++ accessTeam ++ accessAudience ++ accessOwner ++ accessPort ++ keyFile ++ keyService ++
-        keyAccount ++ commandTimeout ++ commandStall ++ commandProgress ++ Config.string("state").optional
-    ).map { (journal, team, audience, owner, port, file, service, account, timeout, stall, progress, state) =>
-      BoundRaw(journal, team, audience, owner, port, file, service, account, timeout, stall, progress, state)
+        keyAccount ++ commandTimeout ++ commandStall ++ commandProgress ++ Config.string("state").optional ++
+        Config.int("port").optional.nested("sessionGh")
+    ).map {
+      (journal, team, audience, owner, port, file, service, account, timeout, stall, progress, state, sessionGhPort) =>
+        BoundRaw(
+          journal,
+          team,
+          audience,
+          owner,
+          port,
+          file,
+          service,
+          account,
+          timeout,
+          stall,
+          progress,
+          state,
+          sessionGhPort,
+        )
     }
 
   private final case class OptInRaw(
@@ -247,6 +273,7 @@ object ProcessConfig:
           bindHost,
           bindPort,
           bindSecret,
+          bound.sessionGhPort,
           roots.read,
           roots.write,
           optIn.mcp,
@@ -367,9 +394,10 @@ object ProcessConfig:
         .from(raw.commandTimeout, raw.commandStall, raw.commandProgress)
         .left
         .map(ProcessError.Command(_))
-      passkey <- passkeyOf(raw)
-      watch   <- WatchAuthSettings.decode(raw.watchAuth, passkey).left.map(ProcessError.WatchAuth(_))
-      _       <- watch.validatePort(listen, access).left.map(ProcessError.WatchAuth(_))
+      passkey   <- passkeyOf(raw)
+      watch     <- WatchAuthSettings.decode(raw.watchAuth, passkey).left.map(ProcessError.WatchAuth(_))
+      _         <- watch.validatePort(listen, access).left.map(ProcessError.WatchAuth(_))
+      sessionGh <- sessionGhOf(raw.sessionGhPort, listen)
     yield ProcessConfig(
       listen,
       policy,
@@ -391,7 +419,22 @@ object ProcessConfig:
       passkey = passkey,
       worktreeRoot = worktreeRoot,
       watchAuth = watch,
+      sessionGh = sessionGh,
     )
+
+  private def sessionGhOf(port: Option[Int], listen: Listen): Either[ProcessError, Option[SessionGhListen]] =
+    port match
+      case None        => Right(None)
+      case Some(value) =>
+        val main = listen match
+          case Listen.Http(_, local) => Some(local)
+          case Listen.Stdio          => None
+        SessionGhListen
+          .from(value)
+          .flatMap(SessionGhListen.distinct(_, main))
+          .map(Some(_))
+          .left
+          .map(ProcessError.SessionGh(_))
 
   private def passkeyOf(raw: Raw): Either[ProcessError, PasskeySettings] =
     val verification = raw.passkeyUserVerification.trim.toLowerCase(java.util.Locale.ROOT)
@@ -610,6 +653,7 @@ object ProcessConfig:
       bindHost: Option[String],
       bindPort: Option[Int],
       bindSecret: Option[String],
+      sessionGhPort: Option[Int] = None,
       readRoots: Option[String] = None,
       writeRoots: Option[String] = None,
       mcp: Option[String] = None,
@@ -781,6 +825,7 @@ enum ProcessError:
   case Passkey(error: PasskeyError)
   case PasskeyStore(error: heddle.oauth.passkey.PasskeyStoreError)
   case State
+  case SessionGh(error: SessionGhListenError)
 
   def render: String = this match
     case Listen(value)     => s"listen is http or stdio, got $value"
@@ -825,6 +870,7 @@ enum ProcessError:
     case KeyMissing              =>
       "HTTP needs a key: set terret.key.file to a mode 600 env file, or terret.key.service and terret.key.account"
     case State               => "terret.state must be an absolute directory"
+    case SessionGh(error)    => error.message
     case Key(error)          => error.render
     case KeyBoth             => "set terret.key.file or the keychain item, not both"
     case KeyPair             => "terret.key.service and terret.key.account are set together"

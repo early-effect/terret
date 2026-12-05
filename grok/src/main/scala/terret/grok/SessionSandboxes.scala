@@ -1,7 +1,7 @@
 package terret.grok
 
 import terret.config.CommandBudget
-import zio.{Scope, ZIO}
+import zio.{Chunk, Scope, ZIO}
 
 import java.nio.file.Path
 
@@ -28,9 +28,10 @@ private[grok] object SessionSandboxes:
       denials: SandboxLog = SandboxLog.quiet,
       budget: CommandBudget = CommandBudget.default,
       worktreeRoot: Option[Path] = None,
+      closedPorts: Chunk[Int] = Chunk.empty,
   ): SessionSandboxes = new:
     def open: ZIO[Scope, SandboxError, SessionBound] =
-      ShellSandbox.make(home, project, worktreeRoot = worktreeRoot).flatMap { sandbox =>
+      ShellSandbox.make(home, project, worktreeRoot = worktreeRoot, closedPorts = closedPorts).flatMap { sandbox =>
         ShellTerminals.make(sandbox, denials, budget).map(SessionBound(sandbox, _))
       }
 end SessionSandboxes
