@@ -1,6 +1,6 @@
 package terret.app
 
-import com.typesafe.config.{ConfigException, ConfigFactory, ConfigList, ConfigObject, ConfigValueType}
+import com.typesafe.config.{ConfigException, ConfigFactory, ConfigList, ConfigObject, ConfigValue, ConfigValueType}
 import terret.grok.GrokConfigOverrides
 import zio.config.typesafe.TypesafeConfigProvider
 import zio.{Chunk, Config, ConfigProvider, IO, ZIO}
@@ -122,8 +122,12 @@ object ConfigFile:
       }
       .mapError(syntax(path, _))
       .flatMap { config =>
-        // Flattening can erase a null or a section of the wrong shape before a descriptor sees it.
-        ZIO.foreachDiscard(List("terret", "terret.passkey", "terret.events")) { key =>
+        // Flattening can erase or alias paths before a descriptor sees them.
+        ZIO
+          .fail(ConfigFileError.Malformed(path, "terret", "settings keys must not contain U+FEFF"))
+          .when(usesReservedSeparator(config.root())) *> ZIO.foreachDiscard(
+          List("terret", "terret.passkey", "terret.events")
+        ) { key =>
           ZIO
             .fail(ConfigFileError.Malformed(path, key, "expected a settings object"))
             .unless(hasShapeOrAbsent(config, key)(_ == ConfigValueType.OBJECT))
@@ -146,6 +150,12 @@ object ConfigFile:
           }
         } *> ZIO.attempt(TypesafeConfigProvider.fromTypesafeConfig(config)).mapError(syntax(path, _))
       }
+
+  private def usesReservedSeparator(value: ConfigValue): Boolean = value match
+    case obj: ConfigObject =>
+      obj.asScala.exists((key, child) => key.contains('\uFEFF') || usesReservedSeparator(child))
+    case list: ConfigList => list.asScala.exists(usesReservedSeparator)
+    case _                => false
 
   private def isScalar(kind: ConfigValueType): Boolean = kind match
     case ConfigValueType.BOOLEAN | ConfigValueType.NUMBER | ConfigValueType.STRING => true

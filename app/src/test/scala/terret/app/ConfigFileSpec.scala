@@ -186,6 +186,17 @@ object ConfigFileSpec extends ZIOSpecDefault:
           yield assertTrue(results.forall(identity))
         }
       },
+      test("a reserved path separator in a HOCON key cannot bypass setting shape validation") {
+        withHome { home =>
+          val separator = "\\" + "uFEFF"
+          for
+            path <- write(home, "settings.conf", s"""terret { "grok${separator}auth" = false }""")
+            load <- ConfigFile.loadFrom(Some(path.toString), None, home).exit
+          yield assertTrue(
+            fileError(load).contains(ConfigFileError.Malformed(path, "terret", "settings keys must not contain U+FEFF"))
+          )
+        }
+      },
       test("TERRET_PASSKEY_MCP_STEP_UP overrides terret.passkey.mcpStepUp") {
         withHome { home =>
           for
