@@ -156,8 +156,9 @@ Startup rejects an invalid checkout root with an error that names `terret.worktr
 
 A read root does not grant writes. A write root is always readable. When `RunCommands`
 is granted, the shell cwd is the workspace. A command terret starts is confined to the workspace
-and these roots: reads use the workspace and `readRoots`, and writes use the workspace and
-`writeRoots` only when `WriteWorkspace` is granted. The [Security](security.html) page covers that
+and these roots: reads use the workspace, `readRoots`, and a directory that session's harness
+created; writes use the workspace, `writeRoots`, and that directory only when `WriteWorkspace`
+is granted. That directory is not a `writeRoots` entry. The [Security](security.html) page covers that
 seatbelt and how a denial is reported.
 
 A symlinked root grants both its configured path and its resolved target. For example, configuring

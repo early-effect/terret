@@ -20,7 +20,8 @@ admission. The checkout root is not an extra read or write grant.
 On Grok, `Ask` under `Closed` or `Clamp` is ACP stdio. The ceiling removes every tool it does not
 grant, and terret answers `session/request_permission`. A file tool is allowed only when its path,
 after `~` and `..` and symlink resolution, sits inside a granted root. With no extra config the only
-root is the session workspace. `readRoots` adds read roots and `writeRoots` adds write roots. Both
+root is the session workspace, plus a directory the harness created for that session when it
+created one. `readRoots` adds read roots and `writeRoots` adds write roots. Both
 default to empty. A write root is included in the read roots. A read root does not grant a write,
 and `ReadWorkspace` never grants a write. The
 check runs when the call arrives, against the real path. A path that is already outside every root
@@ -29,9 +30,10 @@ is refused without resolving it. A refusal names the missing grant, or `terret.r
 grant, the refusal says it was clamped by server policy, and the turn continues.
 A ceiling without `RunCommands` removes the shell, including both names Grok uses for it. When the
 shell is granted, its cwd is the workspace. The scan refuses a write the command line shows unless
-`WriteWorkspace` covers that path. A command terret starts is confined: it may write in the workspace
-and `writeRoots` only when `WriteWorkspace` is granted, it may read the workspace, `readRoots`, and
-every write root, and network follows `Network`. On macOS, the shell's Seatbelt profile denies
+`WriteWorkspace` covers that path. A command terret starts is confined: it may write in the workspace,
+`writeRoots`, and a directory that session's harness created, only when `WriteWorkspace` is granted,
+it may read the workspace, `readRoots`, every write root, and that directory, and network follows
+`Network`. On macOS, the shell's Seatbelt profile denies
 reads and writes to [protected personal directories](security.html#protected-personal-directories)
 by default. The workspace and explicitly configured roots can restore access to the paths they
 cover, subject to the session's grants and macOS authorization.

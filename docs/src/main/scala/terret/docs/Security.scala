@@ -18,7 +18,10 @@ session records what was dropped. The [Ceiling](ceiling.html) page covers how th
     section("Sandbox")(
       md"""
 File tools resolve inside a granted root. `terret.readRoots` and `terret.writeRoots` add roots.
-Both default to empty. A write root is included in the read roots. A read root does not grant a
+Both default to empty. A directory the harness created for that session is also a root of that
+session, for reads and for writes. It is not a `writeRoots` entry, and another session does not
+receive it. The grant ends when the scope that created the directory closes. A write root is
+included in the read roots. A read root does not grant a
 write, and `ReadWorkspace` never grants a write. The shell stays off
 unless `RunCommands` is granted. When it is, its cwd is the workspace. A host that cannot apply a
 profile refuses the command. Grok's own process is not sandboxed.
@@ -85,7 +88,8 @@ stays off unless `Network` is granted.
 
 ### Writes
 
-Writes are the workspace and `writeRoots`, and only when `WriteWorkspace` is granted.
+Writes are the workspace, `writeRoots`, and a directory that session's harness created, and only
+when `WriteWorkspace` is granted.
 
 A linked worktree may also read and write its admin directory and the common `objects`, `refs`,
 `logs`, `packed-refs`, and `packed-refs.lock`. Those writes require `WriteWorkspace`, and every
@@ -106,7 +110,8 @@ By default the profile denies reads and writes to these paths and their contents
 Ambient host and runtime grants do not override these denials. The session workspace and
 `terret.readRoots` or `terret.writeRoots` can restore access to the paths they cover. Reads and
 writes are evaluated separately: the workspace and either root setting restore reads, while
-writes require `WriteWorkspace` and coverage by the workspace or `terret.writeRoots`. A Terret
+writes require `WriteWorkspace` and coverage by the workspace, `terret.writeRoots`, or a directory
+that session's harness created. A Terret
 grant leaves macOS authorization, including TCC, in effect.
 """
       ),
