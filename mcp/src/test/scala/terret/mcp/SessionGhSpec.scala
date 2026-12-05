@@ -2,6 +2,7 @@ package terret.mcp
 
 import terret.Terret
 import terret.config.TerretConfig
+import terret.error.TerretError
 import terret.event.Event
 import terret.github.*
 import terret.hooks.Hooks
@@ -269,7 +270,7 @@ object SessionGhSpec extends ZIOSpecDefault:
       case None        => ZIO.none
       case Some(value) => port.admit(value).map(Some(_))
 
-  private def untilEnded(terret: Terret, id: SessionId): ZIO[Any, terret.error.TerretError, Unit] =
+  private def untilEnded(terret: Terret, id: SessionId): ZIO[Any, TerretError, Unit] =
     terret.inspect(id).flatMap { session =>
       session.state match
         case SessionState.Ended(_) => ZIO.unit
