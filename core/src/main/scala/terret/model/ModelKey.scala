@@ -2,7 +2,7 @@ package terret.model
 
 import zio.Chunk
 
-/** A key of a `[model.<name>]` table in the grok config. */
+/** A selectable model identifier in the active harness's catalog. */
 opaque type ModelKey = String
 
 object ModelKey:

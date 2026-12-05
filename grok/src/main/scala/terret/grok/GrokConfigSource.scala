@@ -44,13 +44,13 @@ enum GrokConfigDiagnostic:
   case InvalidSettings(paths: Chunk[String])
 
   private[grok] def catalog: CatalogDiagnostic = this match
-    case TomlSyntax         => CatalogDiagnostic.InvalidSyntax
-    case ReservedDelimiter  => CatalogDiagnostic.ReservedDelimiter
-    case InvalidSettings(_) => CatalogDiagnostic.InvalidSettings
+    case TomlSyntax | ReservedDelimiter => CatalogDiagnostic.InvalidSyntax
+    case InvalidSettings(_)             => CatalogDiagnostic.InvalidSettings
 
   def message: String = this match
-    case InvalidSettings(paths) if paths.nonEmpty            => s"${catalog.message} at ${paths.mkString(", ")}"
-    case TomlSyntax | ReservedDelimiter | InvalidSettings(_) => catalog.message
+    case InvalidSettings(paths) if paths.nonEmpty => s"${catalog.message} at ${paths.mkString(", ")}"
+    case ReservedDelimiter                        => "reserved delimiter in Grok settings"
+    case TomlSyntax | InvalidSettings(_)          => catalog.message
 end GrokConfigDiagnostic
 
 object GrokConfigDiagnostic:

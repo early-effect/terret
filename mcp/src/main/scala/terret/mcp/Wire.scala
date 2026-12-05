@@ -9,10 +9,10 @@ import terret.error.TerretError
 import terret.git.WorktreeError
 import terret.find.{CallError, EmbeddingProblem, FetchProblem, FindError}
 import terret.github.{GhError, GhProblem}
-import terret.harness.{HarnessFailure, ProtocolFault}
+import terret.harness.{HarnessFailure, HarnessFeature, ProtocolFault}
 import terret.model.CatalogError
 import terret.permission.Permission
-import terret.session.SessionState
+import terret.session.{SessionIndexError, SessionState}
 import terret.workspace.WorkspaceError
 import zio.json.*
 import zio.Chunk
@@ -34,22 +34,37 @@ object WorkspaceProblem:
 
 enum WireFault derives Schema, JsonCodec:
   case Malformed
-  case BindMissing
   // `data` contains compact JSON text; the RPC value may be any JSON type.
   case Rejected(code: Int, message: String, data: Option[String])
+  case RestoreRejected(code: Int, message: String, data: Option[String])
   case Incomplete
   case Refused
   case PermissionDenied
+  case TimedOut(phase: String)
 
 object WireFault:
   def from(fault: ProtocolFault): WireFault =
     fault match
-      case ProtocolFault.Malformed        => Malformed
-      case ProtocolFault.BindMissing      => BindMissing
-      case ProtocolFault.Rejected(reason) => Rejected(reason.code, reason.message, reason.data.map(_.toJson))
+      case ProtocolFault.Malformed               => Malformed
+      case ProtocolFault.Rejected(reason)        => Rejected(reason.code, reason.message, reason.data.map(_.toJson))
+      case ProtocolFault.RestoreRejected(reason) =>
+        RestoreRejected(reason.code, reason.message, reason.data.map(_.toJson))
       case ProtocolFault.Incomplete       => Incomplete
       case ProtocolFault.Refused          => Refused
       case ProtocolFault.PermissionDenied => PermissionDenied
+      case ProtocolFault.TimedOut(phase)  => TimedOut(phase.label)
+
+enum WireHarnessFeature derives Schema, JsonCodec:
+  case RestrictedExecution, ModelSelection, ToolSelection, Continuation, HistoryReplay
+
+object WireHarnessFeature:
+  def from(feature: HarnessFeature): WireHarnessFeature =
+    feature match
+      case HarnessFeature.RestrictedExecution => RestrictedExecution
+      case HarnessFeature.ModelSelection      => ModelSelection
+      case HarnessFeature.ToolSelection       => ToolSelection
+      case HarnessFeature.Continuation        => Continuation
+      case HarnessFeature.HistoryReplay       => HistoryReplay
 
 enum WireFailure derives Schema, JsonCodec:
   case UnknownSession(id: String)
@@ -57,6 +72,7 @@ enum WireFailure derives Schema, JsonCodec:
   case Exited(code: Int)
   case Protocol(fault: WireFault)
   case BadResume
+  case Unsupported(feature: WireHarnessFeature)
   case SessionsUnreadable
   case SessionsUnwritable
   case SessionsMalformed
@@ -64,16 +80,19 @@ enum WireFailure derives Schema, JsonCodec:
 object WireFailure:
   def from(failure: HarnessFailure): WireFailure =
     failure match
-      case HarnessFailure.UnknownSession(id) => UnknownSession(id.value)
-      case HarnessFailure.Cancelled          => Cancelled
-      case HarnessFailure.Exited(code)       => Exited(code)
-      case HarnessFailure.Protocol(fault)    => Protocol(WireFault.from(fault))
-      case HarnessFailure.BadResume          => BadResume
-      case HarnessFailure.Sessions(error)    =>
-        error match
-          case terret.session.SessionIndexError.Unreadable => SessionsUnreadable
-          case terret.session.SessionIndexError.Unwritable => SessionsUnwritable
-          case terret.session.SessionIndexError.Malformed  => SessionsMalformed
+      case HarnessFailure.UnknownSession(id)   => UnknownSession(id.value)
+      case HarnessFailure.Cancelled            => Cancelled
+      case HarnessFailure.Exited(code)         => Exited(code)
+      case HarnessFailure.Protocol(fault)      => Protocol(WireFault.from(fault))
+      case HarnessFailure.BadResume            => BadResume
+      case HarnessFailure.Unsupported(feature) => Unsupported(WireHarnessFeature.from(feature))
+
+  def checkpoint(error: SessionIndexError): WireFailure =
+    error match
+      case SessionIndexError.Unreadable => SessionsUnreadable
+      case SessionIndexError.Unwritable => SessionsUnwritable
+      case SessionIndexError.Malformed  => SessionsMalformed
+end WireFailure
 
 enum WireOutcome derives Schema, JsonCodec:
   case Completed
@@ -83,9 +102,10 @@ enum WireOutcome derives Schema, JsonCodec:
 object WireOutcome:
   def from(outcome: TurnOutcome): WireOutcome =
     outcome match
-      case TurnOutcome.Completed     => Completed
-      case TurnOutcome.Cancelled     => Cancelled
-      case TurnOutcome.Failed(error) => Failed(WireFailure.from(error))
+      case TurnOutcome.Completed               => Completed
+      case TurnOutcome.Cancelled               => Cancelled
+      case TurnOutcome.Failed(error)           => Failed(WireFailure.from(error))
+      case TurnOutcome.CheckpointFailed(error) => Failed(WireFailure.checkpoint(error))
 
 enum WireState derives Schema, JsonCodec:
   case Open
@@ -217,6 +237,7 @@ enum JobFailure derives Schema, JsonCodec:
   case WorktreeFailed
   case WorktreePruneFailed
   case BadResume
+  case Closed
   case SessionsUnreadable
   case SessionsUnwritable
   case SessionsMalformed
@@ -237,11 +258,12 @@ object JobFailure:
           case CatalogError.Malformed(path, diagnostic) => ModelsMalformed(path, diagnostic.message)
       case TerretError.Worktree(error) => worktree(error)
       case TerretError.BadResume       => BadResume
+      case TerretError.Closed          => Closed
       case TerretError.Sessions(error) =>
         error match
-          case terret.session.SessionIndexError.Unreadable => SessionsUnreadable
-          case terret.session.SessionIndexError.Unwritable => SessionsUnwritable
-          case terret.session.SessionIndexError.Malformed  => SessionsMalformed
+          case SessionIndexError.Unreadable => SessionsUnreadable
+          case SessionIndexError.Unwritable => SessionsUnwritable
+          case SessionIndexError.Malformed  => SessionsMalformed
 
   private def worktree(error: WorktreeError): JobFailure =
     error match

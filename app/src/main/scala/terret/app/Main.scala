@@ -2,8 +2,9 @@ package terret.app
 
 import terret.dsh.DshHarness
 import terret.grok.{GrokHarness, GrokHome, GrokModels, SandboxError, Spawner, SystemPerlProcessGroup}
-import terret.harness.Harness
+import terret.harness.{Harness, ModelSelection}
 import terret.milestone.MilestoneGate
+import terret.model.ModelCatalog
 import zio.{ExitCode, Scope, UIO, ZIO, ZIOAppArgs, ZIOAppDefault, ZLayer}
 
 import java.nio.file.Path
@@ -32,7 +33,7 @@ object Main extends ZIOAppDefault:
         )
         _ <- Process
           .listen(config, gate)
-          .provideSomeLayer(wired(config, state, gate) ++ GrokModels.layer(config.grokConfig))
+          .provideSomeLayer(wired(config, state))
           .mapError {
             case error: ProcessError => AppFailure.Process(error)
             case error: SandboxError => AppFailure.Sandbox(error)
@@ -67,27 +68,27 @@ object Main extends ZIOAppDefault:
     ZIO.consoleWith(_.printLineError(message)).orDie *>
       exit(ExitCode.failure).as(ExitCode.failure)
 
-  private def wired(
-      config: ProcessConfig,
-      state: Path,
-      milestones: MilestoneGate,
-  ): ZLayer[Scope, SandboxError, Harness] =
+  private def wired(config: ProcessConfig, state: Path): ZLayer[Scope, SandboxError, Harness & ModelCatalog] =
     config.harness match
       case ProcessHarness.Grok(grok) =>
         val spawner = SystemPerlProcessGroup.layer >>> Spawner.layer
-        (ZLayer.environment[Scope] ++ GrokHome.layer(config.grokConfig, state) ++ spawner) >>> GrokHarness.layer(
-          grok,
-          config.writeRoots,
-          config.mcp,
-          network = config.network,
-          milestones = milestones,
-          journal = config.journal,
-          readRoots = config.readRoots,
-          root = config.root,
-          budget = config.budget,
-          worktreeRoot = Some(config.worktreeRoot.path),
+        val adapter =
+          (ZLayer.environment[Scope] ++ GrokHome.layer(config.grokConfig, state) ++ spawner) >>> GrokHarness.layer(
+            grok,
+            config.writeRoots,
+            config.mcp,
+            network = config.network,
+            readRoots = config.readRoots,
+            root = config.root,
+            budget = config.budget,
+            worktreeRoot = Some(config.worktreeRoot.path),
+          )
+        adapter >+> ZLayer.fromFunction((harness: Harness) =>
+          harness.capabilities.model match
+            case ModelSelection.Selectable  => GrokModels.read(config.grokConfig)
+            case ModelSelection.DefaultOnly => ModelCatalog.empty
         )
-      case ProcessHarness.Dsh(dsh) => DshHarness.layer(dsh, milestones, config.journal)
+      case ProcessHarness.Dsh(dsh) => DshHarness.layer(dsh) ++ ZLayer.succeed(ModelCatalog.empty)
 end Main
 
 enum AppFailure:

@@ -3,7 +3,7 @@ package terret.grok
 import zio.json.*
 import zio.json.ast.Json
 import zio.stream.{ZChannel, ZPipeline, ZStream}
-import zio.{Chunk, Ref, Scope, UIO, ZIO}
+import zio.{Chunk, Exit, Ref, Scope, UIO, ZIO, durationInt}
 
 import java.io.{IOException, InputStream}
 import java.nio.charset.StandardCharsets
@@ -72,7 +72,7 @@ object SandboxLog:
   def spawn: ZIO[Scope, Nothing, SandboxLog] =
     suppressed.zip(executable).flatMap { (off, present) =>
       if off || !present then inactive(LogError.Unavailable)
-      else ZIO.acquireRelease(open)(stop).foldZIO(inactive, arm)
+      else arm.catchAll(inactive)
     }
 
   def parse(line: String): Either[LogError, (DenialTag, Denial)] =
@@ -101,12 +101,25 @@ object SandboxLog:
   private[grok] def attached(feed: SandboxFeed, state: Ref[Detection]): SandboxLog =
     Attached(feed, state)
 
-  private def arm(process: Process): ZIO[Scope, Nothing, SandboxLog] =
+  private def arm: ZIO[Scope, LogError, SandboxLog] =
     for
       feed  <- SandboxFeed.make
       state <- Ref.make[Detection](Detection.On)
-      _     <- readAll(process, feed, state).forkScoped
+      _     <- supervise(open)(stop)(readAll(_, feed, state))
     yield Attached(feed, state)
+
+  private[grok] def supervise[E, A](acquire: ZIO[Any, E, A])(stop: A => UIO[Unit])(
+      read: A => UIO[Unit]
+  ): ZIO[Scope, E, Unit] =
+    ZIO.acquireRelease {
+      for
+        workers  <- Scope.make
+        resource <- acquire
+        _        <- ZIO.suspendSucceed(read(resource)).interruptible.forkIn(workers)
+      yield (resource, workers)
+    } { (resource, workers) =>
+      stop(resource).ensuring(workers.close(Exit.unit))
+    }.unit
 
   private def readAll(process: Process, feed: SandboxFeed, state: Ref[Detection]): UIO[Unit] =
     pump(process.getInputStream, feed, state).zipPar(pump(process.getErrorStream, feed, state)) *>
@@ -145,10 +158,15 @@ object SandboxLog:
       .mapError(_ => LogError.Unavailable)
 
   private def stop(process: Process): UIO[Unit] =
-    ZIO.attemptBlocking(process.destroy()).ignore *>
-      close(process.getInputStream) *>
-      close(process.getErrorStream) *>
+    val exited     = ZIO.attemptBlockingInterrupt(process.waitFor()).ignore.interruptible
+    val signal     = ZIO.attemptBlocking(process.toHandle.destroy()).ignore
+    val force      = ZIO.attemptBlocking(process.toHandle.destroyForcibly()).ignore
+    val closePipes = close(process.getInputStream) *> close(process.getErrorStream) *>
       close(process.getOutputStream)
+    (signal *> exited.timeout(1.second).flatMap {
+      case Some(_) => ZIO.unit
+      case None    => force *> exited
+    }).ensuring(closePipes)
 
   private def close(stream: java.io.Closeable): UIO[Unit] =
     ZIO.attemptBlocking(stream.close()).ignore

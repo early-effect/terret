@@ -2,13 +2,12 @@ package terret.grok
 
 import slayer.*
 import terret.event.{CallId, Event, ToolCall, ToolName, TurnOutcome}
-import terret.harness.{HarnessFailure, ProtocolFault, RpcRejection}
-import terret.milestone.MilestoneSink
+import terret.harness.{HarnessFailure, HydrationMode, ProtocolFault, RpcRejection}
+import terret.grok.AdapterFixture.{adapter, collect, local, prepare, publicId, server}
 import terret.model.ModelKey
 import terret.permission.{Ceiling, Permission, PermissionPolicy}
 import terret.prompt.Prompt
-import terret.session.SessionId
-import terret.transcript.{Entry, Retain}
+import terret.transcript.{JournalBound, Retain}
 import terret.workspace.Workspace
 import zio.json.ast.Json
 import zio.test.*
@@ -27,13 +26,14 @@ object AcpHarnessSpec extends ZIOSpecDefault:
       drive(closedFrames) { (harness, seen) =>
         for
           root     <- workspace
-          id       <- harness.open(root, Ceiling.closed, PermissionPolicy.Closed)
-          loaded   <- harness.resume(id).runCollect
-          again    <- harness.resume(id).runCollect
-          streamed <- harness.prompt(id, Prompt("hello")).runCollect
+          service  <- server(harness)
+          session  <- service.open(root)
+          loaded   <- service.resume(session.id).runCollect
+          again    <- service.resume(session.id).runCollect
+          streamed <- service.run(session.id, Prompt("hello")).runCollect
           record   <- seen.get
         yield assertTrue(
-          id.value == "sess-1",
+          session.id.value != "sess-1",
           loaded == Chunk(Event.Assistant("welcome back"), Event.ToolStarted(edit)),
           again == loaded,
           record.methods.count(_ == "session/load") == 1,
@@ -52,10 +52,10 @@ object AcpHarnessSpec extends ZIOSpecDefault:
     test("inherit allows the edit") {
       drive(inheritFrames) { (harness, seen) =>
         for
-          root   <- workspace
-          id     <- harness.open(root, Ceiling.all, PermissionPolicy.Inherit)
-          _      <- harness.prompt(id, Prompt("hello")).runDrain
-          record <- seen.get
+          root    <- workspace
+          session <- harness.open(publicId, local(root, Ceiling.all, PermissionPolicy.Inherit))
+          _       <- collect(session, Prompt("hello"))
+          record  <- seen.get
         yield assertTrue(record.payloads.exists(option(_, "allow-once")))
       }
     },
@@ -63,11 +63,11 @@ object AcpHarnessSpec extends ZIOSpecDefault:
       val ceiling = Ceiling(Set(Permission.ReadWorkspace, Permission.RunCommands))
       drive(spawnTurn) { (harness, seen) =>
         for
-          root   <- workspace
-          id     <- harness.open(root, ceiling, PermissionPolicy.Clamp(ceiling))
-          _      <- harness.prompt(id, Prompt("go")).runDrain
-          record <- seen.get
-          seat   <- harness.helperSeat(id, "call_h")
+          root    <- workspace
+          session <- harness.open(publicId, local(root, ceiling, PermissionPolicy.Clamp(ceiling)))
+          _       <- collect(session, Prompt("go"))
+          record  <- seen.get
+          seat    <- session.helperSeat("call_h")
         yield assertTrue(
           seat.isEmpty,
           record.payloads.exists(followup(_, "SpawnSubagents")),
@@ -86,14 +86,14 @@ object AcpHarnessSpec extends ZIOSpecDefault:
       )
       drive(spawnOpen, after = After.Park, sandbox = Seated(temp)) { (harness, seen) =>
         for
-          root <- workspace
-          id   <- harness.open(root, ceiling, PermissionPolicy.Clamp(ceiling))
-          turn <- harness.prompt(id, Prompt("go")).runDrain.fork
-          _    <- awaitAllow(seen)
-          seat <- harness.helperSeat(id, "call_h")
-          _    <- harness.cancel(id)
-          _    <- turn.join
-          log  <- harness.transcript(id)
+          root     <- workspace
+          session  <- harness.open(publicId, local(root, ceiling, PermissionPolicy.Clamp(ceiling)))
+          prepared <- prepare(session, Prompt("go"))
+          turn     <- adapter(prepared.collect).forkScoped
+          _        <- awaitAllow(seen)
+          seat     <- session.helperSeat("call_h")
+          _        <- prepared.turn.stop
+          log      <- turn.join
         yield assertTrue(
           seat.exists { found =>
             found.workspace == root.path.normalize &&
@@ -104,10 +104,29 @@ object AcpHarnessSpec extends ZIOSpecDefault:
             found.hosts.isEmpty &&
             found.allow == ceiling.allow
           },
-          log.events.exists {
+          log.exists {
             case Event.Progress(text, _) => text == "helper call_h cancelled"
             case _                       => false
           },
+        )
+      }
+    },
+    test("a completed turn releases its helper seat and output callback") {
+      val ceiling = Ceiling(Set(Permission.ReadWorkspace, Permission.RunCommands, Permission.SpawnSubagents))
+      drive(
+        spawnOpen :+ ok(3, Json.Obj("stopReason" -> Json.Str("end_turn"))),
+        sandbox = Seated(Path.of("/session-temp")),
+      ) { (harness, seen) =>
+        for
+          root    <- workspace
+          session <- harness.open(publicId, local(root, ceiling, PermissionPolicy.Clamp(ceiling)))
+          events  <- collect(session, Prompt("go"))
+          seat    <- session.helperSeat("call_h")
+          replies <- seen.get
+        yield assertTrue(
+          finished(events, TurnOutcome.Completed),
+          seat.isEmpty,
+          replies.payloads.exists(option(_, "allow-once")),
         )
       }
     },
@@ -121,25 +140,19 @@ object AcpHarnessSpec extends ZIOSpecDefault:
           Permission.SpawnSubagents,
         )
       )
-      Ref.make(Chunk.empty[Event]).flatMap { recorded =>
-        val sink = new MilestoneSink:
-          def started(id: SessionId, cursor: Option[Long], epoch: Long): UIO[Unit] = ZIO.unit
-          def appended(id: SessionId, entry: Entry): UIO[Unit]                     = recorded.update(_ :+ entry.event)
-          def failed(id: SessionId, failure: HarnessFailure, cursor: Option[Long], epoch: Long): UIO[Unit] = ZIO.unit
-        drive(spawnOpen, after = After.Park, sandbox = Seated(temp), milestones = sink) { (harness, seen) =>
-          for
-            root   <- workspace
-            id     <- harness.open(root, ceiling, PermissionPolicy.Clamp(ceiling))
-            turn   <- harness.prompt(id, Prompt("go")).runDrain.fork
-            _      <- awaitAllow(seen)
-            _      <- harness.close
-            _      <- turn.join
-            events <- recorded.get
-          yield assertTrue(events.exists {
-            case Event.Progress(text, _) => text == "helper call_h cancelled"
-            case _                       => false
-          })
-        }
+      drive(spawnOpen, after = After.Park, sandbox = Seated(temp)) { (harness, seen) =>
+        for
+          root    <- workspace
+          service <- server(harness, PermissionPolicy.Clamp(ceiling))
+          session <- service.open(root)
+          turn    <- service.run(session.id, Prompt("go")).runCollect.forkScoped
+          _       <- awaitAllow(seen)
+          _       <- service.shutdown
+          events  <- turn.join
+        yield assertTrue(events.exists {
+          case Event.Progress(text, _) => text == "helper call_h cancelled"
+          case _                       => false
+        })
       }
     },
     test("a workspace write is allowed when both grants are present") {
@@ -404,15 +417,15 @@ object AcpHarnessSpec extends ZIOSpecDefault:
         loaded        <- drive(handshake ++ frames) { (harness, _) =>
           for
             root    <- workspace
-            session <- harness.open(root, Ceiling.closed, PermissionPolicy.Closed)
-            result  <- harness.resume(session).runDrain.either
+            session <- harness.open(publicId, local(root))
+            result  <- session.hydrate(HydrationMode.Stage(JournalBound.default)).unit.either
           yield result
         }
       yield assertTrue(
         Wire.parse(matchId) == Right(Wire.Err(id, reason)),
         rejected == Left(failure),
         prompted == Exit.succeed(Chunk(Event.TurnFinished(TurnOutcome.Failed(failure)))),
-        loaded == Left(failure),
+        loaded == Left(HarnessFailure.Protocol(ProtocolFault.RestoreRejected(reason))),
       )
     },
     test("ACP error responses require an integer code and a message and preserve explicit null data") {
@@ -438,14 +451,15 @@ object AcpHarnessSpec extends ZIOSpecDefault:
     test("cancel tells the agent") {
       drive(cancelFrames, after = After.Park) { (harness, seen) =>
         for
-          root   <- workspace
-          id     <- harness.open(root, Ceiling.all, PermissionPolicy.Inherit)
-          parked <- Promise.make[Nothing, Unit]
-          fiber  <- Retain.parked.locally(_ => parked.succeed(()).unit) {
-            harness.prompt(id, Prompt("stay")).runCollect.fork
+          root    <- workspace
+          service <- server(harness, PermissionPolicy.Inherit)
+          session <- service.open(root)
+          parked  <- Promise.make[Nothing, Unit]
+          fiber   <- Retain.parked.locally(_ => parked.succeed(()).unit) {
+            service.run(session.id, Prompt("stay")).runCollect.forkScoped
           }
           _      <- parked.await
-          _      <- harness.cancel(id)
+          _      <- service.cancel(session.id)
           got    <- fiber.join
           record <- seen.get
         yield assertTrue(
@@ -496,8 +510,8 @@ object AcpHarnessSpec extends ZIOSpecDefault:
       drive(replayFrames(params, id, phrase, avoided)) { (harness, seen) =>
         for
           root    <- workspace
-          session <- harness.open(root, recordedCeiling, PermissionPolicy.Clamp(recordedCeiling))
-          got     <- harness.prompt(session, Prompt("go")).runCollect
+          session <- harness.open(publicId, local(root, recordedCeiling, PermissionPolicy.Clamp(recordedCeiling)))
+          got     <- collect(session, Prompt("go"))
           record  <- seen.get
         yield (got, record)
       }
@@ -517,10 +531,10 @@ object AcpHarnessSpec extends ZIOSpecDefault:
   private def promptExit(frames: Chunk[Json], after: After, failPermission: Boolean) =
     drive(frames, after = after, failPermission = failPermission) { (harness, seen) =>
       for
-        root   <- workspace
-        id     <- harness.open(root, recordedCeiling, PermissionPolicy.Clamp(recordedCeiling))
-        exit   <- harness.prompt(id, Prompt("go")).runCollect.exit
-        record <- seen.get
+        root    <- workspace
+        session <- harness.open(publicId, local(root, recordedCeiling, PermissionPolicy.Clamp(recordedCeiling)))
+        exit    <- collect(session, Prompt("go")).exit
+        record  <- seen.get
       yield (exit, record)
     }
 
@@ -573,20 +587,19 @@ object AcpHarnessSpec extends ZIOSpecDefault:
 
   private def turn(harness: GrokHarness, seen: Ref[Seen], ceiling: Ceiling) =
     for
-      root   <- workspace
-      id     <- harness.open(root, ceiling, PermissionPolicy.Clamp(ceiling))
-      got    <- harness.prompt(id, Prompt("go")).runCollect
-      record <- seen.get
+      root    <- workspace
+      session <- harness.open(publicId, local(root, ceiling, PermissionPolicy.Clamp(ceiling)))
+      got     <- collect(session, Prompt("go"))
+      record  <- seen.get
     yield (got, record)
 
-  private def drive[A](
+  private def drive[E >: HarnessFailure, A](
       frames: Chunk[Json],
       roots: Chunk[Workspace] = Chunk.empty,
       after: After = After.Eof,
       failPermission: Boolean = false,
       sandbox: ShellSandbox = ShellSandbox.ready,
-      milestones: MilestoneSink = MilestoneSink.discard,
-  )(use: (GrokHarness, Ref[Seen]) => ZIO[Any, HarnessFailure, A]): ZIO[Any, HarnessFailure, A] =
+  )(use: (GrokHarness, Ref[Seen]) => ZIO[Scope, E, A]): ZIO[Any, E, A] =
     ZIO.scoped {
       (for
         pipe    <- ZIO.service[RpcPipe]
@@ -617,7 +630,6 @@ object AcpHarnessSpec extends ZIOSpecDefault:
           spawner,
           acp,
           roots,
-          milestones = milestones,
           sandbox = sandbox,
           homes = GrokHomeSpec.stub,
         )

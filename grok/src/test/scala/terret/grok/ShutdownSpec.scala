@@ -11,7 +11,7 @@ import terret.workspace.Workspace
 import terret.Terret
 import zio.json.ast.Json
 import zio.test.*
-import zio.{Chunk, IO, Ref, Scope, ZIO}
+import zio.{Chunk, Exit, IO, Ref, Scope, ZIO}
 
 object ShutdownSpec extends ZIOSpecDefault:
   def spec = suite("shutdown")(
@@ -73,22 +73,20 @@ object ShutdownSpec extends ZIOSpecDefault:
                 )
               yield SessionBound(sandbox, terms)
           harness  <- GrokHarness.build(GrokConfig.cli, spawner, acp, sandboxes, homes = GrokHomeSpec.stub)
-          id       <- harness.open(root, Ceiling.closed, PermissionPolicy.Closed)
-          refused  <- ZIO.scoped(harness.checkRetirement(id)).either
+          scope    <- ZIO.scopeWith(_.fork)
+          session  <- scope.extend(harness.open(AdapterFixture.publicId, AdapterFixture.local(root)))
+          refused  <- ZIO.scoped(session.checkRetirement).either
           stopped  <- killed.get
           retired  <- closed.get
           _        <- exit.set(Some(0))
-          _        <- harness.checkRetirement(id)
-          _        <- harness.retire(id)
-          _        <- harness.checkRetirement(id)
-          gone     <- harness.transcript(id).either
+          _        <- session.checkRetirement
+          _        <- scope.close(Exit.unit)
           didKill  <- killed.get
           didClose <- closed.get
         yield assertTrue(
           refused == Left(HarnessFailure.Protocol(ProtocolFault.Refused)),
           !stopped,
           !retired,
-          gone == Left(HarnessFailure.UnknownSession(id)),
           !didKill,
           didClose,
         )).provideSome[Scope](stubbed[AcpOpen], stubbed[Spawner])

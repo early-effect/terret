@@ -1,6 +1,5 @@
 package terret.grok
 
-import heddle.LinePipe
 import terret.harness.{HarnessFailure, ProtocolFault}
 import terret.model.ModelKey
 import terret.permission.{Ceiling, PermissionPolicy}
@@ -20,6 +19,10 @@ trait AcpOpen:
   ): ZIO[Scope, HarnessFailure, RpcPipe]
 
 object AcpOpen:
+  private[grok] val noBinding =
+    ZIO.logWarning("Grok WebSocket transport has no configured binding") *>
+      ZIO.fail(HarnessFailure.Protocol(ProtocolFault.Incomplete))
+
   def live(config: GrokConfig, spawner: Spawner): AcpOpen = new:
     def open(
         workspace: Workspace,
@@ -35,18 +38,13 @@ object AcpOpen:
           val argv = Launch.stdio(config, policy, ceiling, mcp, network, model)
           for
             prepared <- ZIO.fromOption(home).orElseFail(HarnessFailure.Protocol(ProtocolFault.Incomplete))
-            opened   <- ZIO.acquireRelease {
-              spawner.spawn(argv.command, argv.args, workspace, prepared.path).flatMap { spawned =>
-                spawned.destroy.memoize.map(stop => (spawned, stop.uninterruptible))
-              }
-            }(_._2)
-            (spawned, stop) = opened
-            _    <- Spawner.interruptOnClose(Spawner.drain(spawned.stderr))
-            pipe <- LineRpc.make(LinePipe.streams(spawned.stdout, spawned.stdin), stop)
+            pipe     <- LineRpc
+              .stdio(spawner.spawn(argv.command, argv.args, workspace, prepared.path))
+              .mapError(_ => HarnessFailure.Protocol(ProtocolFault.Incomplete))
           yield pipe
         case GrokTransport.AcpWebSocket =>
           config.bind match
-            case None       => ZIO.fail(HarnessFailure.Protocol(ProtocolFault.BindMissing))
+            case None       => noBinding
             case Some(bind) => WsClient.connect(bind)
         case GrokTransport.Cli =>
           ZIO.fail(HarnessFailure.Protocol(ProtocolFault.Incomplete))

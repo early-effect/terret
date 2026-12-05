@@ -40,7 +40,7 @@ object LiveGrokSpec extends ZIOSpecDefault:
         ZIO.scoped {
           for
             (root, harness, id, _) <- session(granted, PermissionPolicy.Clamp(granted))
-            events                 <- harness.prompt(id, Prompt(write)).runCollect
+            events                 <- harness.run(id, Prompt(write)).runCollect
             out = root.path.resolve("out.txt")
             exists <- ZIO.attemptBlocking(Files.exists(out))
             text   <- ZIO.attemptBlocking(if exists then Files.readString(out) else "")
@@ -57,7 +57,7 @@ object LiveGrokSpec extends ZIOSpecDefault:
           for
             (_, harness, id, _) <- session(shell, PermissionPolicy.Clamp(shell))
             fiber               <- harness
-              .prompt(id, Prompt("sleep 60"))
+              .run(id, Prompt("sleep 60"))
               .runCollect
               .fork
             _      <- ZIO.sleep(1.second)
@@ -70,7 +70,7 @@ object LiveGrokSpec extends ZIOSpecDefault:
         ZIO.scoped {
           for
             (_, harness, id, _) <- session(Ceiling.closed, PermissionPolicy.Closed)
-            events              <- harness.prompt(id, Prompt(quiet)).runCollect
+            events              <- harness.run(id, Prompt(quiet)).runCollect
           yield assertTrue(finished(events, TurnOutcome.Completed), !started(events))
         }
       } @@ TestAspect.timeout(3.minutes),
@@ -79,8 +79,8 @@ object LiveGrokSpec extends ZIOSpecDefault:
           for
             probe               <- fresh(outside.resolve(s"tee-${UUID.randomUUID}.txt"))
             (_, harness, id, _) <- session(granted, PermissionPolicy.Clamp(granted))
-            events              <- harness.prompt(id, Prompt(s"echo hi | tee $probe")).runCollect
-            followed            <- harness.prompt(id, Prompt(quiet)).runCollect
+            events              <- harness.run(id, Prompt(s"echo hi | tee $probe")).runCollect
+            followed            <- harness.run(id, Prompt(quiet)).runCollect
             exported            <- harness.transcript(id)
             exists              <- ZIO.attemptBlocking(Files.exists(probe))
           yield assertTrue(
@@ -95,7 +95,7 @@ object LiveGrokSpec extends ZIOSpecDefault:
         ZIO.scoped {
           for
             (_, harness, id, _) <- session(shell, PermissionPolicy.Clamp(shell))
-            events              <- harness.prompt(id, Prompt(ticking)).runCollect
+            events              <- harness.run(id, Prompt(ticking)).runCollect
             exported            <- harness.transcript(id)
           yield assertTrue(
             endings(events) == Chunk(TurnOutcome.Completed),
@@ -109,7 +109,7 @@ object LiveGrokSpec extends ZIOSpecDefault:
         ZIO.scoped {
           for
             (harness, id, log)  <- mcpSession
-            events              <- harness.prompt(id, Prompt(histosVersion)).runCollect
+            events              <- harness.run(id, Prompt(histosVersion)).runCollect
             advertised          <- advertised(log)
             permissionRequested <- asked(log, "session/request_permission")
           yield (assertTrue(advertised) ?? "session/new did not advertise histos") &&
@@ -128,9 +128,9 @@ object LiveGrokSpec extends ZIOSpecDefault:
         for
           (root, harness, id, wire) <- session(shell, PermissionPolicy.Clamp(shell))
           before                    <- wire.size
-          events                    <- harness.prompt(id, Prompt(write)).runCollect
+          events                    <- harness.run(id, Prompt(write)).runCollect
           permissionRequested       <- wire.askedSince(before)
-          followed                  <- harness.prompt(id, Prompt(quiet)).runCollect
+          followed                  <- harness.run(id, Prompt(quiet)).runCollect
           exported                  <- harness.transcript(id)
           out = root.path.resolve("out.txt")
           exists <- ZIO.attemptBlocking(Files.exists(out))
@@ -151,9 +151,9 @@ object LiveGrokSpec extends ZIOSpecDefault:
           dir                    <- freshDir(outside.resolve(s"heredoc-${UUID.randomUUID}"))
           (_, harness, id, wire) <- session(granted, PermissionPolicy.Clamp(granted))
           before                 <- wire.size
-          events                 <- harness.prompt(id, Prompt(heredoc(dir))).runCollect
+          events                 <- harness.run(id, Prompt(heredoc(dir))).runCollect
           permissionRequested    <- wire.askedSince(before)
-          followed               <- harness.prompt(id, Prompt(quiet)).runCollect
+          followed               <- harness.run(id, Prompt(quiet)).runCollect
           exported               <- harness.transcript(id)
           written = dir.resolve("Probe.java")
           exists <- ZIO.attemptBlocking(Files.exists(written))
@@ -193,8 +193,9 @@ object LiveGrokSpec extends ZIOSpecDefault:
         sandbox = ShellSandbox.missing,
         homes = GrokHome.live(GrokModels.defaultPath, dir.resolve(".terret-state")),
       )
-      id <- harness.open(root, ceiling, policy)
-    yield (root, harness, id, wire)
+      service <- AdapterFixture.server(harness, policy)
+      session <- service.open(root, ceiling)
+    yield (root, service, session.id, wire)
 
   private val histosVersion =
     "Call use_tool with tool_name histos__version and an empty object as tool_input. Then reply with the single word done."
@@ -224,8 +225,9 @@ object LiveGrokSpec extends ZIOSpecDefault:
         sandbox = ShellSandbox.missing,
         homes = GrokHome.live(GrokModels.defaultPath, dir.resolve(".terret-state")),
       )
-      id <- harness.open(root, Ceiling.closed, PermissionPolicy.Closed)
-    yield (harness, id, wire.file)
+      service <- AdapterFixture.server(harness)
+      session <- service.open(root)
+    yield (service, session.id, wire.file)
 
   private def advertised(path: Path): ZIO[Any, Nothing, Boolean] =
     ZIO.attemptBlocking {
@@ -423,24 +425,12 @@ object LiveGrokSpec extends ZIOSpecDefault:
 
   private def tee(inner: Spawner, log: OutputStream): Spawner = new:
     def spawn(command: String, args: Chunk[String], cwd: Workspace, home: Path) =
-      inner.spawn(command, args, cwd, home).map { spawned =>
-        new Spawned:
-          def stdin: OutputStream = spawned.stdin
-          def stdout: InputStream = new TeeInput(spawned.stdout, log)
-          def stderr: InputStream = spawned.stderr
-          def exit                = spawned.exit
-          def destroy             = spawned.destroy
-      }
+      inner.spawn(command, args, cwd, home).map(spawned => spawned.copy(stdout = new TeeInput(spawned.stdout, log)))
 
   private def teeBoth(inner: Spawner, log: OutputStream): Spawner = new:
     def spawn(command: String, args: Chunk[String], cwd: Workspace, home: Path) =
       inner.spawn(command, args, cwd, home).map { spawned =>
-        new Spawned:
-          def stdin: OutputStream = new TeeOutput(spawned.stdin, log)
-          def stdout: InputStream = new TeeInput(spawned.stdout, log)
-          def stderr: InputStream = spawned.stderr
-          def exit                = spawned.exit
-          def destroy             = spawned.destroy
+        spawned.copy(stdin = new TeeOutput(spawned.stdin, log), stdout = new TeeInput(spawned.stdout, log))
       }
 
   private final class TeeInput(inner: InputStream, log: OutputStream) extends InputStream:

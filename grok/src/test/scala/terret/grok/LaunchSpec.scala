@@ -3,12 +3,12 @@ package terret.grok
 import terret.model.ModelKey
 import terret.permission.{Ceiling, Permission, PermissionPolicy}
 import terret.prompt.Prompt
-import terret.session.SessionId
+import java.util.UUID
 import zio.Chunk
 import zio.test.*
 
 object LaunchSpec extends ZIOSpecDefault:
-  private val id     = SessionId("11111111-1111-1111-1111-111111111111")
+  private val id     = GrokSessionId.generated(UUID.fromString("11111111-1111-1111-1111-111111111111"))
   private val closed =
     "Agent,WebFetch,WebSearch,get_command_or_subagent_output,get_task_output,image_edit,image_gen,image_to_video,kill_command_or_subagent,kill_task,monitor,reference_to_video,run_terminal_cmd,run_terminal_command,scheduler_create,scheduler_delete,scheduler_list,search_replace,search_tool,spawn_subagent,task,use_tool,wait_commands_or_subagents,wait_tasks,web_fetch,web_search,workflow,write"
   private val commands = Ceiling(

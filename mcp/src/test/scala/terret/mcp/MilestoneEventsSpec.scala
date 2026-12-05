@@ -163,6 +163,7 @@ object MilestoneEventsSpec extends ZIOSpecDefault:
             (MilestoneKind.Commit, "[histos-0.7.1 7077bce] Pin Histos 0.7.1", Some(1), when.toString),
             (MilestoneKind.Push, "main -> main", Some(2), when.toString),
             (MilestoneKind.PrState, s"merged $url", Some(3), when.toString),
+            (MilestoneKind.TurnFinished, "completed", Some(4), when.toString),
           ),
           found.forall(_.session == session.id.value),
         )
@@ -194,6 +195,7 @@ object MilestoneEventsSpec extends ZIOSpecDefault:
           found.map(row => (row.kind, row.summary)) == Chunk(
             (MilestoneKind.TurnStarted, "started"),
             (MilestoneKind.Commit, "pin [redacted]"),
+            (MilestoneKind.TurnFinished, "completed"),
           ),
           !found.exists(_.summary.contains("ghp_")),
           notes.collect {
@@ -212,7 +214,7 @@ object MilestoneEventsSpec extends ZIOSpecDefault:
     ZIO.scoped {
       for
         gate   <- MilestoneGate.make
-        memory <- InMemory.make(script, gate)
+        memory <- InMemory.make(script)
         terret <- Terret.make(memory, TerretConfig.closed, Hooks.identity, gate)
         mcp    <- ZIO.fromEither(TerretMcp.mcp(terret, "test")).mapError(identity)
         base   <- (mcp.eventsLayer ++ WebhookTransport.unavailable).build

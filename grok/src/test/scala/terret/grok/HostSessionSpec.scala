@@ -1,7 +1,7 @@
 package terret.grok
 
 import slayer.*
-import terret.harness.{HarnessFailure, ProtocolFault}
+import terret.harness.HarnessFailure
 import terret.model.ModelKey
 import terret.permission.{Ceiling, PermissionPolicy}
 import terret.workspace.Workspace
@@ -16,7 +16,7 @@ object HostSessionSpec extends ZIOSpecDefault:
 
   private val idle: Spawner = new:
     def spawn(command: String, args: Chunk[String], cwd: Workspace, home: Path) =
-      ZIO.fail(HarnessFailure.Protocol(ProtocolFault.Incomplete))
+      ZIO.fail(SpawnError.Launch(LaunchError.StartFailed))
 
   def spec = suite("host allowlist session")(
     test("open waits for the allowlist and passes that policy to the agent") {
@@ -74,10 +74,11 @@ object HostSessionSpec extends ZIOSpecDefault:
         sandbox = ShellSandbox.missing,
         homes = GrokHomeSpec.stub,
       )
-      root   <- ZIO.fromEither(Workspace.from("/work")).orDieWith(_ => new IllegalArgumentException("workspace"))
-      id     <- harness.open(root, Ceiling.closed, PermissionPolicy.Closed)
-      passed <- seen.get
-    yield assertTrue(id.value == "sess-1", passed == granted)
+      root    <- ZIO.fromEither(Workspace.from("/work")).orDieWith(_ => new IllegalArgumentException("workspace"))
+      session <- harness.open(AdapterFixture.publicId, AdapterFixture.local(root))
+      remote  <- AdapterFixture.provider(session, GrokConfig.stdio)
+      passed  <- seen.get
+    yield assertTrue(remote.session.value == "sess-1", passed == granted)
 
   private def pull(pending: Ref[Chunk[Json]]): ZIO[Any, HarnessFailure, Option[Json]] =
     pending.modify { waiting =>

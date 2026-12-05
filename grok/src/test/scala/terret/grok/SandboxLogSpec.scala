@@ -4,7 +4,7 @@ import zio.json.*
 import zio.json.ast.Json
 import zio.stream.ZStream
 import zio.test.*
-import zio.{Chunk, Exit, Ref, Scope, UIO, ZIO}
+import zio.{Chunk, Exit, Promise, Ref, Scope, UIO, ZIO, durationInt}
 
 import java.nio.charset.StandardCharsets
 
@@ -14,6 +14,28 @@ object SandboxLogSpec extends ZIOSpecDefault:
   private val path  = "/Users/russ/.ssh/known_hosts"
 
   def spec = suite("sandbox log")(
+    test("scope stops the log source before joining its blocked reader") {
+      ZIO.scoped {
+        for
+          lifetime   <- Scope.make
+          reading    <- Promise.make[Nothing, Unit]
+          released   <- Promise.make[Nothing, Unit]
+          stopped    <- Promise.make[Nothing, Unit]
+          readerExit <- Promise.make[Nothing, Unit]
+          stop = stopped.succeed(()) *> released.succeed(()).unit
+          read = (reading.succeed(()) *> released.await).uninterruptible.ensuring(readerExit.succeed(()).unit)
+          _       <- lifetime.extend(SandboxLog.supervise(ZIO.unit)(_ => stop)(_ => read))
+          _       <- reading.await
+          closing <- lifetime.close(Exit.unit).forkScoped
+          check   <- stopped.await.timeout(1.second).forkScoped
+          _       <- TestClock.adjust(1.second)
+          sawStop <- check.join
+          _       <- released.succeed(())
+          _       <- closing.join
+          ended   <- readerExit.isDone
+        yield assertTrue(sawStop.contains(()), ended)
+      }
+    },
     test("the probe tag is a routable terret denial, and null:probe: is dropped") {
       val raw    = "terret:probe:" + ("0" * 32)
       val parsed = SandboxLog.parse(message(raw, path))

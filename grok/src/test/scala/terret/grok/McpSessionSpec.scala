@@ -2,11 +2,12 @@ package terret.grok
 
 import slayer.*
 import terret.event.{Event, TurnOutcome}
-import terret.harness.{HarnessFailure, ProtocolFault}
+import terret.harness.{HarnessFailure, HarnessFeature, HydrationMode, ProtocolFault}
+import terret.grok.AdapterFixture.{adapter, collect, local, prepare, prior, provider, publicId}
+import terret.transcript.JournalBound
 import terret.model.ModelKey
-import terret.permission.{Ceiling, PermissionPolicy, SessionTools}
+import terret.permission.{Ceiling, PermissionPolicy}
 import terret.prompt.Prompt
-import terret.session.{SessionId, SessionRow}
 import terret.workspace.Workspace
 import zio.json.ast.Json
 import zio.test.*
@@ -22,9 +23,30 @@ object McpSessionSpec extends ZIOSpecDefault:
 
   private val idle: Spawner = new:
     def spawn(command: String, args: Chunk[String], cwd: Workspace, home: Path) =
-      ZIO.fail(HarnessFailure.Protocol(ProtocolFault.Incomplete))
+      ZIO.fail(SpawnError.Launch(LaunchError.StartFailed))
 
   def spec = suite("MCP session")(
+    test("inherited MCP grants fail when the selected Grok transport cannot enforce them") {
+      ZIO.scoped {
+        for
+          root <- workspace
+          cases = Chunk(GrokConfig.cli, GrokConfig.stdio.withApproval(GrokApproval.Always))
+          failures <- ZIO.foreach(cases) { config =>
+            for
+              harness <- GrokHarness.make(
+                config,
+                idle,
+                AcpOpen.live(config, idle),
+                mcp = policy,
+                sandbox = ShellSandbox.missing,
+                homes = GrokHomeSpec.stub,
+              )
+              denied <- harness.open(publicId, local(root)).either
+            yield denied
+          }
+        yield assertTrue(failures == Chunk.fill(2)(Left(HarnessFailure.Unsupported(HarnessFeature.ToolSelection))))
+      }
+    },
     test("session/new and session/load send only the granted server") {
       driven(Duration.Zero)(opened(ZIO.succeed(Chunk(histos, metals))))
     },
@@ -75,22 +97,20 @@ object McpSessionSpec extends ZIOSpecDefault:
             sandbox = ShellSandbox.missing,
             homes = GrokHomeSpec.stub,
           )
-          root <- workspace
-          id = SessionId("restored")
-          _ <- harness.attach(
-            SessionRow(id, root, Ceiling.closed, None, SessionTools.Unset, Some(GrokHomeSpec.historyId)),
-            PermissionPolicy.Closed,
-          )
+          root       <- workspace
+          ref        <- prior("restored")
+          session    <- harness.attach(publicId, local(root), ref)
           _          <- ZIO.addFinalizer(allowClose.succeed(()))
-          first      <- harness.prompt(id, Prompt("continue")).runDrain.fork
+          prepared   <- prepare(session, Prompt("continue"))
+          first      <- adapter(prepared.collect).forkScoped
           _          <- loading.await
-          _          <- harness.cancel(id)
+          _          <- prepared.turn.stop
           _          <- closing.await
-          retry      <- harness.prompt(id, Prompt("retry")).runCollect.fork
+          retry      <- collect(session, Prompt("retry")).forkScoped
           _          <- TestClock.adjust(Duration.Zero)
           whileClose <- opened.get
           _          <- allowClose.succeed(())
-          _          <- first.join
+          stopped    <- first.join
           events     <- retry.join
           attempts   <- opened.get
           releases   <- closed.get
@@ -98,6 +118,7 @@ object McpSessionSpec extends ZIOSpecDefault:
           whileClose == 1,
           attempts == 2,
           releases == 1,
+          stopped == Chunk(Event.TurnFinished(TurnOutcome.Cancelled)),
           events.contains(Event.TurnFinished(TurnOutcome.Completed)),
         )
       }
@@ -139,7 +160,7 @@ object McpSessionSpec extends ZIOSpecDefault:
             homes = GrokHomeSpec.stub,
           )
           root   <- workspace
-          failed <- harness.open(root, Ceiling.closed, PermissionPolicy.Closed).exit
+          failed <- harness.open(publicId, local(root)).exit
           called <- opened.get
         yield assertTrue(
           failed == Exit.fail(HarnessFailure.Protocol(ProtocolFault.Malformed)),
@@ -189,12 +210,13 @@ object McpSessionSpec extends ZIOSpecDefault:
         sandbox = ShellSandbox.missing,
         homes = GrokHomeSpec.stub,
       )
-      root  <- workspace
-      id    <- harness.open(root, Ceiling.closed, PermissionPolicy.Closed)
-      _     <- harness.resume(id).runDrain
-      calls <- written.get
+      root    <- workspace
+      session <- harness.open(publicId, local(root))
+      remote  <- provider(session, GrokConfig.stdio)
+      _       <- session.hydrate(HydrationMode.Stage(JournalBound.default))
+      calls   <- written.get
     yield assertTrue(
-      id.value == "sess-1",
+      remote.session.value == "sess-1",
       servers(calls, "session/new") == Some(sent),
       servers(calls, "session/load") == Some(sent),
     )

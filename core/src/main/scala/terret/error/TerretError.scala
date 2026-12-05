@@ -17,4 +17,5 @@ enum TerretError:
   case Models(error: CatalogError)
   case Worktree(error: WorktreeError)
   case BadResume
+  case Closed
   case Sessions(error: SessionIndexError)

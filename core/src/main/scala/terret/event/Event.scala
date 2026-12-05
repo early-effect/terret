@@ -4,29 +4,26 @@ import zio.Chunk
 
 import java.time.Instant
 
-enum Event:
-  case Assistant(text: String)
-  case Thought(text: String)
-  case ToolStarted(call: ToolCall)
-  case ToolUpdated(call: ToolCall)
-  case Plan(steps: Chunk[PlanStep])
-  case Refused(callId: String, name: String, reason: String)
+sealed trait Event
 
-  /** A seatbelt denial for one command. `operation` is the verb (`read`, `write`), not the seatbelt token. */
-  case SandboxDenied(callId: String, operation: String, path: String, command: String)
-  case TurnFinished(outcome: TurnOutcome)
-  case SteerQueued(actor: String, item: String, text: String, at: Instant)
-  case SteerSent(actor: String, text: String, at: Instant)
-  case TurnCancelled(actor: String, at: Instant)
-  case SessionResumed(actor: String, at: Instant)
-  case SessionOpened(actor: String, workspace: String, model: Option[String], at: Instant)
-  case Pushed(branch: String, sha: String)
+object Event:
+  sealed trait Output extends Event
 
-  /** The turn produced no new output for the stall window. `at` keeps each notice distinct. */
-  case Stalled(summary: String, at: Instant)
+  final case class Assistant(text: String)                                                         extends Output
+  final case class Thought(text: String)                                                           extends Output
+  final case class ToolStarted(call: ToolCall)                                                     extends Output
+  final case class ToolUpdated(call: ToolCall)                                                     extends Output
+  final case class Plan(steps: Chunk[PlanStep])                                                    extends Output
+  final case class Refused(callId: String, name: String, reason: String)                           extends Output
+  final case class SandboxDenied(callId: String, operation: String, path: String, command: String) extends Output
+  final case class Stalled(summary: String, at: Instant)                                           extends Output
+  final case class Progress(summary: String, at: Instant)                                          extends Output
 
-  /** Tool calls since the previous progress notice. `at` keeps each notice distinct. The text names calls, not file
-    * contents.
-    */
-  case Progress(summary: String, at: Instant)
+  final case class TurnFinished(outcome: TurnOutcome)                                                  extends Event
+  final case class SteerQueued(actor: String, item: String, text: String, at: Instant)                 extends Event
+  final case class SteerSent(actor: String, text: String, at: Instant)                                 extends Event
+  final case class TurnCancelled(actor: String, at: Instant)                                           extends Event
+  final case class SessionResumed(actor: String, at: Instant)                                          extends Event
+  final case class SessionOpened(actor: String, workspace: String, model: Option[String], at: Instant) extends Event
+  final case class Pushed(branch: String, sha: String)                                                 extends Event
 end Event

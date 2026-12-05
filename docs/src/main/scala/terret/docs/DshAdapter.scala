@@ -2,7 +2,7 @@ package terret.docs
 
 import specular.*
 import terret.dsh.{DshConfig, DshLine, DshNotice, Launch}
-import terret.event.TurnOutcome
+import terret.harness.HarnessOutcome
 import terret.prompt.Prompt
 import zio.Chunk
 import zio.test.*
@@ -15,9 +15,10 @@ The dsh adapter speaks the headless `--json` projection. The command is `dsh --p
 and the task is one positional argument. The child environment is the session allowlist, with
 `JAVA_TOOL_OPTIONS` removed and the temp variables pointed at a private directory for that spawn.
 A `-Djava.io.tmpdir` on the java command line is later and is accepted. The first prompt omits
-`--session-id`. The opening `session`
-event names the id, and the next prompt passes it back. An id with no stored session fails before the
-task runs, so the adapter does not mint one.
+`--session-id`. The opening `session` event supplies a private DSH id, which the next prompt passes
+back. Warm turns can continue within the same Terret process. DSH supports neither reattaching after
+a Terret restart nor replaying provider history. Terret's retained event log remains available for
+inspection while the session is loaded.
 
 `text` is an assistant event. `thinking` is a thought. `tool_call` starts a tool and `tool_result`
 updates it. A `turn_end` status carries `reason.kind`. `completed` finishes the turn, `aborted`
@@ -26,9 +27,11 @@ control. An `error` event fails the turn and ends the stream without `final`. `f
 answer and does not add a second assistant event. A `turn_end` or an `error` event decides the turn,
 so the process exit code is not a second failure.
 
-Headless has no permission flag. The adapter records the ceiling it was given. A task whose text is a
-single `-` is the CLI's stdin marker, and the adapter rejects it. The process defaults to Grok.
-`harness` `dsh` selects this adapter.
+Select this adapter with `terret.harness = dsh` and explicitly trust its execution with
+`terret.policy = Inherit`. The session must request an unrestricted ceiling and use the DSH profile's
+default model and tools. DSH rejects restricted ceilings, pinned models, and explicit session tool
+grants before launching the child. A task whose text is a single `-` is reserved for CLI stdin and
+is rejected.
 """,
     exampleValue(Launch.argv(DshConfig.headless, Prompt("run the tests"), None).rendered).assert { argv =>
       assertTrue(argv == Chunk("dsh", "--profile", "headless", "--json", "run the tests"))
@@ -41,6 +44,6 @@ single `-` is the CLI's stdin marker, and the adapter rejects it. The process de
     exampleValue(
       DshLine.parse("""{"type":"status","phase":"turn_end","turn":1,"reason":{"kind":"completed"}}""")
     ).assert { parsed =>
-      assertTrue(parsed == Right(DshNotice.Turn(TurnOutcome.Completed)))
+      assertTrue(parsed == Right(DshNotice.Turn(HarnessOutcome.Completed)))
     },
   )

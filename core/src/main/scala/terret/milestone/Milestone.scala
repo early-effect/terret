@@ -86,6 +86,8 @@ object Milestones:
         Chunk(Notice(MilestoneKind.TurnFinished, "cancelled", "turn-finished:cancelled"))
       case Event.TurnFinished(TurnOutcome.Failed(failure)) =>
         Chunk(Notice(MilestoneKind.Error, clip(label(failure)), "error"))
+      case Event.TurnFinished(TurnOutcome.CheckpointFailed(_)) =>
+        Chunk(Notice(MilestoneKind.Error, "session checkpoint failed", "checkpoint"))
       case Event.SteerQueued(_, _, _, _)   => Chunk.empty
       case Event.SteerSent(_, _, _)        => Chunk.empty
       case Event.TurnCancelled(_, _)       => Chunk.empty
@@ -114,19 +116,16 @@ object Milestones:
       case HarnessFailure.Protocol(fault)   =>
         fault match
           case ProtocolFault.Malformed        => "malformed"
-          case ProtocolFault.BindMissing      => "bind missing"
           case ProtocolFault.Rejected(reason) =>
             val message = reason.message.trim
             if message.isEmpty then s"rejected ${reason.code}" else s"rejected ${reason.code}: $message"
-          case ProtocolFault.Incomplete       => "incomplete"
-          case ProtocolFault.Refused          => "refused"
-          case ProtocolFault.PermissionDenied => "permission denied"
-      case HarnessFailure.BadResume       => "bad resume"
-      case HarnessFailure.Sessions(error) =>
-        error match
-          case terret.session.SessionIndexError.Unreadable => "sessions unreadable"
-          case terret.session.SessionIndexError.Unwritable => "sessions unwritable"
-          case terret.session.SessionIndexError.Malformed  => "sessions malformed"
+          case ProtocolFault.RestoreRejected(reason) => s"session restore rejected ${reason.code}: ${reason.message}"
+          case ProtocolFault.Incomplete              => "incomplete"
+          case ProtocolFault.Refused                 => "refused"
+          case ProtocolFault.PermissionDenied        => "permission denied"
+          case ProtocolFault.TimedOut(phase)         => s"${phase.label} timed out"
+      case HarnessFailure.BadResume            => "bad resume"
+      case HarnessFailure.Unsupported(feature) => s"harness does not support $feature"
 
   def clip(text: String): String = DiagnosticText.prefix(text, SummaryLimit)
 

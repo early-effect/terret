@@ -207,8 +207,8 @@ object SessionLaunchSpec extends ZIOSpecDefault:
             spawner <- liveSpawner
             harness <- GrokHarness.build(GrokConfig.cli, spawner, dead, sandboxes, homes = GrokHomeSpec.stub)
             root    <- workspace("session-launch-sessions")
-            _       <- harness.open(root, Ceiling.closed, PermissionPolicy.Closed)
-            _       <- harness.open(root, Ceiling.closed, PermissionPolicy.Closed)
+            _       <- harness.open(AdapterFixture.publicId, AdapterFixture.local(root))
+            _       <- harness.open(terret.session.SessionId("terret-second"), AdapterFixture.local(root))
             dirs    <- seen.get
           yield assertTrue(dirs.length == 2, dirs.distinct.length == 2, dirs.forall(_.nonEmpty))
         }
@@ -290,9 +290,11 @@ object SessionLaunchSpec extends ZIOSpecDefault:
 
   private def sh(spawner: Spawner, root: Workspace, script: String): ZIO[Scope, HarnessFailure, (Int, String)] =
     for
-      spawned <- ZIO.acquireRelease(spawner.spawn("/bin/sh", Chunk("-c", script), root, root.path))(_.destroy)
-      code    <- spawned.exit
-      text    <- ZIO.attemptBlocking(new String(spawned.stdout.readAllBytes(), StandardCharsets.UTF_8)).orDie
+      spawned <- spawner
+        .spawn("/bin/sh", Chunk("-c", script), root, root.path)
+        .mapError(_ => HarnessFailure.Protocol(ProtocolFault.Incomplete))
+      code <- spawned.exit.mapError(_ => HarnessFailure.Protocol(ProtocolFault.Incomplete))
+      text <- ZIO.attemptBlocking(new String(spawned.stdout.readAllBytes(), StandardCharsets.UTF_8)).orDie
     yield (code, text)
 
   private val dead: AcpOpen = new:

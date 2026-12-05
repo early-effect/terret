@@ -1,7 +1,7 @@
 package terret.dsh
 
-import terret.event.{CallId, ToolCall, ToolName, TurnOutcome}
-import terret.harness.{HarnessFailure, ProtocolFault}
+import terret.event.{CallId, ToolCall, ToolName}
+import terret.harness.{HarnessFailure, HarnessOutcome, ProtocolFault}
 import zio.json.*
 import zio.json.ast.Json
 
@@ -11,7 +11,7 @@ enum DshNotice:
   case Assistant(text: String)
   case ToolStarted(call: ToolCall)
   case ToolResult(callId: String, status: String, result: String)
-  case Turn(outcome: TurnOutcome)
+  case Turn(outcome: HarnessOutcome)
   case Final(text: String)
   case Failed
   case Skip
@@ -84,12 +84,12 @@ object DshLine:
       case Some(_) => Right(DshNotice.Skip)
       case None    => Left(ProtocolFault.Malformed)
 
-  private def outcome(reason: Json): Either[ProtocolFault, TurnOutcome] =
+  private def outcome(reason: Json): Either[ProtocolFault, HarnessOutcome] =
     reason match
       case obj: Json.Obj =>
         str(obj, "kind") match
-          case Some("completed") => Right(TurnOutcome.Completed)
-          case Some("aborted")   => Right(TurnOutcome.Cancelled)
+          case Some("completed") => Right(HarnessOutcome.Completed)
+          case Some("aborted")   => Right(HarnessOutcome.Cancelled)
           case Some("blocked")   => Right(failed(ProtocolFault.Refused))
           case Some(_)           => Right(failed(ProtocolFault.Incomplete))
           case None              => Left(ProtocolFault.Malformed)
@@ -106,8 +106,8 @@ object DshLine:
       case Some(Json.Str(_)) => Right(DshNotice.Failed)
       case Some(_)           => Left(ProtocolFault.Malformed)
 
-  private def failed(fault: ProtocolFault): TurnOutcome =
-    TurnOutcome.Failed(HarnessFailure.Protocol(fault))
+  private def failed(fault: ProtocolFault): HarnessOutcome =
+    HarnessOutcome.Failed(HarnessFailure.Protocol(fault))
 
   private def optionalStr(obj: Json.Obj, name: String): Either[ProtocolFault, Option[String]] =
     field(obj, name) match

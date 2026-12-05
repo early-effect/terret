@@ -20,6 +20,5 @@ enum CatalogError:
 
 /** A deliberately coarse diagnostic safe to send to a remote catalog caller. */
 enum CatalogDiagnostic(val message: String):
-  case InvalidSyntax     extends CatalogDiagnostic("Invalid TOML syntax or duplicate key")
-  case ReservedDelimiter extends CatalogDiagnostic("Grok TOML contains a reserved path delimiter")
-  case InvalidSettings   extends CatalogDiagnostic("Invalid Grok settings")
+  case InvalidSyntax   extends CatalogDiagnostic("Invalid model catalog syntax")
+  case InvalidSettings extends CatalogDiagnostic("Invalid model catalog settings")

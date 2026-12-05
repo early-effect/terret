@@ -12,17 +12,22 @@ enum CardPermission derives Schema, JsonCodec:
 
 enum CardFault derives Schema, JsonCodec:
   case Malformed
-  case BindMissing
   case Rejected(code: Int)
+  case RestoreRejected(code: Int)
   case Incomplete
   case Refused
   case PermissionDenied
+  case TimedOut(phase: String)
+
+enum CardHarnessFeature derives Schema, JsonCodec:
+  case RestrictedExecution, ModelSelection, ToolSelection, Continuation, HistoryReplay
 
 enum CardFailure derives Schema, JsonCodec:
   case UnknownSession(id: String)
   case Cancelled
   case Exited(code: Int)
   case Protocol(fault: CardFault)
+  case Unsupported(feature: CardHarnessFeature)
   case BadResume, SessionsUnreadable, SessionsUnwritable, SessionsMalformed
 
 enum CardOutcome derives Schema, JsonCodec:

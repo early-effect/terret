@@ -3,7 +3,6 @@ package terret.grok
 import terret.model.ModelKey
 import terret.permission.{Ceiling, Permission, PermissionPolicy}
 import terret.prompt.Prompt
-import terret.session.SessionId
 import zio.Chunk
 
 final case class Argv(command: String, args: Chunk[String]):
@@ -12,7 +11,7 @@ final case class Argv(command: String, args: Chunk[String]):
 object Launch:
   def cli(
       config: GrokConfig,
-      id: SessionId,
+      id: GrokSessionId,
       prompt: Prompt,
       resume: Boolean,
       policy: PermissionPolicy,
@@ -40,7 +39,7 @@ object Launch:
       mcp: McpPolicy = McpPolicy.empty,
       network: NetworkPolicy = NetworkPolicy.empty,
       model: Option[ModelKey] = None,
-      resume: Option[SessionId] = None,
+      resume: Option[GrokSessionId] = None,
   ): Argv =
     val prior = resume.fold(Chunk.empty[String])(id => Chunk("--resume", id.value))
     Argv(

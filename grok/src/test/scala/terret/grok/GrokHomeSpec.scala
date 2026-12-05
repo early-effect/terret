@@ -22,7 +22,8 @@ object GrokHomeSpec extends ZIOSpecDefault:
             ZIO.scoped {
               for
                 _        <- ZIO.attemptBlocking(Files.writeString(source, contents)).orDie
-                prepared <- home.open(GrokHome.History.Fresh)
+                history  <- home.reserve
+                prepared <- home.open(history.history)
                 isolated <- ZIO.attemptBlocking(Files.readString(prepared.path.resolve("config.toml"))).orDie
               yield assertTrue(isolated == expected)
             }
@@ -38,9 +39,9 @@ object GrokHomeSpec extends ZIOSpecDefault:
           state  = root.resolve("state")
           home   = GrokHome.live(source, state)
           _      <- ZIO.attemptBlocking(Files.writeString(source, "[mcp_servers.bad\ncommand = 'ignored'")).orDie
-          broken <- home.open(GrokHome.History.Fresh).either
+          broken <- home.reserve.either
           _      <- ZIO.attemptBlocking(Files.writeString(source, "[mcp_servers.bad]\n['mcp_servers'.bad]\n")).orDie
-          dupe   <- home.open(GrokHome.History.Fresh).either
+          dupe   <- home.reserve.either
           exists <- ZIO.attemptBlocking(Files.exists(state)).orDie
         yield assertTrue(!exists) && assertMalformed(broken) && assertMalformed(dupe)
       }
@@ -56,18 +57,23 @@ object GrokHomeSpec extends ZIOSpecDefault:
           first <- ZIO
             .scoped {
               for
-                home <- ZIO.serviceWithZIO[GrokHome](_.open(GrokHome.History.Fresh))
+                homes <- ZIO.service[GrokHome]
+                fresh <- homes.reserve
+                home  <- homes.open(fresh.history)
+                _     <- fresh.retain
                 file = home.path.resolve("config.toml")
-                mode    <- ZIO.attemptBlocking(Files.getPosixFilePermissions(file)).orDie
-                dirMode <- ZIO.attemptBlocking(Files.getPosixFilePermissions(home.path)).orDie
-                history <- ZIO.attemptBlocking(home.path.resolve("sessions").toRealPath()).orDie
-                _       <- ZIO.attemptBlocking(Files.writeString(history.resolve("marker"), "owned")).orDie
-              yield (home, history, mode, dirMode)
+                mode     <- ZIO.attemptBlocking(Files.getPosixFilePermissions(file)).orDie
+                dirMode  <- ZIO.attemptBlocking(Files.getPosixFilePermissions(home.path)).orDie
+                history  <- ZIO.attemptBlocking(home.path.resolve("sessions").toRealPath()).orDie
+                empty    <- homes.backing(fresh.history).map(_ == GrokHome.Backing.Empty)
+                _        <- ZIO.attemptBlocking(Files.writeString(history.resolve("marker"), "owned")).orDie
+                occupied <- homes.backing(fresh.history).map(_ == GrokHome.Backing.Occupied)
+              yield (home, history, mode, dirMode, empty && occupied)
             }
             .provideLayer(GrokHome.layer(source, state))
-          (home, history, fileMode, dirMode) = first
+          (home, history, fileMode, dirMode, guarded) = first
           second <- ZIO.scoped(
-            GrokHome.live(source, state).open(GrokHome.History.Resume(home.history)).flatMap { found =>
+            GrokHome.live(source, state).open(home.history).flatMap { found =>
               ZIO.attemptBlocking(Files.readString(found.path.resolve("sessions/marker"))).orDie.map(found -> _)
             }
           )
@@ -82,6 +88,7 @@ object GrokHomeSpec extends ZIOSpecDefault:
           gone && restoredGone,
           history.startsWith(realState),
           marker == "owned",
+          guarded,
           unchanged == original,
           fileMode == PosixFilePermissions.fromString("rw-------"),
           dirMode == PosixFilePermissions.fromString("rwx------"),
@@ -96,7 +103,7 @@ object GrokHomeSpec extends ZIOSpecDefault:
           state  = root.resolve("state")
           legacy = root.resolve("old-sessions")
           homes  = GrokHome.live(source, state)
-          missing <- homes.open(GrokHome.History.Fresh).either
+          missing <- homes.reserve.either
           _       <- ZIO.attemptBlocking {
             Files.writeString(source, sourceConfig)
             Files.createDirectory(legacy)
@@ -107,7 +114,7 @@ object GrokHomeSpec extends ZIOSpecDefault:
             )
             Files.createSymbolicLink(store.resolve(historyId.toString), legacy)
           }.orDie
-          escaped <- ZIO.scoped(homes.open(GrokHome.History.Resume(historyId))).either
+          escaped <- ZIO.scoped(homes.open(historyId)).either
           old     <- ZIO.attemptBlocking(Files.readString(legacy.resolve("record"))).orDie
         yield assertTrue(
           missing == Left(GrokHomeError.SourceUnreadable),
@@ -121,11 +128,10 @@ object GrokHomeSpec extends ZIOSpecDefault:
   private[grok] val historyId: UUID = UUID.fromString("22222222-2222-2222-2222-222222222222")
 
   private[grok] val stub: GrokHome = new:
-    def open(history: GrokHome.History): UIO[GrokHome.Prepared] =
-      val id = history match
-        case GrokHome.History.Fresh      => Random.nextUUID
-        case GrokHome.History.Resume(id) => ZIO.succeed(id)
-      id.map(uuid => GrokHome.Prepared(Path.of("/isolated-grok-home", uuid.toString), uuid))
+    def reserve: UIO[GrokHome.Reservation]            = Random.nextUUID.map(GrokHome.Reservation(_, ZIO.unit))
+    def backing(history: UUID): UIO[GrokHome.Backing] = ZIO.succeed(GrokHome.Backing.Occupied)
+    def open(history: UUID): UIO[GrokHome.Prepared]   =
+      ZIO.succeed(GrokHome.Prepared(Path.of("/isolated-grok-home", history.toString), history))
 
   private[grok] def scratch: ZIO[Scope, Nothing, Path] =
     ZIO.acquireRelease(
@@ -219,6 +225,6 @@ object GrokHomeSpec extends ZIOSpecDefault:
        |disabled_models = []
        |""".stripMargin
 
-  private def assertMalformed(result: Either[GrokHomeError, GrokHome.Prepared]): TestResult =
+  private def assertMalformed(result: Either[GrokHomeError, GrokHome.Reservation]): TestResult =
     assert(result)(isLeft(isSubtype[GrokHomeError.SourceMalformed](anything)))
 end GrokHomeSpec

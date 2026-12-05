@@ -9,17 +9,18 @@ import terret.Terret
 import terret.config.TerretConfig
 import terret.find.{CallError, Calls, FindResult, ServerName, ToolId, Access, Grant}
 import terret.github.{Gh, GhAccess, GhError, GhGrant, GhOp, PushResult}
+import terret.harness.{ContinuationRef, HarnessKey, SavedContinuation}
 import terret.hooks.Hooks
 import terret.memory.{InMemory, Script}
 import terret.milestone.Milestones
 import terret.permission.{Ceiling, Permission, PermissionPolicy, SessionTools}
-import terret.session.{SessionId, SessionIndex, SessionRow}
+import terret.session.{CheckpointReceipt, SessionId, SessionIndex, SessionIndexError, SessionRow}
 import terret.workspace.Workspace
 import zio.json.*
 import zio.json.ast.Json
 import zio.test.*
 import zio.durationInt
-import zio.{Chunk, IO, Ref, ZIO, ZLayer}
+import zio.{Chunk, IO, Ref, UIO, ZIO, ZLayer}
 
 import java.nio.file.{Files, Path}
 import scala.jdk.CollectionConverters.*
@@ -274,19 +275,21 @@ object StepUpSpec extends ZIOSpecDefault:
       for
         id        <- ZIO.fromEither(SessionId.from("persisted"))
         workspace <- ZIO.fromEither(Workspace.from("/work"))
-        row   = SessionRow(id, workspace, Ceiling.closed, None, SessionTools.Unset)
-        index = new SessionIndex:
-          def save(row: SessionRow)        = ZIO.unit
-          def get(wanted: SessionId)       = ZIO.succeed(Option.when(wanted == id)(row))
-          def forget(workspace: Workspace) = ZIO.unit
-        result <- withStore(StepUpSupport.registered, mcpStepUp = true, index = index) { (terret, mcp) =>
+        ref       <- ZIO.fromEither(ContinuationRef.from(HarnessKey("memory"), 1, id.value))
+        row = SessionRow(id, workspace, Ceiling.closed, None, SessionTools.Unset, SavedContinuation.Saved(ref))
+        rows   <- Ref.make(row)
+        result <- withStore(StepUpSupport.registered, mcpStepUp = true, index = persisted(rows)) { (terret, mcp) =>
           val job = SessionJob(id.value)
           for
-            challenged <- invoke(mcp, ToolName("resume"), job, 1)
+            status     <- invoke(mcp, ToolName("status"), job, 1)
+            exported   <- invoke(mcp, ToolName("export"), ExportJob(id.value), 2)
+            challenged <- invoke(mcp, ToolName("resume"), job, 3)
             before     <- terret.list
-            resumed    <- StepUpSupport.exchange(mcp, "resume", job, 2)
+            resumed    <- StepUpSupport.exchange(mcp, "resume", job, 4)
             after      <- terret.list
           yield assertTrue(
+            text(status, "session").contains(id.value),
+            text(exported, "session").contains(id.value),
             StepUpSupport.codeOf(challenged).contains(StepUp.ApprovalRequired),
             before.isEmpty,
             text(resumed, "session").contains(id.value),
@@ -294,6 +297,77 @@ object StepUpSpec extends ZIOSpecDefault:
           )
         }
       yield result
+    },
+    test("open with resume binds approval to the saved workspace and effective permissions before attaching") {
+      for
+        id          <- ZIO.fromEither(SessionId.from("saved"))
+        workspace   <- ZIO.fromEither(Workspace.from("/saved"))
+        replacement <- ZIO.fromEither(Workspace.from("/replacement"))
+        ref         <- ZIO.fromEither(ContinuationRef.from(HarnessKey("memory"), 1, id.value))
+        grants = Ceiling(Set(Permission.ReadWorkspace, Permission.WriteWorkspace))
+        row    = SessionRow(id, workspace, Ceiling.closed, None, SessionTools.Unset, SavedContinuation.Saved(ref))
+        rows   <- Ref.make(row)
+        result <- withStore(
+          StepUpSupport.registered,
+          mcpStepUp = true,
+          config = TerretConfig(PermissionPolicy.Inherit, None),
+          index = persisted(rows),
+        ) { (terret, mcp) =>
+          val input = OpenJob("/caller", Chunk(Permission.ReadWorkspace), resume = Some(id.value))
+          val tool  = ToolName("open")
+          for
+            args      <- ZIO.fromEither(obj(input))
+            first     <- StepUpSupport.send(mcp, tool, args, 1, Json.Obj())
+            challenge <- ZIO.fromOption(StepUpSupport.challengeOf(first)).orElseFail("resume approval missing")
+            proof     <- StepUpSupport.assertion(challenge)
+            _         <- rows.set(row.copy(workspace = replacement, allow = grants))
+            rejected  <- StepUpSupport.send(mcp, tool, args, 2, StepUpSupport.meta(challenge, proof))
+            before    <- terret.list
+            accepted  <- StepUpSupport.exchange(mcp, "open", input, 3)
+            after     <- terret.list
+          yield assertTrue(
+            StepUpSupport.codeOf(rejected).contains(StepUp.Mismatch),
+            before.isEmpty,
+            text(accepted, "session").contains(id.value),
+            text(accepted, "workspace").contains(replacement.path.toString),
+            after.map(session => (session.id, session.workspace, session.effective)) == Chunk((id, replacement, grants)),
+          )
+        }
+      yield result
+    },
+    test("watch approval shows the saved workspace and grants for open with resume") {
+      ZIO.scoped {
+        for
+          id        <- ZIO.fromEither(SessionId.from("saved-watch"))
+          workspace <- ZIO.fromEither(Workspace.from("/saved"))
+          ref       <- ZIO.fromEither(ContinuationRef.from(HarnessKey("memory"), 1, id.value))
+          grants = Ceiling(Set(Permission.WriteWorkspace))
+          rows   <- Ref.make(SessionRow(id, workspace, grants, None, SessionTools.Unset, SavedContinuation.Saved(ref)))
+          queue  <- McpApprovalQueue.make(McpApprovalQueue.Lifetime.default, watchUrl)
+          result <- withStore(
+            StepUpSupport.registered,
+            mcpStepUp = true,
+            approvals = Some(queue),
+            config = TerretConfig(PermissionPolicy.Inherit, None),
+            index = persisted(rows),
+          ) { (terret, mcp) =>
+            val input = OpenJob("/caller", Chunk(Permission.ReadWorkspace), resume = Some(id.value))
+            for
+              waiting  <- invoke(mcp, ToolName("open"), input, 1).forkScoped
+              row      <- pending(queue)
+              before   <- terret.list
+              proof    <- assertion(row.id)
+              _        <- queue.approve(row.id, proof)
+              accepted <- waiting.join
+            yield assertTrue(
+              row.target == "workspace: /saved · session: saved-watch",
+              row.arguments == "allow: WriteWorkspace",
+              before.isEmpty,
+              text(accepted, "workspace").contains(workspace.path.toString),
+            )
+          }
+        yield result
+      }
     },
     test("an invalid model reply queues Touch ID before a delegated tool can run") {
       ZIO.scoped {
@@ -448,6 +522,18 @@ object StepUpSpec extends ZIOSpecDefault:
       }
     },
   ) @@ TestAspect.timeout(60.seconds)
+
+  private def persisted(rows: Ref[SessionRow]): SessionIndex = new SessionIndex:
+    def publish(row: SessionRow)(onCommit: CheckpointReceipt => UIO[Unit]): IO[SessionIndexError, Unit] =
+      (rows.set(row) *> onCommit(CheckpointReceipt.Durable)).uninterruptible
+
+    def checkpoint(id: SessionId, ref: ContinuationRef): IO[SessionIndexError, CheckpointReceipt] =
+      ZIO.fail(SessionIndexError.Unwritable)
+
+    def get(id: SessionId): IO[SessionIndexError, Option[SessionRow]] =
+      rows.get.map(row => Option.when(row.session == id)(row))
+
+    def forget(workspace: Workspace): IO[SessionIndexError, Unit] = ZIO.unit
 
   private val openAll = OpenJob("/work", Chunk(Permission.ReadWorkspace))
 

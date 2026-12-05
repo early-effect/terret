@@ -2,7 +2,6 @@ package terret.grok
 
 import terret.event.{CallId, Event, PlanStep, ToolCall, ToolName, TurnOutcome}
 import terret.harness.{HarnessFailure, ProtocolFault}
-import terret.session.SessionId
 import zio.json.ast.Json
 import zio.Chunk
 import zio.test.*
@@ -135,7 +134,7 @@ object AcpEventsSpec extends ZIOSpecDefault:
           TurnOutcome.Cancelled
         ),
         AcpEvents.stop(Json.Obj("stopReason" -> Json.Str("end_turn"))) == Right(TurnOutcome.Completed),
-        AcpEvents.sessionId(Json.Obj("sessionId" -> Json.Str("sess-1"))) == Right(SessionId("sess-1")),
+        AcpEvents.sessionId(Json.Obj("sessionId" -> Json.Str("sess-1"))) == GrokSessionId.from("sess-1"),
         AcpEvents.sessionId(Json.Obj("sessionId" -> Json.Str(""))) == Left(ProtocolFault.Incomplete),
         AcpEvents.sessionId(Json.Arr()) == Left(ProtocolFault.Malformed),
       )

@@ -5,7 +5,7 @@ import terret.error.TerretError
 import terret.event.{Event, ToolCall}
 import zio.json.ast.Json
 import zio.stream.ZStream
-import zio.{Duration, Ref, ZIO}
+import zio.{Duration, Ref, UIO, ZIO}
 
 import java.time.Instant
 
@@ -29,7 +29,11 @@ object TurnStall:
   def summary(quiet: Duration): String =
     s"turn output has not changed for ${CommandBudget.render(quiet)}"
 
-  def attach[R](events: ZStream[R, TerretError, Event], quiet: Duration): ZStream[R, TerretError, Event] =
+  def attach[R](
+      events: ZStream[R, TerretError, Event],
+      quiet: Duration,
+      notice: Event.Stalled => UIO[Unit] = _ => ZIO.unit,
+  ): ZStream[R, TerretError, Event] =
     ZStream.unwrap {
       for
         now     <- ZIO.clockWith(_.instant)
@@ -45,7 +49,7 @@ object TurnStall:
             live.update(_ - call.id.value) *> touch(last, repeats)
           case _ => touch(last, repeats)
         }
-        marked.mergeHaltLeft(ZStream.repeatZIO(due(last, live, repeats, quiet)))
+        marked.mergeHaltLeft(ZStream.repeatZIO(due(last, live, repeats, quiet)).tap(notice))
     }
 
   private def touch(last: Ref[Instant], repeats: Ref[Int]): ZIO[Any, Nothing, Unit] =

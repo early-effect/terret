@@ -1,7 +1,7 @@
 package terret.mcp
 
 import heddle.endpoint.Api
-import heddle.http.{Response, Status}
+import heddle.http.Response
 import heddle.mcp.apps.AppBuildError
 import heddle.mcp.events.Events
 import heddle.mcp.approval.StepUp
@@ -12,8 +12,9 @@ import heddle.route.Routes
 import terret.Terret
 import terret.github.{Gh, GhAccess}
 import terret.milestone.Milestones
+import terret.permission.Permission
 import zio.json.ast.Json
-import zio.{NonEmptyChunk, UIO, ZIO}
+import zio.{Chunk, NonEmptyChunk, UIO, ZIO}
 
 object TerretMcp:
   val name    = "terret"
@@ -71,7 +72,7 @@ object TerretMcp:
     val authorizer                  = authorization.getOrElse(McpStepUpAuthorization.legacy(mcpStepUp))
     val approve: CardStepUp.Approve = (request, name, args, headers, meta) =>
       authorized(authorizer, request, ToolCall.failed("access denied")) {
-        CardStepUp.fresh(mode, name, args, binding(request, args), headers, meta)
+        CardStepUp.fresh(mode, name, continuationTarget(request).getOrElse(args), binding(request, args), headers, meta)
       }
     val managed = Option.when(authorizer.enabled)(approve)
     val remove  = removalTool(terret, key, removalAccess, managed)
@@ -120,14 +121,32 @@ object TerretMcp:
 
   private val rememberNothing: Jobs.Remember = _ => ZIO.unit
 
+  private def continuationTarget(request: StepUpRequest): Option[Json.Obj] =
+    import McpStepUpAction as Action
+    request.action match
+      case Action.Open | Action.Resume =>
+        for
+          id        <- request.session
+          workspace <- request.workspace
+        yield Json.Obj(
+          "session"   -> Json.Str(id.value),
+          "workspace" -> Json.Str(workspace.toString),
+          "allow"     -> Json.Arr(
+            Chunk.fromIterator(Permission.values.iterator.filter(request.permissions).map(p => Json.Str(p.toString)))
+          ),
+        )
+      case _ => None
+
   private def binding(request: StepUpRequest, args: Json.Obj): Json.Obj =
-    request.definition.fold(args) { digest =>
-      Json.Obj(
-        "args"       -> args,
-        "definition" -> Json.Str(digest),
-        "root"       -> request.workspace.fold[Json](Json.Null)(root => Json.Str(root.toString)),
-      )
-    }
+    (request.definition, continuationTarget(request)) match
+      case (Some(digest), _) =>
+        Json.Obj(
+          "args"       -> args,
+          "definition" -> Json.Str(digest),
+          "root"       -> request.workspace.fold[Json](Json.Null)(root => Json.Str(root.toString)),
+        )
+      case (None, Some(target)) => Json.Obj("args" -> args, "target" -> target)
+      case (None, None)         => args
 
   private val httpApproval: HttpStepUp.Approve = (request, args, headers) =>
     val action = request.action
