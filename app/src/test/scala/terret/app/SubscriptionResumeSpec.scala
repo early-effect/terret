@@ -1,6 +1,6 @@
 package terret.app
 
-import heddle.mcp.events.{EventSnapshot, RingHead, StoreError, SubscriptionStore}
+import heddle.mcp.events.{EventSnapshot, RingHead, StoreError, StoredEvent, SubscriptionStore}
 import slayer.*
 import terret.Terret
 import terret.config.TerretConfig
@@ -25,9 +25,10 @@ object SubscriptionResumeSpec extends ZIOSpecDefault:
   private val Secret      = "whsec_" + Base64.getEncoder.encodeToString(Array.fill(32)(3.toByte))
   private val LiveSession = "live-session"
   private val Head        = RingHead(MilestoneEvents.name.value, 4L)
+  private val KeptEvent   = StoredEvent(Head.name, Head.head, "m4", Start, Json.Obj("note" -> Json.Str("kept")))
 
   def spec = suite("subscription resume")(
-    test("a stale or unrestorable subscription is skipped and the rest restore") {
+    test("an unrestorable row is skipped while a lapsed lease, a session filter, and the journal stay") {
       ZIO.scoped {
         for
           stored <- Ref.make(Option(snapshot))
@@ -37,18 +38,18 @@ object SubscriptionResumeSpec extends ZIOSpecDefault:
           later                     = decoded(second.written)
         yield assertTrue(
           first.skipped.map(_.render) == Chunk(
-            "skipped event subscription sub_session: session gone is not open",
             "skipped event subscription sub_bad: arguments",
             "skipped event subscription sub_unknown: unknown event retired.event",
-            "skipped event subscription sub_old: expired",
           ),
-          kept.map(_.subscriptions.map(_.id)) == Some(Vector("sub_live", "sub_open")),
+          kept.map(_.subscriptions.map(_.id)) == Some(Vector("sub_live", "sub_open", "sub_session", "sub_old")),
           kept.map(_.heads) == Some(Vector(Head)),
-          restored.isEmpty,
+          kept.map(_.journal) == Some(Vector(KeptEvent)),
+          restored == "",
         ) && assertTrue(
-          second.skipped.map(_.render) == Chunk("skipped event subscription sub_live: expired"),
-          later.map(_.subscriptions.map(_.id)) == Some(Vector("sub_open")),
+          second.skipped.isEmpty,
+          later.map(_.subscriptions.map(_.id)) == kept.map(_.subscriptions.map(_.id)),
           later.map(_.heads) == Some(Vector(Head)),
+          later.map(_.journal) == Some(Vector(KeptEvent)),
         )
       }
     },
@@ -70,7 +71,7 @@ object SubscriptionResumeSpec extends ZIOSpecDefault:
       _        <- TestClock.adjust(31.minutes)
       second   <- current(stored)
     yield (first, restored, second))
-      .provideSome[Scope](SubscriptionResume.layer, stubbed[OpenSessions], stubbed[SubscriptionJournal])
+      .provideSome[Scope](SubscriptionResume.layer, stubbed[SubscriptionJournal])
 
   private def current(stored: Ref[Option[String]]) =
     for
@@ -80,15 +81,14 @@ object SubscriptionResumeSpec extends ZIOSpecDefault:
 
   private def stubs(stored: Ref[Option[String]]) =
     stub[SubscriptionJournal](_.load)(stored.get) *>
-      stub[SubscriptionJournal](_.save(any[String]))((text: String) => stored.set(Some(text))) *>
-      stub[OpenSessions](_.ids)(ZIO.succeed(Set(LiveSession)))
+      stub[SubscriptionJournal](_.save(any[String]))((text: String) => stored.set(Some(text)))
 
   private def undecodable(wrote: Ref[Boolean]) =
     (for
       _      <- stub[SubscriptionJournal](_.load)(ZIO.succeed(Some("{")))
       _      <- stub[SubscriptionJournal](_.save(any[String]))((_: String) => wrote.set(true))
       failed <- SubscriptionResume.prepare.exit
-    yield failed).provide(SubscriptionResume.layer, stubbed[OpenSessions], stubbed[SubscriptionJournal])
+    yield failed).provide(SubscriptionResume.layer, stubbed[SubscriptionJournal])
 
   private def reopen(written: Option[String]): ZIO[Scope, Nothing, String] =
     written match
@@ -126,6 +126,15 @@ object SubscriptionResumeSpec extends ZIOSpecDefault:
       .Obj(
         "subscriptions" -> Json.Arr(rows),
         "heads"         -> Json.Arr(Json.Obj("name" -> Json.Str(Head.name), "head" -> Json.Num(BigDecimal(Head.head)))),
+        "journal"       -> Json.Arr(
+          Json.Obj(
+            "name"    -> Json.Str(KeptEvent.name),
+            "seq"     -> Json.Num(BigDecimal(KeptEvent.seq)),
+            "eventId" -> Json.Str(KeptEvent.eventId),
+            "at"      -> Json.Str(KeptEvent.at.toString),
+            "data"    -> KeptEvent.data,
+          )
+        ),
       )
       .toJson
 

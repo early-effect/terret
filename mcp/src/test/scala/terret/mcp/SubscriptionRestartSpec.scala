@@ -93,7 +93,7 @@ object SubscriptionRestartSpec extends ZIOSpecDefault:
           )
       }
     },
-    test("the renew schedule extends a live target and lets a failing url expire") {
+    test("the renew schedule extends a live target and a registration whose delivery failed") {
       ZIO.scoped {
         for
           path <- scratch
@@ -116,12 +116,12 @@ object SubscriptionRestartSpec extends ZIOSpecDefault:
           val (live, dead, snap) = left
           val liveId             = live.toOption.flatMap(obj => text(obj, "id"))
           val deadId             = dead.toOption.flatMap(obj => text(obj, "id"))
-          val kept               = liveId.flatMap(id => snap.subscriptions.find(_.id == id))
+          val keptLive           = liveId.flatMap(id => snap.subscriptions.find(_.id == id))
+          val keptDead           = deadId.flatMap(id => snap.subscriptions.find(_.id == id))
           assertTrue(
-            liveId.exists(_.nonEmpty),
-            deadId.exists(id => !snap.subscriptions.exists(_.id == id)),
-            kept.exists(_.refreshBefore.isAfter(Start.plus(policy.default))),
-            kept.exists(_.lastDeliveryAt.isDefined),
+            keptLive.exists(_.refreshBefore.isAfter(Start.plus(policy.default))),
+            keptDead.exists(_.refreshBefore.isAfter(Start.plus(policy.default))),
+            keptLive.exists(_.lastDeliveryAt.isDefined),
           )
       }
     },
@@ -143,7 +143,10 @@ object SubscriptionRestartSpec extends ZIOSpecDefault:
   ): IO[Probe, A] =
     ZIO.scoped {
       val layer =
-        mcp.eventsLayer(SubscriptionStore.file(path.toString)).mapError(Probe.Store(_)) ++
+        mcp.eventsLayer(SubscriptionStore.file(path.toString)).mapError {
+          case error: StoreError       => Probe.Store(error)
+          case error: zio.Config.Error => Probe.Config(error)
+        } ++
           stubbed[WebhookTransport]
       for
         env   <- layer.build
@@ -247,5 +250,6 @@ object SubscriptionRestartSpec extends ZIOSpecDefault:
     case Id(error: EventIdError)
     case Publish(error: EmitError)
     case Store(error: StoreError)
+    case Config(error: zio.Config.Error)
     case Io
 end SubscriptionRestartSpec

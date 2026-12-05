@@ -1,13 +1,24 @@
 package terret.mcp
 
-import heddle.mcp.events.{DeliveryReply, Events, Principal, VerificationPolicy, WebhookCall, WebhookTransport}
+import heddle.mcp.events.{
+  DeliveryReply,
+  EmitError,
+  EventId,
+  EventIdError,
+  Events,
+  Principal,
+  StoreError,
+  VerificationPolicy,
+  WebhookCall,
+  WebhookTransport,
+}
 import heddle.mcp.protocol.{ClientRequest, DeliveryHeaders, EventName, RpcError, TtlRequest}
 import slayer.*
 import terret.Terret
 import terret.config.TerretConfig
 import terret.hooks.Hooks
 import terret.memory.{InMemory, Script}
-import terret.milestone.Milestones
+import terret.milestone.{MilestoneKind, Milestones}
 import zio.json.*
 import zio.json.ast.Json
 import zio.test.*
@@ -59,6 +70,18 @@ object EventPolicySpec extends ZIOSpecDefault:
         )
       }
     },
+    test("renew keeps a registration whose delivery failed") {
+      val policy = EventPolicy(VerificationPolicy.Skip, 1.minute, 10.minutes, 30.minutes)
+      drive(Some(policy)) {
+        for
+          _      <- failDelivery
+          opened <- subscribe("kept", TtlRequest.Absent)
+          _      <- emit("kept", "m1")
+          _      <- Events.renew(policy.default).mapError(ProbeFailure.Store(_))
+          still  <- unsubscribe("kept")
+        yield assertTrue(opened.isRight, still.isRight)
+      }
+    },
     test("required verification posts a challenge and does not commit a foreign body") {
       val policy = EventPolicy(VerificationPolicy.Required, 1.minute, 2.hours, 24.hours)
       drive(Some(policy)) {
@@ -77,7 +100,7 @@ object EventPolicySpec extends ZIOSpecDefault:
   ): ZIO[Any, ProbeFailure, TestResult] =
     ZIO.scoped {
       open(policy).flatMap { mcp =>
-        use.provide(mcp.eventsLayer ++ stubbed[WebhookTransport])
+        use.provide(mcp.eventsLayer.mapError(ProbeFailure.Config(_)) ++ stubbed[WebhookTransport])
       }
     }
 
@@ -91,6 +114,25 @@ object EventPolicySpec extends ZIOSpecDefault:
         case Some(chosen) => ZIO.fromEither(TerretMcp.mcp(terret, "test", chosen)).mapError(ProbeFailure.Build(_))
         case None         => ZIO.fromEither(TerretMcp.mcp(terret, "test")).mapError(ProbeFailure.Build(_))
     yield built
+
+  private def failDelivery: ZIO[Stubbed[WebhookTransport], Nothing, Unit] =
+    stub[WebhookTransport](_.post(any[WebhookCall])) { (_: WebhookCall) =>
+      ZIO.succeed(DeliveryReply(500, ""))
+    }
+
+  private def emit(session: String, eventId: String): ZIO[Events.Env, ProbeFailure, Unit] =
+    for
+      id <- ZIO.fromEither(EventId.from(eventId)).mapError(ProbeFailure.Id(_))
+      at <- Clock.instant
+      _  <- Events
+        .publish(
+          EventName("session.milestone"),
+          id,
+          MilestoneData(session, MilestoneKind.Commit, eventId, Some(0L), at.toString),
+          at,
+        )
+        .mapError(ProbeFailure.Publish(_))
+    yield ()
 
   private def record(calls: Ref[Chunk[WebhookCall]]): ZIO[Stubbed[WebhookTransport], Nothing, Unit] =
     stub[WebhookTransport](_.post(any[WebhookCall])) { (call: WebhookCall) =>
@@ -145,4 +187,8 @@ object EventPolicySpec extends ZIOSpecDefault:
   private enum ProbeFailure:
     case Build(error: TerretMcpError)
     case Arguments(message: String)
+    case Id(error: EventIdError)
+    case Publish(error: EmitError)
+    case Store(error: StoreError)
+    case Config(error: zio.Config.Error)
 end EventPolicySpec

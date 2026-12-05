@@ -55,6 +55,17 @@ Zero or a negative limit is rejected.
 and a longer one, including an unbounded ttl, is the cap. The event subscriber's principal is
 `key:` plus the first 8 hex characters of the SHA-256 of the configured key.
 
+A restart keeps the event journal in `subscriptions.json` and each subscription heddle can still
+materialize. A passed `refreshBefore` stays, and a session filter stays when that session is not
+loaded. A row with a bad secret, a bad url, an unknown event, or arguments that do not decode
+is skipped and logged. `EventKeep` calls `Events.renew` at half of `terret.events.floor`, moving
+the lease by `terret.events.default` and not past `createdAt` plus the cap. A failed delivery
+does not drop the registration or stop the lease from moving. The registration ends on
+unsubscribe, at that cap, or when a delivery stays unaccepted for
+`heddle.events.noAcceptedDelivery`. Heddle owns that setting. Terret does not put it in
+`terret.conf`. A missing value is 24 hours, and a non-positive or unreadable value fails
+startup as `ProcessError.Config`.
+
 Tokens, secret-shaped keys, and email addresses are replaced with `[redacted]` before an event
 leaves the process.
 """,

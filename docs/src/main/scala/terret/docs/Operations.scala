@@ -24,17 +24,23 @@ it, and polls until it is listening. Install it with
 not call a service manager. `launchd` reads `terret.launchd.labels` (`TERRET_LAUNCHD_LABELS`) and
 `terret.launchd.plistDir`. There is no built-in job label. `foreground` reads
 `terret.foreground.command`, one executable path. The server writes `pidFile` when it starts.
-Webhook subscriptions and ring heads are stored in `subscriptions.json` beside that file.
+Webhook subscriptions, ring heads, and the retained event journal are stored in `subscriptions.json`
+beside that file.
 `sessions.json` is stored in `terret.state`, which defaults to that same directory. The directory
 is mode 0700 and the file is mode 0600. Keep both the index and `grok-history/` in this directory
 when moving server state. The index links each locally spawned Grok session to its private history.
 Rows without that link cannot be resumed on local Grok transports. Terret leaves the old
 `~/.grok/sessions` tree untouched.
 
-A restart keeps each subscription that still restores, with the same id and cursor, and the next
-event is one past the saved head. A subscription that names a session this process does not
-hold, or that cannot be restored, is skipped and logged, and startup continues. A subscription
-whose deliveries are failing is left to expire. Restart waits use `terret.restart.pace`,
+A restart keeps that journal and each subscription heddle can still materialize, with the same
+id and cursor, and the next event is one past the saved head. A passed `refreshBefore` stays,
+and a subscription that names a session this process has not loaded stays. A row that cannot
+be restored is skipped and logged, and startup continues. A delivery that is failing does not
+remove the registration. `Events.renew` keeps moving its lease, up to `createdAt` plus
+`terret.events.cap`. The registration ends on unsubscribe, at that cap, or when a delivery
+stays unaccepted for `heddle.events.noAcceptedDelivery`. That window is heddle's setting, not
+a `terret.conf` key. A missing value is 24 hours. Zero, a negative duration, or a value that
+is not a duration fails startup. Restart waits use `terret.restart.pace`,
 `terret.restart.exit`, `terret.restart.port`, and `terret.restart.listen`.
 
 ## Managed worktrees

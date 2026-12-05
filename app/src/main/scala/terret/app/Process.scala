@@ -45,7 +45,7 @@ import terret.mcp.{
   TerretMcp,
 }
 import terret.milestone.{MilestoneGate, Milestones}
-import zio.{Chunk, ExecutionStrategy, Exit, Scope, UIO, ULayer, ZEnvironment, ZIO, ZLayer}
+import zio.{Chunk, Config, ExecutionStrategy, Exit, Scope, UIO, ULayer, ZEnvironment, ZIO, ZLayer}
 
 import java.nio.file.Path
 
@@ -108,7 +108,7 @@ object Process:
     for
       publisher <- ZIO.scopeWith(_.forkWith(ExecutionStrategy.Sequential))
       app       <- assemble(config, harness, gate, github)
-      env       <- publisher.extend(publish(app.served, app.terret, gate, config))
+      env       <- publisher.extend(publish(app.served, gate, config))
     yield Running(app, env)
 
   private def withIngress[A](app: Running)(ingress: ZIO[Gate & Scope, ProcessError, A]): ZIO[Scope, ProcessError, A] =
@@ -323,7 +323,6 @@ object Process:
 
   private def publish(
       served: Served,
-      terret: Terret,
       gate: MilestoneGate,
       config: ProcessConfig,
   ): ZIO[Scope, ProcessError, ZEnvironment[Gate]] =
@@ -343,7 +342,6 @@ object Process:
       skipped <- SubscriptionResume.prepare
         .provide(
           SubscriptionResume.layer,
-          OpenSessions.layer(terret),
           SubscriptionJournal.file(config.subscriptions),
         )
         .mapError(ProcessError.Subscriptions(_))
@@ -353,6 +351,7 @@ object Process:
       env <- layers.build.mapError {
         case error: StoreError        => ProcessError.Subscriptions(error)
         case error: PasskeyStoreError => ProcessError.PasskeyStore(error)
+        case error: Config.Error      => ProcessError.Config(error)
       }
       _ <- (MilestoneEvents.attach(gate) *>
         served.publishCards.forkScoped *>
