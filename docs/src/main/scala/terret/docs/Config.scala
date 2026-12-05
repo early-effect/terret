@@ -534,13 +534,13 @@ activity events are on the [Events](events.html) page.
     },
     exampleZIO(
       ProcessConfig
-        .load(base.copy(grokConfig = Some("/var/terret/grok.toml")))
+        .load(base.copy(grok = base.grok.copy(config = Some("/var/terret/grok.toml"))))
         .either
         .map(_.map(_.grokConfig))
     ).assert { path =>
       assertTrue(path == Right(java.nio.file.Path.of("/var/terret/grok.toml")))
     },
-    exampleZIO(ProcessConfig.load(base.copy(grokConfig = Some(""))).either).assert { loaded =>
+    exampleZIO(ProcessConfig.load(base.copy(grok = base.grok.copy(config = Some("")))).either).assert { loaded =>
       assertTrue(loaded == Left(ProcessError.GrokConfigPath))
     },
     exampleZIO {

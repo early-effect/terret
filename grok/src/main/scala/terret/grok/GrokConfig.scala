@@ -29,7 +29,8 @@ object GrokIdleTimeout:
   enum Error:
     case InvalidDuration
 
-  val default: GrokIdleTimeout = GrokIdleTimeout(15.minutes)
+  val default: GrokIdleTimeout      = GrokIdleTimeout(15.minutes)
+  private[grok] val invalidDuration = "expected a positive finite duration"
 
   def from(duration: Duration): Either[Error, GrokIdleTimeout] =
     if duration.isNegative || duration.isZero || duration.compareTo(Duration.Infinity) >= 0 then
@@ -40,9 +41,7 @@ object GrokIdleTimeout:
   val config: Config[GrokIdleTimeout] =
     // Read text before parsing so a bad override cannot fall back to the file provider.
     Config.string
-      .mapOrFail(raw =>
-        parse(raw).left.map(_ => Config.Error.InvalidData(message = "expected a positive finite duration"))
-      )
+      .mapOrFail(raw => parse(raw).left.map(_ => Config.Error.InvalidData(message = invalidDuration)))
       .nested("idleTimeout")
       .nested("grok")
       .withDefault(default)
@@ -58,10 +57,14 @@ final case class GrokConfig private (
     approval: GrokApproval,
     bind: Option[AcpBind],
     idleTimeout: GrokIdleTimeout = GrokIdleTimeout.default,
+    auth: AcpAuthStrategy = AcpAuthStrategy.Automatic,
 ):
   def withApproval(next: GrokApproval): GrokConfig = copy(approval = next)
 
   def withIdleTimeout(next: GrokIdleTimeout): GrokConfig = copy(idleTimeout = next)
+
+  private[grok] def withOverrides(overrides: GrokConfigOverrides): GrokConfig =
+    copy(idleTimeout = overrides.idleTimeout, auth = overrides.auth)
 end GrokConfig
 
 object GrokConfig:
@@ -83,6 +86,42 @@ object GrokConfig:
     if command.isEmpty then Left(GrokConfigError.EmptyCommand)
     else Right(GrokConfig(command, transport, approval, bind, idleTimeout))
 end GrokConfig
+
+/** Grok settings decoded under `terret` and applied when constructing its harness. */
+final case class GrokConfigOverrides(
+    config: Option[String],
+    idleTimeout: GrokIdleTimeout,
+    auth: AcpAuthStrategy,
+):
+  def applyTo(base: GrokConfig): GrokConfig = base.withOverrides(this)
+
+object GrokConfigOverrides:
+  val default: GrokConfigOverrides = GrokConfigOverrides(None, GrokIdleTimeout.default, AcpAuthStrategy.Automatic)
+
+  private val authKey = "auth"
+
+  private val auth = Config.string
+    .mapOrFail(raw => AcpAuthStrategy.from(raw).left.map(error => Config.Error.InvalidData(message = error.message)))
+    .nested(authKey)
+    .nested("grok")
+    .withDefault(default.auth)
+
+  val config: Config[GrokConfigOverrides] =
+    (GrokModels.config ++ GrokIdleTimeout.config ++ auth).map { (config, idleTimeout, auth) =>
+      GrokConfigOverrides(config, idleTimeout, auth)
+    }
+
+  enum FileShape:
+    case Object, Scalar, Text
+
+  final case class FileField(path: String, shape: FileShape, detail: String)
+
+  val fileFields: List[FileField] = List(
+    FileField("terret.grok", FileShape.Object, "expected a settings object"),
+    FileField("terret.grok.idleTimeout", FileShape.Scalar, GrokIdleTimeout.invalidDuration),
+    FileField(s"terret.grok.$authKey", FileShape.Text, "expected a string auth method id"),
+  )
+end GrokConfigOverrides
 
 enum GrokConfigError:
   case EmptyCommand

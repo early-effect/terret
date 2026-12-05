@@ -116,6 +116,7 @@ object Milestones:
       case HarnessFailure.Protocol(fault)   =>
         fault match
           case ProtocolFault.Malformed        => "malformed"
+          case ProtocolFault.Adapter(message) => message
           case ProtocolFault.Rejected(reason) =>
             val message = reason.message.trim
             if message.isEmpty then s"rejected ${reason.code}" else s"rejected ${reason.code}: $message"

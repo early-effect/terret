@@ -207,7 +207,8 @@ final class GrokHarness private (
 
   private def initialize(pipe: RpcPipe): IO[HarnessFailure, Unit] =
     AcpTurn.setup(SetupPhase.Handshake) {
-      pipe.write(Wire.request(1, "initialize", AcpOpen.initialize)) *> AcpTurn.await(pipe, 1).unit
+      pipe.write(Wire.request(1, "initialize", AcpOpen.initialize)) *>
+        AcpTurn.await(pipe, 1).flatMap(AcpAuth.handshake(pipe, config.auth, _))
     }
 
   private def generationOf(lifetime: Scope.Closeable, pipe: RpcPipe, servers: Chunk[McpServer]): UIO[Generation] =

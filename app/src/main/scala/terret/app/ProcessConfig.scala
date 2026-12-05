@@ -12,7 +12,7 @@ import terret.grok.{
   GrokApproval,
   GrokConfig,
   GrokConfigError,
-  GrokIdleTimeout,
+  GrokConfigOverrides,
   GrokModels,
   GrokModelsPathError,
   GrokTransport,
@@ -174,11 +174,6 @@ object ProcessConfig:
       EventRaw(verification, floor, default, cap)
     }
 
-  private final case class GrokRaw(config: Option[String], idleTimeout: GrokIdleTimeout)
-
-  private val grokRaw: Config[GrokRaw] =
-    (GrokModels.config ++ GrokIdleTimeout.config).map { (config, idleTimeout) => GrokRaw(config, idleTimeout) }
-
   val raw: Config[Raw] =
     fileFields.mapOrFail { found =>
       PasskeySettings
@@ -209,7 +204,7 @@ object ProcessConfig:
         optInRaw ++
         eventRaw ++
         boundRaw ++
-        grokRaw ++
+        GrokConfigOverrides.config ++
         passkeyRaw ++ WatchAuthSettings.raw
     ).nested("terret").map {
       (
@@ -271,8 +266,7 @@ object ProcessConfig:
           bound.audience,
           bound.owner,
           bound.port,
-          grok.config,
-          grokIdleTimeout = grok.idleTimeout,
+          grok = grok,
           commandTimeout = bound.commandTimeout,
           commandStall = bound.commandStall,
           commandProgress = bound.commandProgress,
@@ -359,7 +353,7 @@ object ProcessConfig:
       gh         <- ghOf(raw.gh)
       github     <- repoOf(raw.githubRepo)
       events     <- eventsOf(raw)
-      grokConfig <- grokConfigOf(raw.grokConfig)
+      grokConfig <- grokConfigOf(raw.grok.config)
       journal    <- journalOf(raw.journalLimit)
       access     <- accessOf(
         raw.accessTeam,
@@ -511,10 +505,10 @@ object ProcessConfig:
           transport <- transportOf(raw.transport, approval, policy)
           bind      <- bindOf(transport, raw.bindHost, raw.bindPort, raw.bindSecret)
           config    <- GrokConfig
-            .make(raw.command.getOrElse("grok"), transport, approval, bind, idleTimeout = raw.grokIdleTimeout)
+            .make(raw.command.getOrElse("grok"), transport, approval, bind)
             .left
             .map(ProcessError.Grok(_))
-        yield config
+        yield raw.grok.applyTo(config)
 
   private def rootsOf(
       raw: Option[String],
@@ -633,7 +627,7 @@ object ProcessConfig:
       accessAudience: Option[String] = None,
       accessOwner: Option[String] = None,
       accessPort: Option[Int] = None,
-      grokConfig: Option[String] = None,
+      grok: GrokConfigOverrides = GrokConfigOverrides.default,
       commandTimeout: Duration = CommandBudget.commandDefault,
       commandStall: Duration = CommandBudget.stallDefault,
       commandProgress: Duration = CommandBudget.progressDefault,
@@ -644,7 +638,6 @@ object ProcessConfig:
       worktreeRoot: Option[String] = None,
       watchAuth: WatchAuthSettings.Raw = WatchAuthSettings.Raw(),
       passkeyMcpStepUp: McpStepUpSettings = PasskeySettings.closed.mcpStepUp,
-      grokIdleTimeout: GrokIdleTimeout = GrokIdleTimeout.default,
       passkeyApprovalTimeout: Duration = Lifetime.default.duration,
   )
 
