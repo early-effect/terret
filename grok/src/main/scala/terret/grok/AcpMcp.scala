@@ -92,6 +92,7 @@ object AcpMcp:
           case (Some(_), Some(message: Json.Obj)) =>
             port.handle(attachment.id, attachment.connection, message).map {
               case SessionGhOutcome.Reply(json)     => Dispatch.Done(json)
+              case SessionGhOutcome.Noted           => Dispatch.Done(Json.Obj())
               case SessionGhOutcome.Refused(detail) => Dispatch.Done(rpcError(message, detail))
             }
           case _ =>
@@ -107,14 +108,23 @@ object AcpMcp:
         (server, requestId, method) match
           case (Some(id), _, _) if id != attachment.id.value =>
             ZIO.succeed(Dispatch.Fail(InvalidParams, "GitHub server id does not belong to this session"))
+          case (Some(_), _, Some(name)) if name.startsWith("notifications/") =>
+            deliver(port, attachment, notification(name, JsonFields.field(body, "params")))
           case (Some(_), Some(id), Some(name)) =>
-            val request = rpcRequest(id, name, JsonFields.field(body, "params"))
-            port.handle(attachment.id, attachment.connection, request).map {
-              case SessionGhOutcome.Refused(detail) => Dispatch.Fail(Unavailable, detail)
-              case SessionGhOutcome.Reply(json)     => unwrap(json)
-            }
+            deliver(port, attachment, rpcRequest(id, name, JsonFields.field(body, "params")))
           case _ =>
             ZIO.succeed(Dispatch.Fail(InvalidParams, "mcp/message needs serverId, requestId, and method"))
+
+  private def deliver(port: SessionGhPort, attachment: Attachment, request: Json): UIO[Dispatch] =
+    port.handle(attachment.id, attachment.connection, request).map {
+      case SessionGhOutcome.Refused(detail) => Dispatch.Fail(Unavailable, detail)
+      case SessionGhOutcome.Noted           => Dispatch.Done(Json.Obj())
+      case SessionGhOutcome.Reply(json)     => unwrap(json)
+    }
+
+  private def notification(method: String, params: Option[Json]): Json =
+    val base = List("jsonrpc" -> Json.Str("2.0"), "method" -> Json.Str(method))
+    Json.Obj((base ++ params.map("params" -> _).toList)*)
 
   private def unwrap(json: Json): Dispatch =
     JsonFields.obj(json) match

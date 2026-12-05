@@ -71,6 +71,27 @@ object SessionGhHarnessSpec extends ZIOSpecDefault:
         live.revoked.nonEmpty,
       )
     },
+    test("an always-approve load keeps yoloMode and the same server id") {
+      for
+        port   <- Port.make
+        frames <- ZIO.scoped {
+          script(
+            port,
+            Chunk(init(acp = false, sdk = true)),
+            read,
+            Reply.Sdk,
+            approval = GrokApproval.Always,
+          ).flatMap { scripted =>
+            ZIO.fromEither(scripted.opened).flatMap(_.hydrate(stage)) *> scripted.written.get
+          }
+        }
+      yield assertTrue(
+        yolo(frames, "session/new"),
+        yolo(frames, "session/load"),
+        declaration(frames, "session/new") == declaration(frames, "session/load"),
+        declaration(frames, "session/new").isDefined,
+      )
+    },
     test("a session that did not ask for GitHub tools opens against the same advertisement") {
       for
         port     <- Port.make
@@ -161,7 +182,14 @@ object SessionGhHarnessSpec extends ZIOSpecDefault:
       closed: Promise[Nothing, Unit],
   )
 
-  private def script(port: Port, inits: Chunk[Json], ceiling: Ceiling, reply: Reply, failLoads: Int = 0) =
+  private def script(
+      port: Port,
+      inits: Chunk[Json],
+      ceiling: Ceiling,
+      reply: Reply,
+      failLoads: Int = 0,
+      approval: GrokApproval = GrokApproval.Ask,
+  ) =
     (for
       pipe      <- ZIO.service[RpcPipe]
       acp       <- ZIO.service[AcpOpen]
@@ -185,7 +213,7 @@ object SessionGhHarnessSpec extends ZIOSpecDefault:
       _ <- stub[RpcPipe](_.write(any[Json]))(json => record(json, pending, remaining, written, reply, loads))
       _ <- stub[RpcPipe](_.close)(closed.succeed(()).unit)
       harness <- GrokHarness.make(
-        GrokConfig.stdio,
+        GrokConfig.stdio.withApproval(approval),
         idle,
         acp,
         sandbox = ShellSandbox.missing,
@@ -283,6 +311,15 @@ object SessionGhHarnessSpec extends ZIOSpecDefault:
         case _                                            => None
       }
       Chunk.fromIterable(found.toList)
+    }
+
+  private def yolo(frames: Chunk[Json], method: String): Boolean =
+    frames.exists { json =>
+      Wire.parse(json).toOption.exists {
+        case Wire.Call(_, name, params) if name == method =>
+          field(params, "_meta").flatMap(field(_, "yoloMode")).contains(Json.Bool(true))
+        case _ => false
+      }
     }
 
   private def declaration(frames: Chunk[Json], method: String): Option[String] =

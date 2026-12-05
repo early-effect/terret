@@ -53,9 +53,10 @@ private object SessionGhToken:
     }
 end SessionGhToken
 
-/** What a session-bound GitHub call returned. A refusal is not an MCP tool result. */
+/** What a session-bound GitHub call returned. A refusal is not an MCP tool result. `Noted` has no JSON-RPC body. */
 enum SessionGhOutcome:
   case Reply(message: Json)
+  case Noted
   case Refused(detail: String)
 
 /** Session-scoped GitHub tools. The harness supplies the connection. This type does not know ACP. */

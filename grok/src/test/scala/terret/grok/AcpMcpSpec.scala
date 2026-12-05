@@ -122,6 +122,20 @@ object AcpMcpSpec extends ZIOSpecDefault:
         other == AcpMcp.Dispatch.Skip,
       )
     },
+    test("a notification has no MCP body and an empty ACP result") {
+      for
+        id    <- minted
+        bound = attachment(id, AcpMcp.Transport.Official)
+        notice = Json.Obj("serverId" -> Json.Str(id.value), "method" -> Json.Str("notifications/initialized"))
+        official <- AcpMcp.answer(quiet, bound, AcpMcp.OfficialCall, notice)
+        sdk <- AcpMcp.answer(
+          quiet,
+          bound.copy(transport = AcpMcp.Transport.Sdk),
+          AcpMcp.SdkCall,
+          sdkCall(id.value, Json.Obj("jsonrpc" -> Json.Str("2.0"), "method" -> Json.Str("notifications/initialized"))),
+        )
+      yield assertTrue(official == AcpMcp.Dispatch.Done(Json.Obj()), sdk == AcpMcp.Dispatch.Done(Json.Obj()))
+    },
   )
 
   private def capabilities(acp: Boolean, sdk: Boolean, http: Boolean, sse: Boolean): Json =
@@ -186,6 +200,12 @@ object AcpMcpSpec extends ZIOSpecDefault:
 
   private def workspace =
     ZIO.fromEither(Workspace.from("/work")).orDieWith(_ => new IllegalArgumentException("workspace"))
+
+  private val quiet: SessionGhPort = new:
+    def bind(session: terret.session.SessionId, allow: Set[Permission], connection: SessionGhConnection) = ZIO.none
+    def adopt(id: SessionGhId, connection: SessionGhConnection) = ZIO.succeed(false)
+    def revoke(id: SessionGhId) = ZIO.unit
+    def handle(id: SessionGhId, connection: SessionGhConnection, message: Json) = ZIO.succeed(SessionGhOutcome.Noted)
 
   private def recording: ZIO[Any, Nothing, Recording] =
     Ref.make(Chunk.empty[Json]).zip(Ref.make(Option.empty[String])).map(Recording(_, _))

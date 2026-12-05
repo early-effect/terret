@@ -61,6 +61,8 @@ object SessionGhSpec extends ZIOSpecDefault:
           rightId  <- port.bind(writer.id, writer.effective.allow, rightConn)
           again    <- port.bind(reader.id, reader.effective.allow, leftConn)
           listed   <- call(port, leftId, leftConn, rpc("tools/list"))
+          noted    <- call(port, leftId, leftConn, note("notifications/initialized"))
+          quiet    <- call(port, leftId, leftConn, note("tools/list"))
           hidden   <- call(port, rightId, rightConn, rpc("tools/list"))
           viewed   <- call(port, leftId, leftConn, tool("gh_pr_view", Json.Obj("number" -> Json.Num(4))))
           paths    <- seen.get
@@ -83,6 +85,8 @@ object SessionGhSpec extends ZIOSpecDefault:
         yield assertTrue(
           leftId == again,
           leftId != rightId,
+          noted == SessionGhOutcome.Noted,
+          quiet == SessionGhOutcome.Noted,
           names(listed).contains("gh_pr_list"),
           !names(listed).contains("gh_push"),
           schemaKeys(listed, "gh_pr_list").contains("limit"),
@@ -129,6 +133,9 @@ object SessionGhSpec extends ZIOSpecDefault:
     def push(workspace: Workspace, access: GhAccess) =
       ZIO.succeed(PushResult("feature", sha))
 
+  private def note(method: String): Json =
+    Json.Obj("jsonrpc" -> Json.Str("2.0"), "method" -> Json.Str(method))
+
   private def rpc(method: String, params: Json = Json.Obj()): Json =
     Json.Obj(
       "jsonrpc" -> Json.Str("2.0"),
@@ -154,6 +161,7 @@ object SessionGhSpec extends ZIOSpecDefault:
   private def refused(outcome: SessionGhOutcome): Option[String] = outcome match
     case SessionGhOutcome.Refused(detail) => Some(detail)
     case SessionGhOutcome.Reply(_)        => None
+    case SessionGhOutcome.Noted           => None
 
   private def names(outcome: SessionGhOutcome): Set[String] =
     result(outcome).flatMap(field(_, "tools")) match
@@ -188,6 +196,7 @@ object SessionGhSpec extends ZIOSpecDefault:
 
   private def result(outcome: SessionGhOutcome): Option[Json] = outcome match
     case SessionGhOutcome.Reply(message) => field(message, "result")
+    case SessionGhOutcome.Noted          => None
     case SessionGhOutcome.Refused(_)     => None
 
   private def field(json: Json, name: String): Option[Json] = json match

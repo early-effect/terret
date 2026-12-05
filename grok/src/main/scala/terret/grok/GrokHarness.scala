@@ -555,9 +555,11 @@ final class GrokHarness private (
         for
           current <- identity.get
           base = Json.Obj(
-            "sessionId"  -> Json.Str(current.session.value),
-            "cwd"        -> Json.Str(request.workspace.path.toString),
-            "mcpServers" -> McpServer.encodeAll(generation.servers),
+            (List(
+              "sessionId"  -> Json.Str(current.session.value),
+              "cwd"        -> Json.Str(request.workspace.path.toString),
+              "mcpServers" -> McpServer.encodeAll(generation.servers),
+            ) ++ AcpOpen.approvalMeta(config))*
           )
           body <- declared(base, attachment)
           send = generation.pipe.write(Wire.request(number, "session/load", body))

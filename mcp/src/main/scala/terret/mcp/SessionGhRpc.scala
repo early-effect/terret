@@ -14,21 +14,26 @@ private[mcp] enum SessionFailure:
 private[mcp] object SessionGhRpc:
   private val Protocol = "2024-11-05"
 
-  def answer(message: Json, granted: Set[GhGrant], call: (SessionTool, Json) => IO[SessionFailure, String]): UIO[Json] =
+  def answer(
+      message: Json,
+      granted: Set[GhGrant],
+      call: (SessionTool, Json) => IO[SessionFailure, String],
+  ): UIO[Option[Json]] =
     message match
       case obj: Json.Obj =>
         val id     = field(obj, "id").filter(_ != Json.Null)
         val method = field(obj, "method").collect { case Json.Str(name) if name.nonEmpty => name }
         val params = field(obj, "params").getOrElse(Json.Obj())
         method match
-          case None                                        => ZIO.succeed(fail(id, -32600, "request has no method"))
-          case Some("initialize")                          => ZIO.succeed(ok(id, initialized(params)))
-          case Some("ping")                                => ZIO.succeed(ok(id, Json.Obj()))
-          case Some(name) if name.startsWith("notifications/") => ZIO.succeed(ok(id, Json.Obj()))
-          case Some("tools/list")                          => ZIO.succeed(ok(id, listed(granted)))
-          case Some("tools/call")                          => invoked(id, params, granted, call)
-          case Some(name)                                  => ZIO.succeed(fail(id, -32601, s"unknown method $name"))
-      case _ => ZIO.succeed(fail(None, -32600, "request is not a JSON-RPC object"))
+          case Some(name) if name.startsWith("notifications/") => ZIO.none
+          case _ if id.isEmpty                                 => ZIO.none
+          case None               => ZIO.succeed(Some(fail(id, -32600, "request has no method")))
+          case Some("initialize") => ZIO.succeed(Some(ok(id, initialized(params))))
+          case Some("ping")       => ZIO.succeed(Some(ok(id, Json.Obj())))
+          case Some("tools/list") => ZIO.succeed(Some(ok(id, listed(granted))))
+          case Some("tools/call") => invoked(id, params, granted, call).map(Some(_))
+          case Some(name)         => ZIO.succeed(Some(fail(id, -32601, s"unknown method $name")))
+      case _ => ZIO.none
 
   private def invoked(
       id: Option[Json],

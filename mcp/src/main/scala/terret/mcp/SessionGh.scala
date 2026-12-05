@@ -106,7 +106,10 @@ object SessionGh:
               case None =>
                 ZIO.succeed(SessionGhOutcome.Refused("GitHub tools are not available on this process"))
               case Some(live) =>
-                SessionGhRpc.answer(message, bound.grants.grants, run(live, bound)).map(SessionGhOutcome.Reply(_))
+                SessionGhRpc.answer(message, bound.grants.grants, run(live, bound)).map {
+                  case Some(json) => SessionGhOutcome.Reply(json)
+                  case None       => SessionGhOutcome.Noted
+                }
             }
       }
 
