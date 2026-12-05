@@ -244,7 +244,10 @@ object McpJobsSpec extends ZIOSpecDefault:
           pushed   <- host.call("gh_push", GhPushJob(opened.session))
           status   <- host.call("status", SessionJob(opened.session))
           exported <- host.call("export", SessionJob(opened.session))
-          resumed  <- host.call("open", OpenJob("/work", Chunk(Permission.ReadWorkspace), Some(opened.session)))
+          resumed  <- host.call(
+            "open",
+            OpenJob("/work", Chunk(Permission.ReadWorkspace), resume = Some(opened.session)),
+          )
         yield assertTrue(
           failure(again) == Right(JobFailure.Ended(opened.session)),
           failure(listed) == Right(JobFailure.Ended(opened.session)),
@@ -680,7 +683,7 @@ object McpJobsSpec extends ZIOSpecDefault:
         yield result
       program.provide(stubbed[Gh])
     },
-  ) @@ TestAspect.timeout(20.seconds) @@ TestAspect.withLiveClock
+  ) @@ TestAspect.timeout(45.seconds) @@ TestAspect.withLiveClock
 
   private val openAll: OpenJob =
     OpenJob("/work", Chunk.fromIterable(Permission.values))

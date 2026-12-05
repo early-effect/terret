@@ -23,16 +23,16 @@ object SessionGhHttp:
 
   def answer(port: SessionGhPort, authorization: Option[String], body: String): UIO[Response] =
     SessionGhBearer.parse(authorization) match
-      case None => ZIO.succeed(foreign)
+      case None             => ZIO.succeed(foreign)
       case Some(credential) =>
         port.admit(credential).flatMap {
-          case SessionGhAdmission.Foreign        => ZIO.succeed(foreign)
-          case SessionGhAdmission.Revoked        => ZIO.succeed(revoked)
-          case SessionGhAdmission.Unavailable    => ZIO.succeed(unavailable)
-          case SessionGhAdmission.Ended(session) => ZIO.succeed(ended(session.value))
+          case SessionGhAdmission.Foreign                 => ZIO.succeed(foreign)
+          case SessionGhAdmission.Revoked                 => ZIO.succeed(revoked)
+          case SessionGhAdmission.Unavailable             => ZIO.succeed(unavailable)
+          case SessionGhAdmission.Ended(session)          => ZIO.succeed(ended(session.value))
           case SessionGhAdmission.Live(id, connection, _) =>
             body.fromJson[Json] match
-              case Left(_) => ZIO.succeed(Response.text("GitHub request is not JSON", Status.BadRequest))
+              case Left(_)        => ZIO.succeed(Response.text("GitHub request is not JSON", Status.BadRequest))
               case Right(message) =>
                 port.handle(id, connection, message).map {
                   case SessionGhOutcome.Reply(json)     => Response.json(json.toJson)

@@ -28,7 +28,9 @@ object MachLookupSpec extends ZIOSpecDefault:
       val closed = SeatbeltProfile.render(SeatbeltPolicy(policy, network = false, closedPorts = ports))
       val lines  = opened.split('\n').toList
       val allow  = lines.indexOf("(allow network*)")
-      val denies = lines.zipWithIndex.collect { case (line, index) if line.startsWith("(deny network-outbound") => index }
+      val denies = lines.zipWithIndex.collect {
+        case (line, index) if line.startsWith("(deny network-outbound") => index
+      }
       assertTrue(
         allow >= 0,
         denies.nonEmpty,

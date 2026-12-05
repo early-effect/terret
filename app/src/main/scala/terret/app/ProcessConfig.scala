@@ -70,6 +70,7 @@ final case class ProcessConfig(
     sessionGh.fold(main)(gh => main :+ gh.port)
 
   def sessionGhUrl: Option[String] = sessionGh.map(_.url)
+end ProcessConfig
 
 object ProcessConfig:
   val local: ProcessConfig = ProcessConfig(
@@ -393,8 +394,8 @@ object ProcessConfig:
         .from(raw.commandTimeout, raw.commandStall, raw.commandProgress)
         .left
         .map(ProcessError.Command(_))
-      passkey <- passkeyOf(raw)
-      watch   <- WatchAuthSettings.decode(raw.watchAuth, passkey).left.map(ProcessError.WatchAuth(_))
+      passkey   <- passkeyOf(raw)
+      watch     <- WatchAuthSettings.decode(raw.watchAuth, passkey).left.map(ProcessError.WatchAuth(_))
       _         <- watch.validatePort(listen, access).left.map(ProcessError.WatchAuth(_))
       sessionGh <- sessionGhOf(raw.sessionGhPort, listen)
     yield ProcessConfig(
@@ -423,7 +424,7 @@ object ProcessConfig:
 
   private def sessionGhOf(port: Option[Int], listen: Listen): Either[ProcessError, Option[SessionGhListen]] =
     port match
-      case None => Right(None)
+      case None        => Right(None)
       case Some(value) =>
         val main = listen match
           case Listen.Http(_, local) => Some(local)

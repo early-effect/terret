@@ -149,24 +149,24 @@ object SessionGhSpec extends ZIOSpecDefault:
     test("a credential stays until the session ends, and ended is not revoked") {
       ZIO.scoped {
         for
-          memory     <- InMemory.make(Script.echo)
-          terret     <- Terret.make(memory, TerretConfig(PermissionPolicy.Inherit, None), Hooks.identity)
-          port       <- SessionGh.make
-          _          <- port.install(terret, Gh.closed, both)
-          root       <- workspace("/work")
-          opened     <- terret.open(root, read)
-          conn       <- SessionGhConnection.mint
-          id         <- port.bind(opened.id, opened.effective.allow, conn)
-          unknown    <- port.issue(SessionGhId.trusted("d" * 32))
-          first      <- port.issue(must(id))
-          second     <- port.issue(must(id))
-          live        <- admit(port, first)
-          _           <- terret.start(opened.id, Prompt("hi"))
-          _           <- untilEnded(terret, opened.id)
-          ended       <- admit(port, first)
-          still       <- port.issue(must(id))
-          _           <- port.revoke(must(id))
-          revoked     <- admit(port, first)
+          memory  <- InMemory.make(Script.echo)
+          terret  <- Terret.make(memory, TerretConfig(PermissionPolicy.Inherit, None), Hooks.identity)
+          port    <- SessionGh.make
+          _       <- port.install(terret, Gh.closed, both)
+          root    <- workspace("/work")
+          opened  <- terret.open(root, read)
+          conn    <- SessionGhConnection.mint
+          id      <- port.bind(opened.id, opened.effective.allow, conn)
+          unknown <- port.issue(SessionGhId.trusted("d" * 32))
+          first   <- port.issue(must(id))
+          second  <- port.issue(must(id))
+          live    <- admit(port, first)
+          _       <- terret.start(opened.id, Prompt("hi"))
+          _       <- untilEnded(terret, opened.id)
+          ended   <- admit(port, first)
+          still   <- port.issue(must(id))
+          _       <- port.revoke(must(id))
+          revoked <- admit(port, first)
           foreign <- SessionGhCredential.mint.flatMap(port.admit)
         yield assertTrue(
           unknown.isEmpty,
@@ -174,7 +174,7 @@ object SessionGhSpec extends ZIOSpecDefault:
           first == still,
           live.exists {
             case SessionGhAdmission.Live(_, connection, session) => connection == conn && session == opened.id
-            case _                                                => false
+            case _                                               => false
           },
           ended.contains(SessionGhAdmission.Ended(opened.id)),
           revoked.contains(SessionGhAdmission.Revoked),
@@ -185,15 +185,15 @@ object SessionGhSpec extends ZIOSpecDefault:
     test("HTTP admits a live bearer and refuses a foreign, revoked, or ended one without echoing it") {
       ZIO.scoped {
         for
-          memory  <- InMemory.make(Script.echo)
-          terret  <- Terret.make(memory, TerretConfig(PermissionPolicy.Inherit, None), Hooks.identity)
-          port    <- SessionGh.make
-          _       <- port.install(terret, Gh.closed, both)
-          root    <- workspace("/work")
-          opened  <- terret.open(root, read)
-          conn    <- SessionGhConnection.mint
-          id      <- port.bind(opened.id, opened.effective.allow, conn)
-          minted  <- port.issue(must(id))
+          memory <- InMemory.make(Script.echo)
+          terret <- Terret.make(memory, TerretConfig(PermissionPolicy.Inherit, None), Hooks.identity)
+          port   <- SessionGh.make
+          _      <- port.install(terret, Gh.closed, both)
+          root   <- workspace("/work")
+          opened <- terret.open(root, read)
+          conn   <- SessionGhConnection.mint
+          id     <- port.bind(opened.id, opened.effective.allow, conn)
+          minted <- port.issue(must(id))
           token = bearer(minted)
           listed  <- SessionGhHttp.answer(port, Some(s"Bearer $token"), rpc("tools/list").toJson)
           blank   <- SessionGhHttp.answer(port, None, rpc("tools/list").toJson)
@@ -273,7 +273,7 @@ object SessionGhSpec extends ZIOSpecDefault:
   private def untilEnded(terret: Terret, id: SessionId): ZIO[Any, TerretError, Unit] =
     terret.inspect(id).flatMap { session =>
       session.state match
-        case SessionState.Ended(_) => ZIO.unit
+        case SessionState.Ended(_)                    => ZIO.unit
         case SessionState.Open | SessionState.Running => ZIO.yieldNow *> untilEnded(terret, id)
     }
 

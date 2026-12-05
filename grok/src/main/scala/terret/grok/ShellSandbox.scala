@@ -222,7 +222,7 @@ object ShellSandbox:
       network = network,
       deniedFiles = secrets(caches),
       protectedRoots = protectedRoots,
-        session = SeatbeltAccess(
+      session = SeatbeltAccess(
         sessionReads,
         dedup(writes),
         dedup(sessionReach.ancestors ++ sessionAliases.flatMap(_.ancestors) ++ sessionLinks),

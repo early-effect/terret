@@ -67,7 +67,7 @@ object Process:
     ZIO.scoped {
       prepared(config, harness, gate, github).flatMap { prepared =>
         val ingress = config.listen match
-          case Listen.Stdio            =>
+          case Listen.Stdio =>
             sessionGithub(config, github) *> prepared.app.served.mcp.stdio().mapError(ProcessError.Stdio(_))
           case Listen.Http(host, port) =>
             sessionGithub(config, github) *> endpoint(prepared.app, config, host, port) *> ZIO.never

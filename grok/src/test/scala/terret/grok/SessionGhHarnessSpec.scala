@@ -503,11 +503,11 @@ object SessionGhHarnessSpec extends ZIOSpecDefault:
     def issue(id: SessionGhId) =
       state.get.flatMap { current =>
         current.bindings.get(id) match
-          case None => ZIO.none
+          case None        => ZIO.none
           case Some(bound) =>
             bound.credential match
               case Some(held) => ZIO.some(held)
-              case None =>
+              case None       =>
                 SessionGhCredential.mint.flatMap { fresh =>
                   state.modify { latest =>
                     latest.bindings.get(id) match
@@ -522,10 +522,12 @@ object SessionGhHarnessSpec extends ZIOSpecDefault:
 
     def admit(credential: SessionGhCredential) =
       state.get.map { current =>
-        current.bindings.collectFirst {
-          case (id, bound) if bound.credential.contains(credential) =>
-            SessionGhAdmission.Live(id, bound.connection, bound.session)
-        }.getOrElse(SessionGhAdmission.Foreign)
+        current.bindings
+          .collectFirst {
+            case (id, bound) if bound.credential.contains(credential) =>
+              SessionGhAdmission.Live(id, bound.connection, bound.session)
+          }
+          .getOrElse(SessionGhAdmission.Foreign)
       }
 
     def adopt(id: SessionGhId, connection: SessionGhConnection) =

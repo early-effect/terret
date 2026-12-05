@@ -129,7 +129,9 @@ private[mcp] object Jobs:
       Dispatch(reads)
         .job(open)(prepareOpen(terret, _))
         .job(run)(job =>
-          forSession(terret, Action.Run, job.session)(session => refuseEnded(session) *> runTurn(terret, session.id, job))
+          forSession(terret, Action.Run, job.session)(session =>
+            refuseEnded(session) *> runTurn(terret, session.id, job)
+          )
         )
         .job(status, mark = false)(job =>
           forSession(terret, Action.Status, job.session) { session =>
@@ -538,8 +540,8 @@ private[mcp] object Jobs:
 
   private[mcp] def refuseEnded(session: Session): IO[JobFailure, Unit] =
     session.state match
-      case SessionState.Ended(_)                       => ZIO.fail(JobFailure.Ended(session.id.value))
-      case SessionState.Open | SessionState.Running    => ZIO.unit
+      case SessionState.Ended(_)                    => ZIO.fail(JobFailure.Ended(session.id.value))
+      case SessionState.Open | SessionState.Running => ZIO.unit
 
   private[mcp] def sessionOf(raw: String): IO[JobFailure, SessionId] =
     ZIO.fromEither(SessionId.from(raw)).mapError { case SessionIdError.Empty =>

@@ -283,7 +283,7 @@ final class GrokHarness private (
       advertised: AcpMcp.Advertised,
   ): IO[HarnessFailure, AcpMcp.Attachment] =
     AcpMcp.choose(advertised) match
-      case Left(message) => ZIO.fail(rejected(message))
+      case Left(message)    => ZIO.fail(rejected(message))
       case Right(transport) =>
         httpGrant(server, transport).map { grant =>
           AcpMcp.Attachment(server, connection, transport, grant)
@@ -295,7 +295,7 @@ final class GrokHarness private (
       advertised: AcpMcp.Advertised,
   ): IO[HarnessFailure, Option[AcpMcp.Attachment]] =
     AcpMcp.choose(advertised) match
-      case Left(message) => ZIO.fail(rejected(message))
+      case Left(message)                                        => ZIO.fail(rejected(message))
       case Right(AcpMcp.Transport.Http) if sessionGhUrl.isEmpty =>
         ZIO.fail(rejected(AcpMcp.listenerMissing))
       case Right(transport) =>
@@ -315,10 +315,10 @@ final class GrokHarness private (
     transport match
       case AcpMcp.Transport.Http =>
         sessionGhUrl match
-          case None => ZIO.fail(rejected(AcpMcp.listenerMissing))
+          case None      => ZIO.fail(rejected(AcpMcp.listenerMissing))
           case Some(url) =>
             github.issue(server).flatMap {
-              case None => ZIO.fail(rejected("GitHub server is no longer bound to this session"))
+              case None             => ZIO.fail(rejected("GitHub server is no longer bound to this session"))
               case Some(credential) => ZIO.succeed(Some(AcpMcp.HttpGrant(url, credential)))
             }
       case AcpMcp.Transport.Official | AcpMcp.Transport.Sdk => ZIO.none

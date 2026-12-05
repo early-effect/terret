@@ -14,6 +14,7 @@ enum SessionGhListenError:
     case Port(value)     => s"terret.sessionGh.port is 1 to 65535, got $value"
     case SamePort(value) =>
       s"terret.sessionGh.port $value is the main listener, and the session GitHub listener needs its own port"
+end SessionGhListenError
 
 object SessionGhListen:
   def from(port: Int): Either[SessionGhListenError, SessionGhListen] =
@@ -24,7 +25,7 @@ object SessionGhListen:
   def distinct(listen: SessionGhListen, main: Option[Int]): Either[SessionGhListenError, SessionGhListen] =
     main match
       case Some(port) if port == listen.port => Left(SessionGhListenError.SamePort(port))
-      case _                                  => Right(listen)
+      case _                                 => Right(listen)
 
   val config: Config[SessionGhListen] =
     Config.int("port").nested("sessionGh").mapOrFail { port =>

@@ -53,7 +53,7 @@ object AcpMcpSpec extends ZIOSpecDefault:
       )
     },
     test("legacy SSE without streamable HTTP fails and is not a third server") {
-      val sse = capabilities(acp = false, sdk = false, http = false, sse = true)
+      val sse  = capabilities(acp = false, sdk = false, http = false, sse = true)
       val read = AcpMcp.read(sse)
       assertTrue(
         AcpMcp.choose(read) == Left(AcpMcp.legacySse(read)),
@@ -69,7 +69,7 @@ object AcpMcpSpec extends ZIOSpecDefault:
         credential <- SessionGhCredential.mint
         root       <- workspace
         params = AcpOpen.sessionNew(GrokConfig.stdio, root, Chunk.empty)
-        grant = AcpMcp.HttpGrant(url, credential)
+        grant  = AcpMcp.HttpGrant(url, credential)
         installed <- ZIO.fromEither(
           AcpMcp.install(
             params,
@@ -260,10 +260,10 @@ object AcpMcpSpec extends ZIOSpecDefault:
 
   private val quiet: SessionGhPort = new:
     def bind(session: terret.session.SessionId, allow: Set[Permission], connection: SessionGhConnection) = ZIO.none
-    def adopt(id: SessionGhId, connection: SessionGhConnection)                 = ZIO.succeed(false)
-    def issue(id: SessionGhId)                                                  = ZIO.none
-    def admit(credential: SessionGhCredential)                                  = ZIO.succeed(SessionGhAdmission.Unavailable)
-    def revoke(id: SessionGhId)                                                 = ZIO.unit
+    def adopt(id: SessionGhId, connection: SessionGhConnection) = ZIO.succeed(false)
+    def issue(id: SessionGhId)                                  = ZIO.none
+    def admit(credential: SessionGhCredential)                  = ZIO.succeed(SessionGhAdmission.Unavailable)
+    def revoke(id: SessionGhId)                                 = ZIO.unit
     def handle(id: SessionGhId, connection: SessionGhConnection, message: Json) = ZIO.succeed(SessionGhOutcome.Noted)
 
   private def recording: ZIO[Any, Nothing, Recording] =

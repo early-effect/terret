@@ -133,12 +133,12 @@ object SessionGh:
                 case None        => ZIO.succeed(SessionGhAdmission.Revoked)
                 case Some(bound) =>
                   installed.get.flatMap {
-                    case None => ZIO.succeed(SessionGhAdmission.Unavailable)
+                    case None       => ZIO.succeed(SessionGhAdmission.Unavailable)
                     case Some(live) =>
                       live.terret.status(bound.session).either.map {
                         case Right(session) =>
                           session.state match
-                            case SessionState.Ended(_) => SessionGhAdmission.Ended(bound.session)
+                            case SessionState.Ended(_)                    => SessionGhAdmission.Ended(bound.session)
                             case SessionState.Open | SessionState.Running =>
                               SessionGhAdmission.Live(id, bound.connection, bound.session)
                         case Left(_) => SessionGhAdmission.Ended(bound.session)

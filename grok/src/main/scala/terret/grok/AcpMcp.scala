@@ -52,10 +52,10 @@ object AcpMcp:
     val v2        = session.flatMap(JsonFields.field(_, "mcp")).flatMap(JsonFields.obj)
     val meta      = root.flatMap(JsonFields.field(_, "_meta")).flatMap(JsonFields.obj)
     val agentMeta = agent.flatMap(JsonFields.field(_, "_meta")).flatMap(JsonFields.obj)
-    val sdk      = truth(meta, SdkFlag) || truth(agentMeta, SdkFlag)
-    val official = present(v1, "acp") || present(v2, "acp")
-    val http     = present(v1, "http") || present(v2, "http")
-    val sse      = present(v1, "sse") || present(v2, "sse")
+    val sdk       = truth(meta, SdkFlag) || truth(agentMeta, SdkFlag)
+    val official  = present(v1, "acp") || present(v2, "acp")
+    val http      = present(v1, "http") || present(v2, "http")
+    val sse       = present(v1, "sse") || present(v2, "sse")
     val named     = Chunk.fromIterable(
       List(
         Option.when(present(v1, "http"))("mcpCapabilities.http"),
