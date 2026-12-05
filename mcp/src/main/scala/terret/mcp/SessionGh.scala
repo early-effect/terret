@@ -1,9 +1,11 @@
 package terret.mcp
 
 import terret.Terret
+import terret.error.TerretError
 import terret.github.{Gh, GhAccess, GhGrant}
 import terret.permission.Permission
 import terret.session.{
+  SessionClosure,
   SessionGhAdmission,
   SessionGhConnection,
   SessionGhCredential,
@@ -11,7 +13,6 @@ import terret.session.{
   SessionGhOutcome,
   SessionGhPort,
   SessionId,
-  SessionState,
 }
 import zio.json.ast.Json
 import zio.{IO, Ref, UIO, ZIO}
@@ -137,11 +138,25 @@ object SessionGh:
                     case Some(live) =>
                       live.terret.status(bound.session).either.map {
                         case Right(session) =>
-                          session.state match
-                            case SessionState.Ended(_)                    => SessionGhAdmission.Ended(bound.session)
-                            case SessionState.Open | SessionState.Running =>
+                          session.closure match
+                            case Some(SessionClosure.Revoked)                           => SessionGhAdmission.Revoked
+                            case Some(SessionClosure.Shutdown | SessionClosure.Retired) =>
+                              SessionGhAdmission.Closed(bound.session)
+                            case None =>
                               SessionGhAdmission.Live(id, bound.connection, bound.session)
-                        case Left(_) => SessionGhAdmission.Ended(bound.session)
+                        case Left(error) =>
+                          error match
+                            case TerretError.UnknownSession(_) => SessionGhAdmission.Unknown
+                            case TerretError.Closed            => SessionGhAdmission.Closed(bound.session)
+                            case TerretError.SessionClosed(_, SessionClosure.Revoked) =>
+                              SessionGhAdmission.Revoked
+                            case TerretError.SessionClosed(_, SessionClosure.Shutdown | SessionClosure.Retired) =>
+                              SessionGhAdmission.Closed(bound.session)
+                            case TerretError.WorkspaceDenied(_, _) | TerretError.WorkspaceInvalid(_) |
+                                TerretError.Busy(_) | TerretError.Harness(_) | TerretError.UnknownModel(_, _) |
+                                TerretError.Models(_) | TerretError.Worktree(_) | TerretError.BadResume |
+                                TerretError.Sessions(_) =>
+                              SessionGhAdmission.Unavailable
                       }
                   }
       }
@@ -152,6 +167,11 @@ object SessionGh:
           case None        => (false, current)
           case Some(bound) =>
             (true, current.copy(byId = current.byId.updated(id, bound.copy(connection = connection))))
+      }
+
+    override def revokeSession(session: SessionId): UIO[Unit] =
+      table.get.flatMap { current =>
+        ZIO.foreachDiscard(current.bySession.get(session))(revoke)
       }
 
     def revoke(id: SessionGhId): UIO[Unit] =

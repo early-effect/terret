@@ -3,8 +3,10 @@ package terret.grok
 import terret.model.ModelKey
 import terret.permission.{Ceiling, Permission, PermissionPolicy}
 import terret.prompt.Prompt
+import terret.workspace.Workspace
+import java.nio.file.Path
 import java.util.UUID
-import zio.Chunk
+import zio.{Chunk, Ref, ZIO}
 import zio.test.*
 
 object LaunchSpec extends ZIOSpecDefault:
@@ -140,6 +142,30 @@ object LaunchSpec extends ZIOSpecDefault:
         argv.args.contains("--always-approve"),
         deny(argv).exists(_.split(',').contains("run_terminal_command")),
       )
+    },
+    test("the grok process is stdio argv, and closed ports stay on the seatbelt profile") {
+      ZIO.scoped {
+        for
+          seen <- Ref.make(Option.empty[Argv])
+          launcher = new ProcessGroupLauncher:
+            def launch(request: ProcessGroupLauncher.Request) =
+              seen.set(Some(request.argv)) *> ZIO.fail(LaunchError.NotReady)
+          spawner = Spawner.withEnv(launcher, ZIO.succeed(Map.empty))
+          argv    = Launch.stdio(GrokConfig.stdio, PermissionPolicy.Inherit, Ceiling.all)
+          root     <- ZIO.fromEither(Workspace.from("/work")).orDieWith(_ => new IllegalArgumentException("workspace"))
+          failed   <- spawner.spawn(argv.command, argv.args, root, Path.of("/tmp")).flip
+          recorded <- seen.get
+          profile = SeatbeltProfile.render(
+            SeatbeltPolicy(SeatbeltAccess.empty, network = false, closedPorts = Chunk(8090))
+          )
+        yield assertTrue(
+          failed == SpawnError.Launch(LaunchError.NotReady),
+          recorded.contains(argv),
+          argv.command == "grok",
+          !argv.rendered.exists(arg => arg.contains("sandbox-exec") || arg.contains("network-outbound")),
+          profile.contains("""(deny network-outbound (remote ip "localhost:8090"))"""),
+        )
+      }
     },
     test("stdio ask keeps default mode and does not pre-approve") {
       val argv = Launch.stdio(GrokConfig.stdio, PermissionPolicy.Clamp(commands), commands)

@@ -137,11 +137,11 @@ object SessionView extends ZIOAppDefault:
     result
 
   private def phase(state: CardState): SessionPhase = state match
-    case CardState.Open                         => SessionPhase.Open
-    case CardState.Running                      => SessionPhase.Running
-    case CardState.Ended(CardOutcome.Completed) => SessionPhase.Completed
-    case CardState.Ended(CardOutcome.Cancelled) => SessionPhase.Cancelled
-    case CardState.Ended(CardOutcome.Failed(_)) => SessionPhase.Failed
+    case CardState.Open                           => SessionPhase.Open
+    case CardState.Running                        => SessionPhase.Running
+    case CardState.Settled(CardOutcome.Completed) => SessionPhase.Completed
+    case CardState.Settled(CardOutcome.Cancelled) => SessionPhase.Cancelled
+    case CardState.Settled(CardOutcome.Failed(_)) => SessionPhase.Failed
 
   private def names(values: Chunk[CardPermission]): String =
     values.map(_.toString).mkString(", ")

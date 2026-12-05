@@ -80,8 +80,9 @@ An active turn stays alive through permission handling and journal flush. A full
 starts after the producer finishes. Configure the interval with
 [`terret.grok.idleTimeout`](config.html), which defaults to 15 minutes.
 
-Expiry closes the process group and removes its private launch home. The logical session stays
-open with its metadata, journal cursors, and Terret-owned disk history. The next `run` or explicit
+Expiry closes the process group and removes its private launch home. The logical session is not
+closed: an open or settled session keeps its metadata, journal cursors, and Terret-owned disk
+history. The next `run` or explicit
 `resume` launches a fresh child and sends `session/load` for the original ACP session. Replay
 preserves the retained journal without appending duplicate history. Loading can fail if the
 saved history is unavailable; Terret never retries a prompt that may already have reached Grok.
@@ -150,13 +151,19 @@ A harness session can use the same operations with no `session` argument. Terret
 under the server name `terret-github`. A same-pipe transport the agent advertised is used first
 (`mcp/message`, then Grok's `x.ai/mcp/sdk_call`), because it needs no listener. Otherwise the
 declaration is streamable HTTP on `terret.sessionGh.port`, with one `Authorization: Bearer` header.
-The bearer is unguessable, one per session, sent again on `session/load`, and revoked when the
-session ends. It is not a command environment, a file, or a session-home value. Legacy SSE without
-streamable HTTP fails the open and is not a third server. The session sees a tool only where
-`open.allow` (`GitHubRead` or `GitHubWrite`) and `terret.gh` both allow it. `write` still does not
-include `read`. Host jobs stay gated only by `terret.gh` and still take a session id. `run`, a gh
-job, and `open` with `resume` refuse a session in `Ended`. `status`, `export`, and `follow` do
-not. `gh` runs on terret's side. dsh does not declare this server.
+The bearer is unguessable, one per session, and sent again on `session/load`. A settled turn keeps
+it. Idle expiry drops that agent process and its bearer. The session stays settled, so `run`,
+resume, and the gh jobs still work, and the next process gets a fresh bearer. `close` revokes the
+bearer and marks the session closed. `terret.sessions.retireAfter` does the same after a quiet
+period. A closed, retired, or revoked session refuses `run`, resume, and gh. `status`, `export`,
+and `follow` stay readable. It is not a command environment, a file, or a session-home value.
+Legacy SSE without streamable HTTP fails the open and is not a third server. The session sees a
+tool only where `open.allow` (`GitHubRead` or `GitHubWrite`) and `terret.gh` both allow it.
+`write` still does not include `read`. Host jobs stay gated only by `terret.gh` and still take a
+session id. `gh` runs on terret's side. dsh does not declare this server.
+
+`list_sessions` lists the sessions this process holds, with turn state, workspace, git origin when
+it can be read, created time, last-activity time, and closure. `close` ends one session for good.
 
 | Tool | Grant | Role |
 | --- | --- | --- |
@@ -172,6 +179,8 @@ not. `gh` runs on terret's side. dsh does not declare this server.
 | `gh_issue_create` | `write` | Create an issue. |
 | `gh_issue_comment` | `write` | Comment on an issue. |
 | `gh_push` | `write` | Push the current branch to the same branch on the session origin. |
+| `list_sessions` | | List sessions this process holds, so a stale one is easy to spot. |
+| `close` | | Revoke the bearer and refuse later work. Status, export, and follow stay readable. |
 
 ## Repository
 
@@ -254,6 +263,8 @@ An empty server version is rejected before the catalog is built.
               "gh_issue_create",
               "gh_issue_comment",
               "gh_push",
+              "list_sessions",
+              "close",
             ),
             Set("follow"),
           )

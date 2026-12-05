@@ -296,11 +296,15 @@ bare repository. Hooks and `core.sshCommand` in the workspace are not used for t
   config, or a milestone.
 - A session's GitHub tools use a same-pipe ACP transport when the agent advertises one. Otherwise
   they use streamable HTTP on `127.0.0.1` and `terret.sessionGh.port`, with the bearer only in that
-  session's `session/new` and `session/load`. The bearer is revoked when the session ends.
+  session's `session/new` and `session/load`. A settled turn keeps the bearer. Idle expiry revokes
+  the process that held it, and the next process mints a new one. `close` and
+  `terret.sessions.retireAfter` revoke it and refuse new work. The endpoint is a pre-shared token,
+  not an OAuth resource server: an anonymous probe is 400 or 202, and a bad bearer is 403 with no
+  `WWW-Authenticate`.
 - The command sandbox denies outbound traffic to the main listen port and to that session port with
-  `(remote ip "localhost:<port>")`. That is the loopback filter the profile compiler accepts, and it
-  matches `127.0.0.1`, `localhost`, and `::1`. Mach lookups are an allowlist. Security and keychain
-  services are not on it.
+  `(remote ip "localhost:<port>")`. That deny is on the seatbelt profile for sandboxed commands. It
+  does not wrap the Grok process. The loopback filter matches `127.0.0.1`, `localhost`, and `::1`.
+  Mach lookups are an allowlist. Security and keychain services are not on it.
 - Gh children set `GIT_CONFIG_GLOBAL` and `GIT_CONFIG_SYSTEM` to `/dev/null`.
 
 Tokens, secret-shaped keys, and email addresses are replaced with `[redacted]` before an event

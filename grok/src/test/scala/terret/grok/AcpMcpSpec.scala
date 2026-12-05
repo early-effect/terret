@@ -81,7 +81,12 @@ object AcpMcpSpec extends ZIOSpecDefault:
         token  = s"Bearer ${credential.value}"
       yield assertTrue(
         entry.flatMap(field(_, "type")).contains(Json.Str("http")),
+        entry.flatMap(field(_, "name")).contains(Json.Str("terret-github")),
         entry.flatMap(field(_, "url")).contains(Json.Str(url)),
+        entry.exists {
+          case obj: Json.Obj => obj.fields.map(_._1).toSet == Set("type", "name", "url", "headers")
+          case _             => false
+        },
         entry.flatMap(field(_, "command")).isEmpty,
         entry.flatMap(field(_, "env")).isEmpty,
         header.exists(bearer(token)),

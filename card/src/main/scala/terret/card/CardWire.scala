@@ -39,7 +39,7 @@ enum CardOutcome derives Schema, JsonCodec:
 enum CardState derives Schema, JsonCodec:
   case Open
   case Running
-  case Ended(outcome: CardOutcome)
+  case Settled(outcome: CardOutcome)
 
 final case class CardWorktree(branch: String, base: String) derives Schema, JsonCodec
 

@@ -43,7 +43,7 @@ object ExportCatchUpSpec extends ZIOSpecDefault:
 
   private val finished = WireEvent.TurnFinished(WireOutcome.Completed)
 
-  private val ended = WireState.Ended(WireOutcome.Completed)
+  private val ended = WireState.Settled(WireOutcome.Completed)
 
   def spec = suite("export catch-up")(
     test("milestones and latest keep the tail cursor") {
@@ -118,7 +118,7 @@ object ExportCatchUpSpec extends ZIOSpecDefault:
       val source  = Script((_, _) => ZStream(Event.TurnFinished(TurnOutcome.Failed(fault))))
       val wire    = WireFailure.Protocol(WireFault.Rejected(-32603, message, Some(data.toJson)))
       val failed  = WireOutcome.Failed(wire)
-      val state   = WireState.Ended(failed)
+      val state   = WireState.Settled(failed)
       served(Milestones.live, source) { (terret, mcp) =>
         for
           id       <- run(terret)

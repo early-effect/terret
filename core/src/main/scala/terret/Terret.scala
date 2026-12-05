@@ -14,9 +14,27 @@ import terret.session.*
 import terret.transcript.{Entry, JournalBound, Page, Journal, Transcript}
 import terret.workspace.Workspace
 import zio.stream.{SubscriptionRef, ZStream}
-import zio.{Chunk, Duration, Exit, IO, Promise, Queue, Random, Ref, Scope, Semaphore, UIO, URIO, ZIO, ZLayer}
+import zio.{
+  Chunk,
+  Clock,
+  Duration,
+  Exit,
+  IO,
+  Promise,
+  Queue,
+  Random,
+  Ref,
+  Scope,
+  Semaphore,
+  UIO,
+  URIO,
+  ZIO,
+  ZLayer,
+  durationInt,
+}
 
 import java.nio.file.Path
+import java.time.Instant
 
 final class Terret private (
     harness: Harness,
@@ -36,6 +54,7 @@ final class Terret private (
     attaching: Ref[Map[SessionId, Terret.WaitingAttach]],
     worktreeLeases: WorktreeLeases,
     journalBound: JournalBound,
+    closer: Ref[SessionId => UIO[Unit]],
 ):
   import Terret.{Held, Turn, TurnPhase}
 
@@ -51,7 +70,11 @@ final class Terret private (
       case None      => inService(opened(workspace, requested, model, tools, worktree))
       case Some(raw) =>
         ZIO.fromEither(SessionId.from(raw.trim)).orElseFail(TerretError.BadResume).flatMap { id =>
-          ensure(id).map(_.session).catchSome { case TerretError.UnknownSession(_) => ZIO.fail(TerretError.BadResume) }
+          ensure(id)
+            .flatMap { _ =>
+              fresh(id).flatMap(session => admitWork(session) *> touch(id).as(session))
+            }
+            .catchSome { case TerretError.UnknownSession(_) => ZIO.fail(TerretError.BadResume) }
         })
 
   private[terret] def resumeAuthorized(id: SessionId, expected: Session): IO[TerretError, Session] =
@@ -59,9 +82,12 @@ final class Terret private (
       for
         current <- lease(id)
         _       <- ZIO.fail(TerretError.BadResume).unless(current.sameAdmission(expected))
-        held    <- ensure(id, Some(expected))
-        _       <- ZIO.fail(TerretError.BadResume).unless(held.session.sameAdmission(expected))
-      yield held.session
+        _       <- ensure(id, Some(expected))
+        session <- fresh(id)
+        _       <- admitWork(session)
+        _       <- ZIO.fail(TerretError.BadResume).unless(session.sameAdmission(expected))
+        _       <- touch(id)
+      yield session
     }
 
   /** Removes an idle linked checkout while retaining its branch. All sessions on that checkout are retired. */
@@ -108,15 +134,27 @@ final class Terret private (
         _    <- lease(id)
         held <- ensure(id)
         _    <- held.serial.withPermit {
-          sessions.get.map(_.get(id)).flatMap {
-            case Some(current) if current.active.isEmpty && harness.capabilities.replay == ReplaySupport.Provider =>
-              current.journal.page(None).flatMap { page =>
-                val mode = if page.events.isEmpty then HydrationMode.Stage(journalBound) else HydrationMode.Discard
-                ZIO.scoped(current.binding.hydrate(mode)).mapError(TerretError.Harness(_)).flatMap { entries =>
-                  ZIO.foreachDiscard(entries)(current.journal.append(_, current.epoch)).uninterruptible
-                }
-              }
-            case _ => ZIO.unit
+          sessions.get.flatMap { rows =>
+            rows.get(id) match
+              case None          => ZIO.fail(TerretError.UnknownSession(id))
+              case Some(current) =>
+                current.session.closure match
+                  case Some(closure) => ZIO.fail(TerretError.SessionClosed(id, closure))
+                  case None          =>
+                    val hydrate =
+                      current.active.isEmpty && harness.capabilities.replay == ReplaySupport.Provider
+                    touch(id) *> ZIO
+                      .when(hydrate) {
+                        current.journal.page(None).flatMap { page =>
+                          val mode =
+                            if page.events.isEmpty then HydrationMode.Stage(journalBound) else HydrationMode.Discard
+                          ZIO.scoped(current.binding.hydrate(mode)).mapError(TerretError.Harness(_)).flatMap {
+                            entries =>
+                              ZIO.foreachDiscard(entries)(current.journal.append(_, current.epoch)).uninterruptible
+                          }
+                        }
+                      }
+                      .unit
           }
         }
         page <- held.journal.page(None)
@@ -143,6 +181,34 @@ final class Terret private (
     }
 
   def status(id: SessionId): IO[TerretError, Session] = inspect(id)
+
+  /** Record that this session did work. Status, export, and follow do not call this. */
+  def touch(id: SessionId): UIO[Unit] =
+    Clock.instant.flatMap { now =>
+      sessions.update { rows =>
+        rows.get(id) match
+          case Some(held) if held.session.closure.isEmpty =>
+            rows.updated(id, held.copy(session = held.session.copy(activeAt = now)))
+          case _ => rows
+      }
+    }
+
+  /** The host `close` tool. Revokes the bearer through `bindCloser` and refuses later work. The journal stays. */
+  def close(id: SessionId): IO[TerretError, (Session, SessionClosure)] =
+    accepting *> markClosed(id).flatMap { (held, closure) =>
+      ZIO.foreachDiscard(held.active)(stopTurn) *> revokeBound(id) *> inspect(id).map((_, closure))
+    }
+
+  /** Installed by the process so retirement and `close` can drop the session GitHub bearer. */
+  def bindCloser(revoke: SessionId => UIO[Unit]): UIO[Unit] =
+    closer.set(revoke)
+
+  /** Sweep idle sessions on `config.retireAfter`. Tests call this; the process calls it at startup. */
+  def armRetirement: UIO[Unit] =
+    config.retireAfter match
+      case RetireAfter.Off         => ZIO.unit
+      case RetireAfter.After(wait) =>
+        (ZIO.sleep(1.minute) *> retireDue(wait)).forever.forkIn(workers).unit
 
   /** Resolves persisted authorization evidence without starting or attaching the adapter. */
   private[terret] def inspect(id: SessionId): IO[TerretError, Session] =
@@ -193,6 +259,19 @@ final class Terret private (
 
   private def accepting: IO[TerretError, Unit] = ZIO.fail(TerretError.Closed).whenZIO(stopping.isDone).unit
 
+  private def admitWork(session: Session): IO[TerretError, Unit] =
+    session.closure match
+      case None          => ZIO.unit
+      case Some(closure) => ZIO.fail(TerretError.SessionClosed(session.id, closure))
+
+  /** The row `ensure` just published. A later close or retire is visible here, and not on the `ensure` snapshot. */
+  private def fresh(id: SessionId): IO[TerretError, Session] =
+    sessions.get.flatMap { rows =>
+      rows.get(id) match
+        case Some(held) => ZIO.succeed(held.session)
+        case None       => ZIO.fail(TerretError.UnknownSession(id))
+    }
+
   private def inService[A](effect: IO[TerretError, A]): IO[TerretError, A] =
     ZIO.uninterruptibleMask { restore =>
       accepting *> effect.interruptible.forkIn(workers).flatMap { fiber =>
@@ -206,6 +285,7 @@ final class Terret private (
       held.serial.withPermitScoped.interruptible *> ZIO.uninterruptible {
         for
           _        <- accepting
+          _        <- admitWork(held.session)
           phase    <- Ref.make(TurnPhase.Preparing)
           stop     <- Promise.make[Nothing, Unit]
           accepted <- Promise.make[TerretError, Session]
@@ -215,19 +295,23 @@ final class Terret private (
           turn     <- sessions
             .modify { rows =>
               rows.get(id) match
-                case Some(current) if current.active.isEmpty && current.lifetime == held.lifetime =>
-                  val ref    = TurnRef(id, current.epoch + 1L)
-                  val handle = Turn(ref, current.session, phase, stop, accepted, done, ended, events, delivery)
-                  val next   = current.copy(
-                    session = current.session.copy(state = SessionState.Running),
-                    epoch = ref.epoch,
-                    active = Some(handle),
-                  )
-                  (Right(handle), rows.updated(id, next))
-                case Some(_) => (Left(TerretError.Busy(id)), rows)
-                case None    => (Left(TerretError.UnknownSession(id)), rows)
+                case Some(current) =>
+                  current.session.closure match
+                    case Some(closure) => (Left(TerretError.SessionClosed(id, closure)), rows)
+                    case None if current.active.isEmpty && current.lifetime == held.lifetime =>
+                      val ref    = TurnRef(id, current.epoch + 1L)
+                      val handle = Turn(ref, current.session, phase, stop, accepted, done, ended, events, delivery)
+                      val next   = current.copy(
+                        session = current.session.copy(state = SessionState.Running),
+                        epoch = ref.epoch,
+                        active = Some(handle),
+                      )
+                      (Right(handle), rows.updated(id, next))
+                    case None => (Left(TerretError.Busy(id)), rows)
+                case None => (Left(TerretError.UnknownSession(id)), rows)
             }
             .flatMap(ZIO.fromEither)
+          _ <- touch(id)
           _ <- signalStop(turn).whenZIO(stopping.isDone)
           _ <- ZIO
             .scoped(execute(held, turn, prompt))
@@ -310,7 +394,7 @@ final class Terret private (
               case _ => TurnOutcome.Failed(HarnessFailure.Protocol(ProtocolFault.Incomplete))
         val event = Event.TurnFinished(outcome)
         hooks.onEvent(turn.previous.copy(state = SessionState.Running), event).ensuring {
-          held.journal.commit(event, turn.ref.epoch)(updateTurn(turn, SessionState.Ended(outcome))) *>
+          held.journal.commit(event, turn.ref.epoch)(updateTurn(turn, SessionState.Settled(outcome))) *>
             deliver(turn, event).when(exit.isSuccess).unit
         }
     }
@@ -320,12 +404,64 @@ final class Terret private (
     turn.phase.set(TurnPhase.Finished) *>
       result.ensuring(turn.events.offer(None) *> turn.done.done(done) *> turn.ended.succeed(())).unit
 
+  private def markClosed(id: SessionId): IO[TerretError, (Held, SessionClosure)] =
+    sessions
+      .modify { rows =>
+        rows.get(id) match
+          case None       => (None, rows)
+          case Some(held) =>
+            val closure = held.session.closure match
+              case Some(existing) => existing
+              case None           => SessionClosure.Shutdown
+            val next = held.copy(session = held.session.copy(closure = Some(closure)))
+            (Some((next, closure)), rows.updated(id, next))
+      }
+      .flatMap {
+        case None                  => ZIO.fail(TerretError.UnknownSession(id))
+        case Some((held, closure)) => ZIO.succeed((held, closure))
+      }
+
+  private def revokeBound(id: SessionId): UIO[Unit] =
+    closer.get.flatMap(_(id))
+
+  private def retireDue(wait: Duration): UIO[Unit] =
+    Clock.instant.flatMap { now =>
+      sessions
+        .modify { rows =>
+          val due = rows.collect {
+            case (id, held) if idleEnough(held, now, wait) => id
+          }
+          val next = due.foldLeft(rows) { (acc, id) =>
+            acc.get(id) match
+              case Some(held) =>
+                acc.updated(id, held.copy(session = held.session.copy(closure = Some(SessionClosure.Retired))))
+              case None => acc
+          }
+          (due, next)
+        }
+        .flatMap(ids => ZIO.foreachDiscard(ids)(revokeBound))
+    }
+
+  private def idleEnough(held: Held, now: Instant, wait: Duration): Boolean =
+    val quiet = held.session.closure.isEmpty && held.active.isEmpty && (held.session.state match
+      case SessionState.Running                        => false
+      case SessionState.Open | SessionState.Settled(_) => true)
+    quiet &&
+    java.time.Duration
+      .between(held.session.activeAt, now)
+      .compareTo(java.time.Duration.ofNanos(wait.toNanos)) >= 0
+
   private def updateTurn(turn: Turn, state: SessionState): UIO[Unit] =
-    sessions.update { rows =>
-      rows.get(turn.ref.session) match
-        case Some(current) if current.active.exists(_.ref == turn.ref) =>
-          rows.updated(turn.ref.session, current.copy(session = current.session.copy(state = state), active = None))
-        case _ => rows
+    Clock.instant.flatMap { now =>
+      sessions.update { rows =>
+        rows.get(turn.ref.session) match
+          case Some(current) if current.active.exists(_.ref == turn.ref) =>
+            rows.updated(
+              turn.ref.session,
+              current.copy(session = current.session.copy(state = state, activeAt = now), active = None),
+            )
+          case _ => rows
+      }
     }
 
   private def signalStop(turn: Turn): UIO[Unit] =
@@ -462,6 +598,7 @@ final class Terret private (
           binding <- restore(lifetime.extend(acquire)).mapError(TerretError.Harness(_))
           journal <- lifetime.extend(Journal.make(id, sink, journalBound))
           serial  <- Semaphore.make(1)
+          now     <- Clock.instant
           session = Session(
             id,
             request.workspace,
@@ -470,6 +607,8 @@ final class Terret private (
             SessionState.Open,
             binding.model,
             request.tools,
+            createdAt = now,
+            activeAt = now,
           )
           held = Held(session, binding, lifetime, journal, serial)
           _ <- restore(publish(held)).onExit {
@@ -606,6 +745,7 @@ object Terret:
       gitOps    <- Semaphore.make(1)
       attaching <- Ref.make(Map.empty[SessionId, WaitingAttach])
       leases    <- WorktreeLeases.make
+      closer    <- Ref.make[SessionId => UIO[Unit]](_ => ZIO.unit)
       service = Terret(
         harness,
         config,
@@ -624,6 +764,7 @@ object Terret:
         attaching,
         leases,
         journalBound,
+        closer,
       )
       _ <- ZIO.addFinalizer(service.shutdown)
     yield service

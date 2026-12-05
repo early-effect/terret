@@ -671,6 +671,8 @@ object ProcessSpec extends ZIOSpecDefault:
               "gh_issue_create",
               "gh_issue_comment",
               "gh_push",
+              "list_sessions",
+              "close",
             )
           )
         )
@@ -769,13 +771,13 @@ object ProcessSpec extends ZIOSpecDefault:
           loadedExport == Log(loaded.session, Chunk.empty, None, WireState.Open),
           opened.state == WireState.Open,
           unrelated == RunAccepted(coldB.value, WireState.Running),
-          completed.state == WireState.Ended(WireOutcome.Completed),
+          completed.state == WireState.Settled(WireOutcome.Completed),
           completed.events.contains(WireEvent.Assistant("independent cold prompt")),
           pending.isEmpty,
           duplicate.session == coldA.value,
           duplicate.state == WireState.Open,
           calls == Map(coldA -> 1, coldB -> 1),
-          resumed.state == WireState.Ended(WireOutcome.Completed),
+          resumed.state == WireState.Settled(WireOutcome.Completed),
           resumed.events.collect { case event: WireEvent.Assistant => event } ==
             Chunk(WireEvent.Assistant("next prompt after resume")),
         ) && sequenced
@@ -823,7 +825,7 @@ object ProcessSpec extends ZIOSpecDefault:
           firstStatus <- terret.status(first.id)
         yield assertTrue(
           progress.contains("unrelated prompt"),
-          firstStatus.state == SessionState.Ended(TurnOutcome.Cancelled),
+          firstStatus.state == SessionState.Settled(TurnOutcome.Cancelled),
         )
       }
     },
@@ -980,6 +982,8 @@ object ProcessSpec extends ZIOSpecDefault:
               "gh_issue_create",
               "gh_issue_comment",
               "gh_push",
+              "list_sessions",
+              "close",
             )
           )
         )
@@ -1459,7 +1463,7 @@ object ProcessSpec extends ZIOSpecDefault:
       .flatMap(_ => exportSession(port, session))
 
   private def isEnded(state: WireState): Boolean = state match
-    case WireState.Ended(_)                 => true
+    case WireState.Settled(_)               => true
     case WireState.Open | WireState.Running => false
 
   private def exportSession(

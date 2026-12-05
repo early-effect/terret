@@ -11,7 +11,9 @@ import terret.permission.{Ceiling, Permission, PermissionPolicy, SessionTools, T
 import terret.prompt.Prompt
 import terret.session.{
   CheckpointReceipt,
+  RetireAfter,
   Session,
+  SessionClosure,
   SessionId,
   SessionIndex,
   SessionIndexError,
@@ -30,6 +32,9 @@ import java.nio.file.{Files, Path}
 
 object TerretSpec extends ZIOSpecDefault:
   private val readCall = ToolCall(CallId("c1"), ToolName("read"), Json.Str("body"))
+
+  private val idleConfig =
+    TerretConfig.closed.copy(retireAfter = RetireAfter.After(2.minutes))
 
   def spec = suite("Terret")(
     test("run records the turn, export matches, and resume does not prompt again") {
@@ -145,11 +150,11 @@ object TerretSpec extends ZIOSpecDefault:
           _     <- release.succeed(())
           ended <- terret
             .status(session.id)
-            .repeatUntil(_.state == SessionState.Ended(TurnOutcome.Completed))
+            .repeatUntil(_.state == SessionState.Settled(TurnOutcome.Completed))
           log <- terret.transcript(session.id)
         yield assertTrue(
           mid.isEmpty,
-          ended.state == SessionState.Ended(TurnOutcome.Completed),
+          ended.state == SessionState.Settled(TurnOutcome.Completed),
           log.events == Chunk(Event.TurnFinished(TurnOutcome.Completed)),
         )
       }
@@ -239,17 +244,17 @@ object TerretSpec extends ZIOSpecDefault:
           _                         <- terret.start(session.id, Prompt("no"))
           ended                     <- terret
             .status(session.id)
-            .repeatUntil(_.state == SessionState.Ended(TurnOutcome.Failed(HarnessFailure.Exited(7))))
+            .repeatUntil(_.state == SessionState.Settled(TurnOutcome.Failed(HarnessFailure.Exited(7))))
           cancelled <- memory.cancelled
           _         <- terret.start(session.id, Prompt("yes"))
           done      <- terret
             .status(session.id)
-            .repeatUntil(_.state == SessionState.Ended(TurnOutcome.Completed))
+            .repeatUntil(_.state == SessionState.Settled(TurnOutcome.Completed))
           log <- terret.transcript(session.id)
         yield assertTrue(
-          ended.state == SessionState.Ended(TurnOutcome.Failed(HarnessFailure.Exited(7))),
+          ended.state == SessionState.Settled(TurnOutcome.Failed(HarnessFailure.Exited(7))),
           cancelled.isEmpty,
-          done.state == SessionState.Ended(TurnOutcome.Completed),
+          done.state == SessionState.Settled(TurnOutcome.Completed),
           log.events == Chunk(
             Event.TurnFinished(TurnOutcome.Failed(HarnessFailure.Exited(7))),
             Event.Assistant("yes"),
@@ -280,13 +285,13 @@ object TerretSpec extends ZIOSpecDefault:
           after     <- terret.status(session.id)
           cancelled <- memory.cancelled
           _         <- terret.start(session.id, Prompt("yes"))
-          ended     <- terret.status(session.id).repeatUntil(_.state == SessionState.Ended(TurnOutcome.Completed))
+          ended     <- terret.status(session.id).repeatUntil(_.state == SessionState.Settled(TurnOutcome.Completed))
           log       <- terret.transcript(session.id)
         yield assertTrue(
           rejected == TerretError.UnknownSession(SessionId("hook")),
           after.state == SessionState.Open,
           cancelled.isEmpty,
-          ended.state == SessionState.Ended(TurnOutcome.Completed),
+          ended.state == SessionState.Settled(TurnOutcome.Completed),
           log.events == Chunk(Event.Assistant("yes"), Event.TurnFinished(TurnOutcome.Completed)),
         )
       }
@@ -435,7 +440,7 @@ object TerretSpec extends ZIOSpecDefault:
           log                       <- terret.transcript(session.id)
         yield assertTrue(
           mid.isEmpty,
-          ended.state == SessionState.Ended(TurnOutcome.Completed),
+          ended.state == SessionState.Settled(TurnOutcome.Completed),
           cancelled.isEmpty,
           log.events == Chunk(Event.TurnFinished(TurnOutcome.Completed)),
         )
@@ -454,7 +459,7 @@ object TerretSpec extends ZIOSpecDefault:
           status                    <- terret.status(session.id)
         yield assertTrue(
           cancelled.contains(session.id),
-          status.state == SessionState.Ended(TurnOutcome.Cancelled),
+          status.state == SessionState.Settled(TurnOutcome.Cancelled),
         )
       }
     },
@@ -661,6 +666,70 @@ object TerretSpec extends ZIOSpecDefault:
         yield assertTrue(events.map(_.event) == Chunk(Event.Assistant("first")), refused == Left(TerretError.Closed))
       }
     },
+    test("close revokes the bearer and refuses later work, and status stays readable") {
+      ZIO.scoped {
+        for
+          (_, terret, session) <- opened(Script.echo)
+          revoked              <- Ref.make(Chunk.empty[SessionId])
+          _                    <- terret.bindCloser(id => revoked.update(_ :+ id))
+          _                    <- terret.run(session.id, Prompt("hello")).runDrain
+          (closed, reason)     <- terret.close(session.id)
+          again                <- terret.run(session.id, Prompt("no")).runDrain.either
+          resumed              <- terret.resume(session.id).runDrain.either
+          status               <- terret.status(session.id)
+          exported             <- terret.transcript(session.id)
+          seen                 <- revoked.get
+        yield assertTrue(
+          reason == SessionClosure.Shutdown,
+          closed.closure.contains(reason),
+          again == Left(TerretError.SessionClosed(session.id, SessionClosure.Shutdown)),
+          resumed == Left(TerretError.SessionClosed(session.id, SessionClosure.Shutdown)),
+          status.closure.contains(SessionClosure.Shutdown),
+          exported.events.nonEmpty,
+          seen == Chunk(session.id),
+        )
+      }
+    },
+    test("retireAfter retires an idle session and leaves a running turn") {
+      ZIO.scoped {
+        for
+          entered              <- Promise.make[Nothing, Unit]
+          release              <- Promise.make[Nothing, Unit]
+          (_, terret, running) <- opened(holding(entered, release), idleConfig)
+          root                 <- workspace("/work")
+          idle                 <- terret.open(root)
+          revoked              <- Ref.make(Chunk.empty[SessionId])
+          _                    <- terret.bindCloser(id => revoked.update(_ :+ id))
+          _                    <- terret.start(running.id, Prompt("stay"))
+          _                    <- entered.await
+          _                    <- terret.armRetirement
+          _                    <- TestClock.adjust(1.minute)
+          mid                  <- terret.status(idle.id)
+          _                    <- TestClock.adjust(1.minute)
+          retired              <- terret.status(idle.id)
+          still                <- terret.status(running.id)
+          seen                 <- revoked.get
+          _                    <- release.succeed(())
+        yield assertTrue(
+          mid.closure.isEmpty,
+          retired.closure.contains(SessionClosure.Retired),
+          still.closure.isEmpty,
+          seen == Chunk(idle.id),
+        )
+      }
+    },
+    test("resume refreshes the idle clock") {
+      ZIO.scoped {
+        for
+          (_, terret, session) <- opened(Script.echo, idleConfig)
+          _                    <- terret.armRetirement
+          _                    <- TestClock.adjust(1.minute)
+          _                    <- terret.resume(session.id).runDrain
+          _                    <- TestClock.adjust(1.minute)
+          status               <- terret.status(session.id)
+        yield assertTrue(status.closure.isEmpty)
+      }
+    },
   )
 
   private final case class Learned(
@@ -766,7 +835,7 @@ object TerretSpec extends ZIOSpecDefault:
   private def awaitEnded(terret: Terret, id: SessionId): ZIO[Any, TerretError, Session] =
     terret.status(id).flatMap { session =>
       session.state match
-        case SessionState.Ended(_) => ZIO.succeed(session)
-        case _                     => ZIO.yieldNow *> awaitEnded(terret, id)
+        case SessionState.Settled(_) => ZIO.succeed(session)
+        case _                       => ZIO.yieldNow *> awaitEnded(terret, id)
     }
 end TerretSpec

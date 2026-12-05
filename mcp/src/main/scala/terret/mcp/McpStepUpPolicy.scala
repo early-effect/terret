@@ -18,6 +18,8 @@ enum McpStepUpAction(val toolName: String):
   case Status         extends McpStepUpAction("status")
   case Export         extends McpStepUpAction("export")
   case Cancel         extends McpStepUpAction("cancel")
+  case ListSessions   extends McpStepUpAction("list_sessions")
+  case Close          extends McpStepUpAction("close")
   case RemoveWorktree extends McpStepUpAction("remove_worktree")
   case GhPrList       extends McpStepUpAction("gh_pr_list")
   case GhPrView       extends McpStepUpAction("gh_pr_view")
@@ -33,7 +35,7 @@ enum McpStepUpAction(val toolName: String):
   case GhIssueComment extends McpStepUpAction("gh_issue_comment")
 
   private[mcp] def alwaysFresh: Boolean = this match
-    case Resume | Cancel | RemoveWorktree | GhPush | GhPrMerge | GhPrCreate | GhIssueCreate | GhPrComment |
+    case Resume | Cancel | Close | RemoveWorktree | GhPush | GhPrMerge | GhPrCreate | GhIssueCreate | GhPrComment |
         GhIssueComment =>
       true
     case _ => false

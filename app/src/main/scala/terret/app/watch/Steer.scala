@@ -194,15 +194,18 @@ private final class SteerLive(
   private def pump(id: SessionId): IO[SteerError, Unit] =
     exclusive(id) { lane =>
       terret.status(id).mapError(lift).flatMap { session =>
-        if session.state == SessionState.Running then ZIO.succeed((lane, ()))
+        if session.state == SessionState.Running then ZIO.succeed((lane, None))
         else
           lane.queue.headOption match
-            case None       => ZIO.succeed((lane, ()))
-            case Some(item) =>
-              launch(id, item.text, item.actor).flatMap { _ =>
-                ZIO.succeed((lane.copy(queue = lane.queue.drop(1)), ()))
-              }
+            case None       => ZIO.succeed((lane, None))
+            case Some(item) => ZIO.succeed((lane.copy(queue = lane.queue.drop(1)), Some(item)))
       }
+    }.flatMap {
+      case None       => ZIO.unit
+      case Some(item) =>
+        launch(id, item.text, item.actor).catchAll { error =>
+          exclusive(id)(lane => ZIO.succeed((lane.copy(queue = item +: lane.queue), ()))).zipRight(ZIO.fail(error))
+        }
     }
 
   private def exclusive[A](id: SessionId)(use: Steer.Lane => IO[SteerError, (Steer.Lane, A)]): IO[SteerError, A] =
@@ -263,4 +266,5 @@ private final class SteerLive(
       case TerretError.BadResume                 => SteerError.Harness(HarnessFailure.BadResume)
       case TerretError.Sessions(error)           => SteerError.Sessions(error)
       case TerretError.Closed                    => SteerError.Closed
+      case TerretError.SessionClosed(id, _)      => SteerError.Unknown(id)
 end SteerLive

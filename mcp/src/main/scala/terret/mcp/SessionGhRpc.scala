@@ -12,7 +12,7 @@ private[mcp] enum SessionFailure:
 
 /** MCP JSON-RPC for the session GitHub server. Tool failures are results with `isError`. */
 private[mcp] object SessionGhRpc:
-  private val Protocol = "2024-11-05"
+  val Protocol = "2025-06-18"
 
   def answer(
       message: Json,
@@ -28,7 +28,7 @@ private[mcp] object SessionGhRpc:
           case Some(name) if name.startsWith("notifications/") => ZIO.none
           case _ if id.isEmpty                                 => ZIO.none
           case None               => ZIO.succeed(Some(fail(id, -32600, "request has no method")))
-          case Some("initialize") => ZIO.succeed(Some(ok(id, initialized(params))))
+          case Some("initialize") => ZIO.succeed(Some(ok(id, initialized)))
           case Some("ping")       => ZIO.succeed(Some(ok(id, Json.Obj())))
           case Some("tools/list") => ZIO.succeed(Some(ok(id, listed(granted))))
           case Some("tools/call") => invoked(id, params, granted, call).map(Some(_))
@@ -70,15 +70,9 @@ private[mcp] object SessionGhRpc:
     }
     Json.Obj("tools" -> Json.Arr(tools*))
 
-  private def initialized(params: Json): Json =
-    val version = params match
-      case obj: Json.Obj =>
-        field(obj, "protocolVersion") match
-          case Some(Json.Str(text)) if text.nonEmpty => text
-          case _                                     => Protocol
-      case _ => Protocol
+  private def initialized: Json =
     Json.Obj(
-      "protocolVersion" -> Json.Str(version),
+      "protocolVersion" -> Json.Str(Protocol),
       "capabilities"    -> Json.Obj("tools" -> Json.Obj("listChanged" -> Json.Bool(false))),
       "serverInfo"      -> Json.Obj(
         "name"    -> Json.Str(SessionGhPort.serverName),
@@ -159,11 +153,12 @@ private[mcp] object SessionGhRpc:
     case JobFailure.WorktreeFailed                    => "worktree command failed"
     case JobFailure.WorktreePruneFailed               => "worktree prune failed"
     case JobFailure.BadResume                         => "session cannot be resumed"
-    case JobFailure.Closed                            => "terret is closed"
+    case JobFailure.Stopping                          => "terret is closed"
+    case JobFailure.Closed(id)                        => s"session $id is closed"
+    case JobFailure.Revoked(id)                       => s"session $id is revoked"
     case JobFailure.SessionsUnreadable                => "session index is unreadable"
     case JobFailure.SessionsUnwritable                => "session index is unwritable"
     case JobFailure.SessionsMalformed                 => "session index is malformed"
-    case JobFailure.Ended(id)                         => s"session $id has ended"
 
   private def workspaceProblem(problem: WorkspaceProblem): String = problem match
     case WorkspaceProblem.Empty         => "workspace is empty"

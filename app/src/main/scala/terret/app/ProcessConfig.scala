@@ -26,6 +26,7 @@ import terret.github.{GhAccess, GhCoordinates, GhGrantError}
 import terret.mcp.{ApprovedReadRoots, EventPolicy, EventPolicyError, SessionGhListen, SessionGhListenError}
 import terret.mcp.McpApprovalQueue.Lifetime
 import terret.permission.{Ceiling, Permission, PermissionPolicy}
+import terret.session.RetireAfter
 import terret.transcript.{JournalBound, JournalBoundError}
 import terret.workspace.{Workspace, WorkspaceError}
 import zio.{Chunk, Config, Duration, IO, ZIO}
@@ -62,6 +63,7 @@ final case class ProcessConfig(
     watchAuth: WatchAuthSettings = WatchAuthSettings.disabled,
     approvedReads: ApprovedReadRoots = ApprovedReadRoots.empty,
     sessionGh: Option[SessionGhListen] = None,
+    retireAfter: RetireAfter = RetireAfter.default,
 ):
   def closedPorts: Chunk[Int] =
     val main = listen match
@@ -127,6 +129,7 @@ object ProcessConfig:
       commandProgress: Duration,
       state: Option[String],
       sessionGhPort: Option[Int],
+      retireAfter: RetireAfter,
   )
 
   /** One value so the process config product stays inside what `Config.++` flattens. */
@@ -143,9 +146,24 @@ object ProcessConfig:
     (
       journalLimit ++ accessTeam ++ accessAudience ++ accessOwner ++ accessPort ++ keyFile ++ keyService ++
         keyAccount ++ commandTimeout ++ commandStall ++ commandProgress ++ Config.string("state").optional ++
-        Config.int("port").optional.nested("sessionGh")
+        Config.int("port").optional.nested("sessionGh") ++ RetireAfter.config
     ).map {
-      (journal, team, audience, owner, port, file, service, account, timeout, stall, progress, state, sessionGhPort) =>
+      (
+          journal,
+          team,
+          audience,
+          owner,
+          port,
+          file,
+          service,
+          account,
+          timeout,
+          stall,
+          progress,
+          state,
+          sessionGhPort,
+          retireAfter,
+      ) =>
         BoundRaw(
           journal,
           team,
@@ -160,6 +178,7 @@ object ProcessConfig:
           progress,
           state,
           sessionGhPort,
+          retireAfter,
         )
     }
 
@@ -305,6 +324,7 @@ object ProcessConfig:
           passkeyMcpStepUp = passkey.mcpStepUp,
           passkeyApprovalTimeout = passkey.approvalTimeout,
           watchAuth = watchAuth,
+          retireAfter = bound.retireAfter,
         )
     }
 
@@ -420,6 +440,7 @@ object ProcessConfig:
       worktreeRoot = worktreeRoot,
       watchAuth = watch,
       sessionGh = sessionGh,
+      retireAfter = raw.retireAfter,
     )
 
   private def sessionGhOf(port: Option[Int], listen: Listen): Either[ProcessError, Option[SessionGhListen]] =
@@ -685,6 +706,7 @@ object ProcessConfig:
       watchAuth: WatchAuthSettings.Raw = WatchAuthSettings.Raw(),
       passkeyMcpStepUp: McpStepUpSettings = PasskeySettings.closed.mcpStepUp,
       passkeyApprovalTimeout: Duration = Lifetime.default.duration,
+      retireAfter: RetireAfter = RetireAfter.default,
   )
 
   private def grantsOf(raw: Option[String]): Either[ProcessError, McpPolicy] =

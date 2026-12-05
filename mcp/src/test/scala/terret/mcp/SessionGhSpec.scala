@@ -19,7 +19,7 @@ import terret.session.{
   SessionState,
 }
 import terret.workspace.Workspace
-import heddle.http.Status
+import heddle.http.{Method, Status}
 import zio.json.*
 import zio.json.ast.Json
 import zio.test.*
@@ -176,13 +176,16 @@ object SessionGhSpec extends ZIOSpecDefault:
             case SessionGhAdmission.Live(_, connection, session) => connection == conn && session == opened.id
             case _                                               => false
           },
-          ended.contains(SessionGhAdmission.Ended(opened.id)),
+          ended.exists {
+            case SessionGhAdmission.Live(_, connection, session) => connection == conn && session == opened.id
+            case _                                               => false
+          },
           revoked.contains(SessionGhAdmission.Revoked),
           foreign == SessionGhAdmission.Foreign,
         )
       }
     },
-    test("HTTP admits a live bearer and refuses a foreign, revoked, or ended one without echoing it") {
+    test("HTTP admits a live or settled bearer and refuses a foreign or revoked one without a challenge") {
       ZIO.scoped {
         for
           memory <- InMemory.make(Script.echo)
@@ -195,34 +198,61 @@ object SessionGhSpec extends ZIOSpecDefault:
           id     <- port.bind(opened.id, opened.effective.allow, conn)
           minted <- port.issue(must(id))
           token = bearer(minted)
-          listed  <- SessionGhHttp.answer(port, Some(s"Bearer $token"), rpc("tools/list").toJson)
-          blank   <- SessionGhHttp.answer(port, None, rpc("tools/list").toJson)
-          shaped  <- SessionGhHttp.answer(port, Some("Bearer nope"), rpc("tools/list").toJson)
-          other   <- SessionGhCredential.mint
-          unknown <- SessionGhHttp.answer(port, Some(s"bearer ${other.value}"), rpc("tools/list").toJson)
-          broken  <- SessionGhHttp.answer(port, Some(s"Bearer $token"), "not-json")
-          _       <- terret.start(opened.id, Prompt("hi"))
-          _       <- untilEnded(terret, opened.id)
-          closed  <- SessionGhHttp.answer(port, Some(s"Bearer $token"), rpc("tools/list").toJson)
-          _       <- port.revoke(must(id))
-          gone    <- SessionGhHttp.answer(port, Some(s"Bearer $token"), rpc("tools/list").toJson)
-          absent  <- SessionGhCredential.mint
-          missing <- SessionGhHttp.answer(SessionGh.inactive, Some(s"Bearer ${absent.value}"), rpc("tools/list").toJson)
+          body  = rpc("tools/list").toJson
+          listed        <- http(port, Some(s"Bearer $token"), body)
+          blank         <- http(port, None, body)
+          shaped        <- http(port, Some("Bearer nope"), body)
+          other         <- SessionGhCredential.mint
+          unknown       <- http(port, Some(s"bearer ${other.value}"), body)
+          probe         <- http(port, None, "{}")
+          nameless      <- http(port, None, """{"jsonrpc":"2.0","id":1}""")
+          noted         <- http(port, None, note("notifications/initialized").toJson)
+          broken        <- http(port, Some(s"Bearer $token"), "not-json")
+          gotten        <- http(port, Some(s"Bearer $token"), body, method = Method.GET)
+          deleted       <- http(port, None, body, method = Method.DELETE)
+          foreignOrigin <- http(port, Some(s"Bearer $token"), body, origin = Some("http://127.0.0.1:1"))
+          localOrigin   <- http(port, Some(s"Bearer $token"), body, origin = Some("http://127.0.0.1:8091"))
+          omitted       <- http(port, Some(s"Bearer $token"), body, protocol = None)
+          version       <- http(port, Some(s"Bearer $token"), body, protocol = Some("2024-11-05"))
+          current       <- http(port, Some(s"Bearer $token"), body, protocol = Some(SessionGhHttp.Protocol))
+          started       <- http(port, Some(s"Bearer $token"), rpc("initialize").toJson, protocol = None)
+          _             <- terret.start(opened.id, Prompt("hi"))
+          _             <- untilEnded(terret, opened.id)
+          settled       <- http(port, Some(s"Bearer $token"), body)
+          _             <- port.revoke(must(id))
+          gone          <- http(port, Some(s"Bearer $token"), body)
+          absent        <- SessionGhCredential.mint
+          missing       <- http(SessionGh.inactive, Some(s"Bearer ${absent.value}"), body)
         yield assertTrue(
           listed.status == Status.Ok,
           !textOf(listed).contains(token),
-          blank.status == Status.Unauthorized,
-          textOf(blank).contains("foreign"),
-          shaped.status == Status.Unauthorized,
-          unknown.status == Status.Unauthorized,
-          textOf(unknown).contains("foreign"),
+          blank.status == Status.Forbidden,
+          textOf(blank).isEmpty,
+          challenge(blank).isEmpty,
+          shaped.status == Status.Forbidden,
+          textOf(shaped).isEmpty,
+          unknown.status == Status.Forbidden,
+          textOf(unknown).isEmpty,
           !textOf(unknown).contains(other.value),
+          probe.status == Status.BadRequest,
+          nameless.status == Status.BadRequest,
+          noted.status == Status.Accepted,
+          textOf(noted).isEmpty,
           broken.status == Status.BadRequest,
-          closed.status == Status.Conflict,
-          textOf(closed).contains(opened.id.value),
-          !textOf(closed).contains(token),
-          gone.status == Status.Unauthorized,
-          textOf(gone).contains("revoked"),
+          gotten.status == Status.MethodNotAllowed,
+          deleted.status == Status.MethodNotAllowed,
+          foreignOrigin.status == Status.Forbidden,
+          textOf(foreignOrigin).isEmpty,
+          localOrigin.status == Status.Ok,
+          omitted.status == Status.BadRequest,
+          version.status == Status.BadRequest,
+          current.status == Status.Ok,
+          started.status == Status.Ok,
+          textOf(started).contains(SessionGhHttp.Protocol),
+          settled.status == Status.Ok,
+          gone.status == Status.Forbidden,
+          textOf(gone).isEmpty,
+          challenge(gone).isEmpty,
           !textOf(gone).contains(token),
           missing.status == Status.ServiceUnavailable,
           !textOf(missing).contains(absent.value),
@@ -273,12 +303,26 @@ object SessionGhSpec extends ZIOSpecDefault:
   private def untilEnded(terret: Terret, id: SessionId): ZIO[Any, TerretError, Unit] =
     terret.inspect(id).flatMap { session =>
       session.state match
-        case SessionState.Ended(_)                    => ZIO.unit
+        case SessionState.Settled(_)                  => ZIO.unit
         case SessionState.Open | SessionState.Running => ZIO.yieldNow *> untilEnded(terret, id)
     }
 
   private def bearer(credential: Option[SessionGhCredential]): String =
     credential.fold("")(_.value)
+
+  private def http(
+      github: terret.session.SessionGhPort,
+      authorization: Option[String],
+      body: String,
+      method: Method = Method.POST,
+      origin: Option[String] = None,
+      protocol: Option[String] = Some(SessionGhHttp.Protocol),
+      listenPort: Int = 8091,
+  ) =
+    SessionGhHttp.answer(github, listenPort, method, origin, protocol, authorization, body)
+
+  private def challenge(response: heddle.http.Response): Option[String] =
+    response.header("WWW-Authenticate")
 
   private def textOf(response: heddle.http.Response): String =
     response.body.text.getOrElse("")

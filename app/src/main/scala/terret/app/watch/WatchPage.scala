@@ -34,7 +34,7 @@ object WatchPage:
   def visible(rows: Chunk[Listed], query: WatchQuery): Chunk[Listed] =
     rows.filter { row =>
       row.session.state match
-        case SessionState.Ended(_) =>
+        case SessionState.Settled(_) =>
           query.inactive == Inactive.Show && !query.gone.contains(row.session.id.value)
         case SessionState.Running | SessionState.Open => true
     }
@@ -42,7 +42,7 @@ object WatchPage:
   def endedIds(rows: Chunk[Listed]): Set[String] =
     rows.flatMap { row =>
       row.session.state match
-        case SessionState.Ended(_)                    => Chunk(row.session.id.value)
+        case SessionState.Settled(_)                  => Chunk(row.session.id.value)
         case SessionState.Running | SessionState.Open => Chunk.empty
     }.toSet
 
@@ -516,9 +516,9 @@ object WatchPage:
 
   private def stateKey(found: SessionState): String =
     found match
-      case SessionState.Open     => "open"
-      case SessionState.Running  => "running"
-      case SessionState.Ended(_) => "ended"
+      case SessionState.Open       => "open"
+      case SessionState.Running    => "running"
+      case SessionState.Settled(_) => "ended"
 
   private def sessionFacts(id: String, session: Session, model: String): UI[Any] =
     val allow   = phrase(session.effective.allow.toList.map(permissionLabel))
@@ -584,15 +584,15 @@ object WatchPage:
 
   private def state(found: SessionState): String =
     found match
-      case SessionState.Open           => "Open"
-      case SessionState.Running        => "Running"
-      case SessionState.Ended(outcome) => s"Ended:${outcome.productPrefix}"
+      case SessionState.Open             => "Open"
+      case SessionState.Running          => "Running"
+      case SessionState.Settled(outcome) => s"Ended:${outcome.productPrefix}"
 
   private def rank(state: SessionState): Int =
     state match
-      case SessionState.Running  => 0
-      case SessionState.Open     => 1
-      case SessionState.Ended(_) => 2
+      case SessionState.Running    => 0
+      case SessionState.Open       => 1
+      case SessionState.Settled(_) => 2
 
   private def option(value: String, selected: Boolean, label: String): UI[Any] =
     val attrs =

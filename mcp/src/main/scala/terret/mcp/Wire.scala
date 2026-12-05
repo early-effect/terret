@@ -112,14 +112,14 @@ object WireOutcome:
 enum WireState derives Schema, JsonCodec:
   case Open
   case Running
-  case Ended(outcome: WireOutcome)
+  case Settled(outcome: WireOutcome)
 
 object WireState:
   def from(state: SessionState): WireState =
     state match
-      case SessionState.Open           => Open
-      case SessionState.Running        => Running
-      case SessionState.Ended(outcome) => Ended(WireOutcome.from(outcome))
+      case SessionState.Open             => Open
+      case SessionState.Running          => Running
+      case SessionState.Settled(outcome) => Settled(WireOutcome.from(outcome))
 
 enum WireEvent derives Schema, JsonCodec:
   case Assistant(text: String)
@@ -239,11 +239,12 @@ enum JobFailure derives Schema, JsonCodec:
   case WorktreeFailed
   case WorktreePruneFailed
   case BadResume
-  case Closed
+  case Stopping
+  case Closed(id: String)
+  case Revoked(id: String)
   case SessionsUnreadable
   case SessionsUnwritable
   case SessionsMalformed
-  case Ended(id: String)
 
 object JobFailure:
   def from(error: TerretError): JobFailure =
@@ -259,9 +260,14 @@ object JobFailure:
         error match
           case CatalogError.Unreadable(path)            => ModelsUnreadable(path)
           case CatalogError.Malformed(path, diagnostic) => ModelsMalformed(path, diagnostic.message)
-      case TerretError.Worktree(error) => worktree(error)
-      case TerretError.BadResume       => BadResume
-      case TerretError.Closed          => Closed
+      case TerretError.Worktree(error)            => worktree(error)
+      case TerretError.BadResume                  => BadResume
+      case TerretError.Closed                     => Stopping
+      case TerretError.SessionClosed(id, closure) =>
+        closure match
+          case terret.session.SessionClosure.Revoked                                          => Revoked(id.value)
+          case terret.session.SessionClosure.Shutdown | terret.session.SessionClosure.Retired =>
+            Closed(id.value)
       case TerretError.Sessions(error) =>
         error match
           case SessionIndexError.Unreadable => SessionsUnreadable
@@ -421,7 +427,34 @@ final case class ExportJob(
 ) derives Schema,
       JsonCodec
 
-final case class ListedSession(session: String, state: WireState, workspace: String) derives Schema, JsonCodec
+enum WireClosure derives Schema, JsonCodec:
+  case Shutdown
+  case Revoked
+  case Retired
+
+object WireClosure:
+  def from(closure: terret.session.SessionClosure): WireClosure =
+    closure match
+      case terret.session.SessionClosure.Shutdown => Shutdown
+      case terret.session.SessionClosure.Revoked  => Revoked
+      case terret.session.SessionClosure.Retired  => Retired
+
+final case class ListedSession(
+    session: String,
+    state: WireState,
+    workspace: String,
+    origin: Option[String],
+    createdAt: String,
+    activeAt: String,
+    closure: Option[WireClosure],
+) derives Schema,
+      JsonCodec
+
+final case class ListSessionsJob() derives Schema, JsonCodec
+
+final case class CloseJob(session: String) derives Schema, JsonCodec
+
+final case class ClosedView(session: String, closure: WireClosure) derives Schema, JsonCodec
 
 final case class Opened(
     session: String,

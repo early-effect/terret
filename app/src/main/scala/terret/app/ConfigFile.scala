@@ -19,6 +19,7 @@ object ConfigFile:
   val FileName = "terret.conf"
 
   private val scalarSettings = List(
+    "terret.sessions.retireAfter"                -> terret.session.RetireAfter.invalid,
     "terret.passkey.mcpStepUp.enabled"           -> "expected a boolean value",
     "terret.passkey.mcpStepUp.autoAllowReads"    -> "expected a boolean value",
     "terret.passkey.mcpStepUp.sessionGrantTtl"   -> "expected a duration value",
@@ -126,7 +127,7 @@ object ConfigFile:
         ZIO
           .fail(ConfigFileError.Malformed(path, "terret", "settings keys must not contain U+FEFF"))
           .when(usesReservedSeparator(config.root())) *> ZIO.foreachDiscard(
-          List("terret", "terret.passkey", "terret.events")
+          List("terret", "terret.passkey", "terret.events", "terret.sessions")
         ) { key =>
           ZIO
             .fail(ConfigFileError.Malformed(path, key, "expected a settings object"))

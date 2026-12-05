@@ -198,7 +198,7 @@ object Process:
 
   private def sessionGithub(config: ProcessConfig, github: SessionGh): ZIO[Scope, ProcessError, Unit] =
     ZIO.foreachDiscard(config.sessionGh) { listen =>
-      bind(terret.mcp.SessionGhHttp.routes(github), "127.0.0.1", listen.port).unit
+      bind(terret.mcp.SessionGhHttp.routes(listen, github), "127.0.0.1", listen.port).unit
     }
 
   private def bind[R](
@@ -231,7 +231,12 @@ object Process:
       index   <- sessionsOf(harness.capabilities.continuation, config.state)
       terret  <- Terret.make(
         harness,
-        TerretConfig(config.policy, config.root, worktreeRoot = config.worktreeRoot),
+        TerretConfig(
+          config.policy,
+          config.root,
+          worktreeRoot = config.worktreeRoot,
+          retireAfter = config.retireAfter,
+        ),
         Hooks.identity,
         gate,
         catalog,
@@ -243,6 +248,8 @@ object Process:
       surface <- ToolRuntime.make(config)
       gh      <- ZIO.service[Gh].provide(Gh.live(config.root.map(_.path), Some(config.worktreeRoot.path)))
       _       <- github.install(terret, gh, config.gh)
+      _       <- terret.bindCloser(github.revokeSession)
+      _       <- terret.armRetirement
       removalAccess = config.listen match
         case Listen.Stdio   => TerretMcp.RemovalAccess.TrustedStdio
         case _: Listen.Http => TerretMcp.RemovalAccess.RequireKey

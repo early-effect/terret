@@ -429,8 +429,8 @@ object WatchSpec extends ZIOSpecDefault:
       .mapError(_.toString)
       .repeatUntil { session =>
         session.state match
-          case SessionState.Ended(_) => true
-          case _                     => false
+          case SessionState.Settled(_) => true
+          case _                       => false
       }
       .unit
 end WatchSpec
