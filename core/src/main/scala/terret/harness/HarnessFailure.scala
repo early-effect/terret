@@ -17,6 +17,7 @@ enum HarnessFailure:
 
 enum ProtocolFault:
   case Malformed
+  case Adapter(message: String)
   case Rejected(reason: RpcRejection)
   case RestoreRejected(reason: RpcRejection)
   case Incomplete

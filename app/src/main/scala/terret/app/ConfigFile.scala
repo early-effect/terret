@@ -1,6 +1,7 @@
 package terret.app
 
 import com.typesafe.config.{ConfigException, ConfigFactory, ConfigList, ConfigObject, ConfigValueType}
+import terret.grok.GrokConfigOverrides
 import zio.config.typesafe.TypesafeConfigProvider
 import zio.{Chunk, Config, ConfigProvider, IO, ZIO}
 
@@ -26,7 +27,6 @@ object ConfigFile:
     "terret.passkey.mcpStepUp.classifierTimeout" -> "expected a duration value",
     "terret.passkey.rpId"                        -> PasskeySettings.IdentityError.RpId.detail,
     "terret.passkey.origins"                     -> PasskeySettings.IdentityError.Origin.detail,
-    "terret.grok.idleTimeout"                    -> "expected a positive finite duration",
   ) ++ List(
     "passkey.approvalTimeout",
     "command.timeout",
@@ -134,14 +134,22 @@ object ConfigFile:
               kind == ConfigValueType.STRING || kind == ConfigValueType.OBJECT
             )
           ) *> stepUpShape(config, path) *> ZIO.foreachDiscard(scalarSettings) { (key, detail) =>
-          ZIO
-            .fail(ConfigFileError.Malformed(path, key, detail))
-            .unless(hasShapeOrAbsent(config, key) {
-              case ConfigValueType.BOOLEAN | ConfigValueType.NUMBER | ConfigValueType.STRING => true
-              case ConfigValueType.LIST | ConfigValueType.OBJECT | ConfigValueType.NULL      => false
-            })
+          ZIO.fail(ConfigFileError.Malformed(path, key, detail)).unless(hasShapeOrAbsent(config, key)(isScalar))
+        } *> ZIO.foreachDiscard(GrokConfigOverrides.fileFields) { field =>
+          ZIO.fail(ConfigFileError.Malformed(path, field.path, field.detail)).unless {
+            hasShapeOrAbsent(config, field.path) { kind =>
+              field.shape match
+                case GrokConfigOverrides.FileShape.Object => kind == ConfigValueType.OBJECT
+                case GrokConfigOverrides.FileShape.Scalar => isScalar(kind)
+                case GrokConfigOverrides.FileShape.Text   => kind == ConfigValueType.STRING
+            }
+          }
         } *> ZIO.attempt(TypesafeConfigProvider.fromTypesafeConfig(config)).mapError(syntax(path, _))
       }
+
+  private def isScalar(kind: ConfigValueType): Boolean = kind match
+    case ConfigValueType.BOOLEAN | ConfigValueType.NUMBER | ConfigValueType.STRING => true
+    case ConfigValueType.LIST | ConfigValueType.OBJECT | ConfigValueType.NULL      => false
 
   private def stepUpShape(config: com.typesafe.config.Config, path: Path): IO[ConfigFileError, Unit] =
     val root = "terret.passkey.mcpStepUp"

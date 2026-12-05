@@ -487,10 +487,12 @@ object ProcessSpec extends ZIOSpecDefault:
           )
         )
       for
-        selected <- ProcessConfig.load(stdio.copy(grokConfig = Some("/var/terret/grok.toml"))).either
-        empty    <- ProcessConfig.load(stdio.copy(grokConfig = Some(""))).either
-        invalid  <- ProcessConfig.load(stdio.copy(grokConfig = Some("broken\u0000path"))).either
-        chosen   <- overridden
+        selected <- ProcessConfig
+          .load(stdio.copy(grok = stdio.grok.copy(config = Some("/var/terret/grok.toml"))))
+          .either
+        empty   <- ProcessConfig.load(stdio.copy(grok = stdio.grok.copy(config = Some("")))).either
+        invalid <- ProcessConfig.load(stdio.copy(grok = stdio.grok.copy(config = Some("broken\u0000path")))).either
+        chosen  <- overridden
       yield assertTrue(
         selected.map(_.grokConfig) == Right(
           java.nio.file.Path.of("/var/terret/grok.toml")

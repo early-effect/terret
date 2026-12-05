@@ -12,6 +12,7 @@ enum CardPermission derives Schema, JsonCodec:
 
 enum CardFault derives Schema, JsonCodec:
   case Malformed
+  case Adapter(message: String)
   case Rejected(code: Int)
   case RestoreRejected(code: Int)
   case Incomplete

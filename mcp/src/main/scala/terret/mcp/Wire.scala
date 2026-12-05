@@ -34,6 +34,7 @@ object WorkspaceProblem:
 
 enum WireFault derives Schema, JsonCodec:
   case Malformed
+  case Adapter(message: String)
   // `data` contains compact JSON text; the RPC value may be any JSON type.
   case Rejected(code: Int, message: String, data: Option[String])
   case RestoreRejected(code: Int, message: String, data: Option[String])
@@ -46,6 +47,7 @@ object WireFault:
   def from(fault: ProtocolFault): WireFault =
     fault match
       case ProtocolFault.Malformed               => Malformed
+      case ProtocolFault.Adapter(message)        => Adapter(message)
       case ProtocolFault.Rejected(reason)        => Rejected(reason.code, reason.message, reason.data.map(_.toJson))
       case ProtocolFault.RestoreRejected(reason) =>
         RestoreRejected(reason.code, reason.message, reason.data.map(_.toJson))

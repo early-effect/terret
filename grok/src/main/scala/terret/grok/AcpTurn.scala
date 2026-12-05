@@ -36,7 +36,9 @@ object AcpTurn:
   )
 
   def await(pipe: RpcPipe, id: Int): IO[HarnessFailure, Json] =
-    val expect = Json.Num(BigDecimal(id))
+    await(pipe, Json.Num(BigDecimal(id)))
+
+  private[grok] def await(pipe: RpcPipe, expect: Json): IO[HarnessFailure, Json] =
     pipe.read.flatMap {
       case None       => ZIO.fail(HarnessFailure.Protocol(ProtocolFault.Incomplete))
       case Some(json) =>
@@ -45,8 +47,8 @@ object AcpTurn:
           case Wire.Err(got, reason) if Wire.sameId(got, expect) =>
             ZIO.fail(rejection(reason))
           case Wire.Call(requestId, _, _) =>
-            pipe.write(Wire.fail(requestId, Wire.methodNotFound, "Method not found")) *> await(pipe, id)
-          case _ => await(pipe, id)
+            pipe.write(Wire.fail(requestId, Wire.methodNotFound, "Method not found")) *> await(pipe, expect)
+          case _ => await(pipe, expect)
         }
     }
 

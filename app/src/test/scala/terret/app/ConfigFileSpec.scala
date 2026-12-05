@@ -3,7 +3,7 @@ package terret.app
 import terret.config.CommandBudgetError
 import terret.git.{WorktreeRoot, WorktreeRootError}
 import terret.mcp.EventPolicyError
-import terret.grok.{McpGrant, McpPolicy}
+import terret.grok.{AcpAuthStrategy, McpGrant, McpPolicy}
 import terret.proc.WritableTmp
 import terret.permission.{Ceiling, Permission, PermissionPolicy}
 import zio.json.*
@@ -129,6 +129,59 @@ object ConfigFileSpec extends ZIOSpecDefault:
               yield fileError(load).contains(
                 ConfigFileError.Malformed(path, "terret.grok.idleTimeout", "expected a positive finite duration")
               )
+            }
+          yield assertTrue(results.forall(identity))
+        }
+      },
+      test("Grok ACP auth defaults to automatic and TERRET_GROK_AUTH overrides the file") {
+        withHome { home =>
+          for
+            bare <- ConfigFile.loadFrom(None, None, home)
+            path <- write(home, "auth.conf", "terret.grok.auth = cached_token\n")
+            file <- ConfigFile.loadFrom(Some(path.toString), None, home)
+            _    <- TestSystem.putEnv("TERRET_GROK_AUTH", "vendor.custom-auth")
+            env  <- ConfigFile.loadFrom(Some(path.toString), None, home)
+          yield assertTrue(
+            authOf(bare).contains(AcpAuthStrategy.Automatic),
+            authOf(file).exists(AcpAuthStrategy.from("cached_token").contains),
+            authOf(env).exists(AcpAuthStrategy.from("vendor.custom-auth").contains),
+          )
+        }
+      },
+      test("an invalid TERRET_GROK_AUTH fails before a valid file can take effect") {
+        withHome { home =>
+          val invalid = List("" -> AcpAuthStrategy.Error.InvalidId, "grok.com" -> AcpAuthStrategy.Error.BrowserLogin)
+          for
+            path    <- write(home, "auth.conf", "terret.grok.auth = cached_token\n")
+            results <- ZIO.foreach(invalid) { (value, error) =>
+              TestSystem.putEnv("TERRET_GROK_AUTH", value) *>
+                ConfigFile.loadFrom(Some(path.toString), None, home).either.map { load =>
+                  load.left.exists {
+                    case AppFailure.Process(ProcessError.Config(Config.Error.InvalidData(path, detail))) =>
+                      path == Chunk("terret", "grok", "auth") && detail == error.message
+                    case _ => false
+                  }
+                }
+            }
+          yield assertTrue(results.forall(identity))
+        }
+      },
+      test("Grok auth rejects malformed file settings even with a valid environment override") {
+        withHome { home =>
+          val badAuth = List("null", "[cached_token]", "{ id = cached_token }", "false", "42").map { value =>
+            ("terret.grok.auth", value, "expected a string auth method id")
+          }
+          val badSection = List("null", "[]", "false", "42", "grok").map { value =>
+            ("terret.grok", value, "expected a settings object")
+          }
+          val badId = ("terret.grok.auth", "grok.com", AcpAuthStrategy.Error.BrowserLogin.message)
+          for
+            _       <- TestSystem.putEnv("TERRET_GROK_AUTH", "cached_token")
+            results <- ZIO.foreach(badAuth ++ badSection :+ badId) { (key, value, detail) =>
+              for
+                path <- write(home, "auth.conf", s"$key = $value\n")
+                load <- ConfigFile.loadFrom(Some(path.toString), None, home).exit
+              yield fileError(load).contains(ConfigFileError.Malformed(path, key, detail))
             }
           yield assertTrue(results.forall(identity))
         }
@@ -587,6 +640,11 @@ object ConfigFileSpec extends ZIOSpecDefault:
   private def idleTimeoutOf(loaded: ConfigFile.Loaded): Option[Duration] =
     loaded.process.harness match
       case ProcessHarness.Grok(config) => Some(config.idleTimeout.duration)
+      case ProcessHarness.Dsh(_)       => None
+
+  private def authOf(loaded: ConfigFile.Loaded): Option[AcpAuthStrategy] =
+    loaded.process.harness match
+      case ProcessHarness.Grok(config) => Some(config.auth)
       case ProcessHarness.Dsh(_)       => None
 
   private def fileError(exit: Exit[AppFailure, ConfigFile.Loaded]): Option[ConfigFileError] =
