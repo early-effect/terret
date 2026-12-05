@@ -86,7 +86,7 @@ Both UI modules use the verification lane, so name them explicitly:
     CI=true ./histos test watch
 
 Run the default lane locally with `CI=true ./histos test --ignore-tag live-grok`. The explicit
-filter keeps the live Grok cases out even if an existing Histos 0.7.3 daemon omits the current
+filter keeps the live Grok cases out even if an existing Histos daemon omits the current
 caller's `CI` environment from test children. Select live cases individually by tag.
 
 Check changed Scala files with `./histos fmt --check --file path/to/Changed.scala`. Omit `--file`
