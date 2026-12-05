@@ -9,21 +9,21 @@ private[mcp] enum SessionTool:
   case PrCreate, PrComment, PrMerge, IssueCreate, IssueComment, Push
 
   def wire: String = this match
-    case PrList        => "gh_pr_list"
-    case PrView        => "gh_pr_view"
-    case PrChecks      => "gh_pr_checks"
-    case IssueList     => "gh_issue_list"
-    case IssueView     => "gh_issue_view"
-    case RunView       => "gh_run_view"
-    case PrCreate      => "gh_pr_create"
-    case PrComment     => "gh_pr_comment"
-    case PrMerge       => "gh_pr_merge"
-    case IssueCreate   => "gh_issue_create"
-    case IssueComment  => "gh_issue_comment"
-    case Push          => "gh_push"
+    case PrList       => "gh_pr_list"
+    case PrView       => "gh_pr_view"
+    case PrChecks     => "gh_pr_checks"
+    case IssueList    => "gh_issue_list"
+    case IssueView    => "gh_issue_view"
+    case RunView      => "gh_run_view"
+    case PrCreate     => "gh_pr_create"
+    case PrComment    => "gh_pr_comment"
+    case PrMerge      => "gh_pr_merge"
+    case IssueCreate  => "gh_issue_create"
+    case IssueComment => "gh_issue_comment"
+    case Push         => "gh_push"
 
   def grant: GhGrant = this match
-    case PrList | PrView | PrChecks | IssueList | IssueView | RunView => GhGrant.Read
+    case PrList | PrView | PrChecks | IssueList | IssueView | RunView       => GhGrant.Read
     case PrCreate | PrComment | PrMerge | IssueCreate | IssueComment | Push => GhGrant.Write
 
   def action: McpStepUpAction = this match
@@ -41,15 +41,15 @@ private[mcp] enum SessionTool:
     case Push         => McpStepUpAction.GhPush
 
   def summary: String = this match
-    case PrList       => s"List pull requests. $readNote"
-    case PrView       => s"View one pull request. $readNote"
-    case PrChecks     => s"View the checks on one pull request. $readNote"
-    case IssueList    => s"List issues. $readNote"
-    case IssueView    => s"View one issue. $readNote"
-    case RunView      => s"View one workflow run. $readNote"
-    case PrCreate     => s"Open a pull request. $writeNote Does not merge."
-    case PrComment    => s"Comment on a pull request. $writeNote"
-    case PrMerge      =>
+    case PrList    => s"List pull requests. $readNote"
+    case PrView    => s"View one pull request. $readNote"
+    case PrChecks  => s"View the checks on one pull request. $readNote"
+    case IssueList => s"List issues. $readNote"
+    case IssueView => s"View one issue. $readNote"
+    case RunView   => s"View one workflow run. $readNote"
+    case PrCreate  => s"Open a pull request. $writeNote Does not merge."
+    case PrComment => s"Comment on a pull request. $writeNote"
+    case PrMerge   =>
       s"Merge one pull request. $writeNote The method and the head sha are required. This does not run unless the caller asks."
     case IssueCreate  => s"Open an issue. $writeNote"
     case IssueComment => s"Comment on an issue. $writeNote"
@@ -57,30 +57,34 @@ private[mcp] enum SessionTool:
       s"Push the current branch to the same branch on this session's origin. $writeNote Refuses detached HEAD, main, the default branch, a protected branch, and a non-fast-forward update."
 
   def schema: Json = this match
-    case PrList    => SessionGhJson.obj("limit" -> SessionGhJson.integer, "state" -> SessionGhJson.prState)("limit", "state")
+    case PrList =>
+      SessionGhJson.obj("limit" -> SessionGhJson.integer, "state" -> SessionGhJson.prState)("limit", "state")
     case PrView    => SessionGhJson.obj("number" -> SessionGhJson.integer)("number")
     case PrChecks  => SessionGhJson.obj("number" -> SessionGhJson.integer)("number")
     case IssueList =>
       SessionGhJson.obj("limit" -> SessionGhJson.integer, "state" -> SessionGhJson.issueState)("limit", "state")
-    case IssueView    => SessionGhJson.obj("number" -> SessionGhJson.integer)("number")
-    case RunView      => SessionGhJson.obj("id" -> SessionGhJson.integer)("id")
-    case PrCreate     =>
+    case IssueView => SessionGhJson.obj("number" -> SessionGhJson.integer)("number")
+    case RunView   => SessionGhJson.obj("id" -> SessionGhJson.integer)("id")
+    case PrCreate  =>
       SessionGhJson.obj(
         "title" -> SessionGhJson.string,
         "body"  -> SessionGhJson.string,
         "base"  -> SessionGhJson.string,
         "head"  -> SessionGhJson.string,
       )("title", "body")
-    case PrComment    => SessionGhJson.obj("number" -> SessionGhJson.integer, "body" -> SessionGhJson.string)("number", "body")
-    case PrMerge      =>
+    case PrComment =>
+      SessionGhJson.obj("number" -> SessionGhJson.integer, "body" -> SessionGhJson.string)("number", "body")
+    case PrMerge =>
       SessionGhJson.obj(
         "number" -> SessionGhJson.integer,
         "method" -> SessionGhJson.merge,
         "sha"    -> SessionGhJson.string,
       )("number", "method", "sha")
-    case IssueCreate  => SessionGhJson.obj("title" -> SessionGhJson.string, "body" -> SessionGhJson.string)("title", "body")
-    case IssueComment => SessionGhJson.obj("number" -> SessionGhJson.integer, "body" -> SessionGhJson.string)("number", "body")
-    case Push         => SessionGhJson.obj()()
+    case IssueCreate =>
+      SessionGhJson.obj("title" -> SessionGhJson.string, "body" -> SessionGhJson.string)("title", "body")
+    case IssueComment =>
+      SessionGhJson.obj("number" -> SessionGhJson.integer, "body" -> SessionGhJson.string)("number", "body")
+    case Push => SessionGhJson.obj()()
 
   def decode(args: Json): Either[SessionArg, SessionCall] = this match
     case PrList =>
@@ -91,11 +95,17 @@ private[mcp] enum SessionTool:
       yield SessionCall.Op(GhOp.PrList(limit, state))
     case PrView =>
       SessionGhJson.fields(args, Set("number")).flatMap { map =>
-        SessionGhJson.required(map, "number").flatMap(SessionGhJson.int(_, "number")).map(n => SessionCall.Op(GhOp.PrView(n)))
+        SessionGhJson
+          .required(map, "number")
+          .flatMap(SessionGhJson.int(_, "number"))
+          .map(n => SessionCall.Op(GhOp.PrView(n)))
       }
     case PrChecks =>
       SessionGhJson.fields(args, Set("number")).flatMap { map =>
-        SessionGhJson.required(map, "number").flatMap(SessionGhJson.int(_, "number")).map(n => SessionCall.Op(GhOp.PrChecks(n)))
+        SessionGhJson
+          .required(map, "number")
+          .flatMap(SessionGhJson.int(_, "number"))
+          .map(n => SessionCall.Op(GhOp.PrChecks(n)))
       }
     case IssueList =>
       for
@@ -105,11 +115,17 @@ private[mcp] enum SessionTool:
       yield SessionCall.Op(GhOp.IssueList(limit, state))
     case IssueView =>
       SessionGhJson.fields(args, Set("number")).flatMap { map =>
-        SessionGhJson.required(map, "number").flatMap(SessionGhJson.int(_, "number")).map(n => SessionCall.Op(GhOp.IssueView(n)))
+        SessionGhJson
+          .required(map, "number")
+          .flatMap(SessionGhJson.int(_, "number"))
+          .map(n => SessionCall.Op(GhOp.IssueView(n)))
       }
     case RunView =>
       SessionGhJson.fields(args, Set("id")).flatMap { map =>
-        SessionGhJson.required(map, "id").flatMap(SessionGhJson.long(_, "id")).map(id => SessionCall.Op(GhOp.RunView(id)))
+        SessionGhJson
+          .required(map, "id")
+          .flatMap(SessionGhJson.long(_, "id"))
+          .map(id => SessionCall.Op(GhOp.RunView(id)))
       }
     case PrCreate =>
       for
@@ -147,7 +163,8 @@ private[mcp] enum SessionTool:
     case Push =>
       SessionGhJson.fields(args, Set.empty).map(_ => SessionCall.Push)
 
-  private val readNote  = "Needs GitHubRead on this session and a gh read grant. The repository is this session's origin."
+  private val readNote =
+    "Needs GitHubRead on this session and a gh read grant. The repository is this session's origin."
   private val writeNote =
     "Needs GitHubWrite on this session and a gh write grant. The repository is this session's origin. write does not include read."
 end SessionTool
@@ -169,11 +186,11 @@ private[mcp] enum SessionArg:
   case NotAllowed(name: String)
 
 private[mcp] object SessionGhJson:
-  val integer: Json = Json.Obj("type" -> Json.Str("integer"))
-  val string: Json  = Json.Obj("type" -> Json.Str("string"))
-  val prState: Json = enumerated("Open", "Closed", "Merged", "All")
+  val integer: Json    = Json.Obj("type" -> Json.Str("integer"))
+  val string: Json     = Json.Obj("type" -> Json.Str("string"))
+  val prState: Json    = enumerated("Open", "Closed", "Merged", "All")
   val issueState: Json = enumerated("Open", "Closed", "All")
-  val merge: Json   = enumerated("Merge", "Squash", "Rebase")
+  val merge: Json      = enumerated("Merge", "Squash", "Rebase")
 
   def obj(properties: (String, Json)*)(required: String*): Json =
     Json.Obj(
@@ -219,7 +236,7 @@ private[mcp] object SessionGhJson:
     json match
       case Json.Str(value) if value.nonEmpty => Right(value)
       case Json.Str(_)                       => Left(SessionArg.Empty(key))
-      case _                                  => Left(SessionArg.NotString(key))
+      case _                                 => Left(SessionArg.NotString(key))
 
   def oneOf[A](json: Json, key: String, parse: String => Option[A]): Either[SessionArg, A] =
     text(json, key).flatMap(value => parse(value).toRight(SessionArg.NotAllowed(key)))
@@ -249,5 +266,5 @@ private[mcp] object SessionGhJson:
   private def whole(json: Json, key: String): Either[SessionArg, BigDecimal] =
     json match
       case Json.Num(number) if number.scale <= 0 => Right(number)
-      case _                                      => Left(SessionArg.NotInteger(key))
+      case _                                     => Left(SessionArg.NotInteger(key))
 end SessionGhJson

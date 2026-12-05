@@ -45,28 +45,28 @@ object SessionGhSpec extends ZIOSpecDefault:
     test("tools omit session, follow the bound session, and die when the binding is revoked") {
       ZIO.scoped {
         for
-          seen     <- Ref.make(Chunk.empty[String])
-          gh       <- ZIO.succeed(recording(seen))
-          memory   <- InMemory.make(Script.echo)
-          terret   <- Terret.make(memory, TerretConfig(PermissionPolicy.Inherit, None), Hooks.identity)
-          port     <- SessionGh.make
-          _        <- port.install(terret, gh, both)
-          left     <- workspace("/work")
-          right    <- workspace("/other")
-          reader   <- terret.open(left, read)
-          writer   <- terret.open(right, write)
-          leftConn <- SessionGhConnection.mint
+          seen      <- Ref.make(Chunk.empty[String])
+          gh        <- ZIO.succeed(recording(seen))
+          memory    <- InMemory.make(Script.echo)
+          terret    <- Terret.make(memory, TerretConfig(PermissionPolicy.Inherit, None), Hooks.identity)
+          port      <- SessionGh.make
+          _         <- port.install(terret, gh, both)
+          left      <- workspace("/work")
+          right     <- workspace("/other")
+          reader    <- terret.open(left, read)
+          writer    <- terret.open(right, write)
+          leftConn  <- SessionGhConnection.mint
           rightConn <- SessionGhConnection.mint
-          leftId   <- port.bind(reader.id, reader.effective.allow, leftConn)
-          rightId  <- port.bind(writer.id, writer.effective.allow, rightConn)
-          again    <- port.bind(reader.id, reader.effective.allow, leftConn)
-          listed   <- call(port, leftId, leftConn, rpc("tools/list"))
-          noted    <- call(port, leftId, leftConn, note("notifications/initialized"))
-          quiet    <- call(port, leftId, leftConn, note("tools/list"))
-          hidden   <- call(port, rightId, rightConn, rpc("tools/list"))
-          viewed   <- call(port, leftId, leftConn, tool("gh_pr_view", Json.Obj("number" -> Json.Num(4))))
-          paths    <- seen.get
-          stolen   <- call(
+          leftId    <- port.bind(reader.id, reader.effective.allow, leftConn)
+          rightId   <- port.bind(writer.id, writer.effective.allow, rightConn)
+          again     <- port.bind(reader.id, reader.effective.allow, leftConn)
+          listed    <- call(port, leftId, leftConn, rpc("tools/list"))
+          noted     <- call(port, leftId, leftConn, note("notifications/initialized"))
+          quiet     <- call(port, leftId, leftConn, note("tools/list"))
+          hidden    <- call(port, rightId, rightConn, rpc("tools/list"))
+          viewed    <- call(port, leftId, leftConn, tool("gh_pr_view", Json.Obj("number" -> Json.Num(4))))
+          paths     <- seen.get
+          stolen    <- call(
             port,
             leftId,
             leftConn,
@@ -75,13 +75,18 @@ object SessionGhSpec extends ZIOSpecDefault:
           afterSteal <- seen.get
           crossed    <- port.handle(must(leftId), rightConn, rpc("tools/list"))
           denied     <- call(port, leftId, leftConn, tool("gh_pr_merge", Json.Obj()))
-          limit      <- call(port, leftId, leftConn, tool("gh_pr_list", Json.Obj("limit" -> Json.Num(0), "state" -> Json.Str("Open"))))
-          pushed     <- call(port, rightId, rightConn, tool("gh_push", Json.Obj()))
-          leftPage   <- terret.page(reader.id, None)
-          rightPage  <- terret.page(writer.id, None)
-          _          <- port.revoke(must(leftId))
-          revoked    <- port.handle(must(leftId), leftConn, rpc("tools/list"))
-          unknown    <- port.handle(SessionGhId.trusted("b" * 32), leftConn, rpc("tools/list"))
+          limit      <- call(
+            port,
+            leftId,
+            leftConn,
+            tool("gh_pr_list", Json.Obj("limit" -> Json.Num(0), "state" -> Json.Str("Open"))),
+          )
+          pushed    <- call(port, rightId, rightConn, tool("gh_push", Json.Obj()))
+          leftPage  <- terret.page(reader.id, None)
+          rightPage <- terret.page(writer.id, None)
+          _         <- port.revoke(must(leftId))
+          revoked   <- port.handle(must(leftId), leftConn, rpc("tools/list"))
+          unknown   <- port.handle(SessionGhId.trusted("b" * 32), leftConn, rpc("tools/list"))
         yield assertTrue(
           leftId == again,
           leftId != rightId,
@@ -91,7 +96,14 @@ object SessionGhSpec extends ZIOSpecDefault:
           !names(listed).contains("gh_push"),
           schemaKeys(listed, "gh_pr_list").contains("limit"),
           !schemaKeys(listed, "gh_pr_list").contains("session"),
-          names(hidden) == Set("gh_pr_create", "gh_pr_comment", "gh_pr_merge", "gh_issue_create", "gh_issue_comment", "gh_push"),
+          names(hidden) == Set(
+            "gh_pr_create",
+            "gh_pr_comment",
+            "gh_pr_merge",
+            "gh_issue_create",
+            "gh_issue_comment",
+            "gh_push",
+          ),
           !names(hidden).contains("gh_pr_list"),
           toolText(viewed) == Some((false, """{"number":1}""")),
           paths == Chunk("/work"),
@@ -128,7 +140,7 @@ object SessionGhSpec extends ZIOSpecDefault:
     def perform(op: GhOp, workspace: Workspace, access: GhAccess) =
       op match
         case GhOp.PrList(limit, _) if limit < 1 => ZIO.fail(GhError.BadRequest(GhProblem.Limit(limit)))
-        case _                                   => seen.update(_ :+ workspace.path.toString) *> ZIO.succeed("""{"number":1}""")
+        case _ => seen.update(_ :+ workspace.path.toString) *> ZIO.succeed("""{"number":1}""")
 
     def push(workspace: Workspace, access: GhAccess) =
       ZIO.succeed(PushResult("feature", sha))
@@ -172,11 +184,14 @@ object SessionGhSpec extends ZIOSpecDefault:
   private def schemaKeys(outcome: SessionGhOutcome, tool: String): Set[String] =
     result(outcome).flatMap(field(_, "tools")) match
       case Some(Json.Arr(items)) =>
-        items.collectFirst {
-          Function.unlift { item =>
-            field(item, "name").collect { case Json.Str(name) if name == tool => item }
+        items
+          .collectFirst {
+            Function.unlift { item =>
+              field(item, "name").collect { case Json.Str(name) if name == tool => item }
+            }
           }
-        }.flatMap(field(_, "inputSchema")).flatMap(field(_, "properties")) match
+          .flatMap(field(_, "inputSchema"))
+          .flatMap(field(_, "properties")) match
           case Some(obj: Json.Obj) => obj.fields.map(_._1).toSet
           case _                   => Set.empty
       case _ => Set.empty

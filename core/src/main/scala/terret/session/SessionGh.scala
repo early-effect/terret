@@ -69,6 +69,7 @@ trait SessionGhPort:
   def revoke(id: SessionGhId): UIO[Unit]
 
   def handle(id: SessionGhId, connection: SessionGhConnection, message: Json): UIO[SessionGhOutcome]
+end SessionGhPort
 
 object SessionGhPort:
   val serverName: String = "terret-github"

@@ -227,12 +227,12 @@ final class GrokHarness private (
     runtime.binding.get.flatMap {
       case Some(current) =>
         mode match
-          case AttachMode.Keep             => ZIO.succeed(Some(current))
-          case AttachMode.Fresh            => ZIO.succeed(Some(current))
-          case AttachMode.Renew            => renew(runtime, current, advertised)
+          case AttachMode.Keep  => ZIO.succeed(Some(current))
+          case AttachMode.Fresh => ZIO.succeed(Some(current))
+          case AttachMode.Renew => renew(runtime, current, advertised)
       case None =>
         mode match
-          case AttachMode.Keep             => ZIO.none
+          case AttachMode.Keep                     => ZIO.none
           case AttachMode.Fresh | AttachMode.Renew => bindFresh(runtime, session, allow, advertised)
     }
 
@@ -246,7 +246,7 @@ final class GrokHarness private (
       connection <- SessionGhConnection.mint
       bound      <- github.bind(session, allow, connection)
       attached   <- bound match
-        case None => ZIO.none
+        case None         => ZIO.none
         case Some(server) =>
           AcpMcp.choose(advertised) match
             case None =>
@@ -262,7 +262,7 @@ final class GrokHarness private (
       advertised: AcpMcp.Advertised,
   ): IO[HarnessFailure, Option[AcpMcp.Attachment]] =
     AcpMcp.choose(advertised) match
-      case None => ZIO.fail(rejected(AcpMcp.missing(advertised)))
+      case None            => ZIO.fail(rejected(AcpMcp.missing(advertised)))
       case Some(transport) =>
         for
           connection <- SessionGhConnection.mint

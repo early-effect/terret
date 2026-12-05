@@ -109,7 +109,7 @@ object AcpTurn:
       scope: Scope,
   ): IO[HarnessFailure, Chunk[Event]] =
     scope.reverse(requestId, method, params).flatMap {
-      case AcpMcp.Dispatch.Done(result) => pipe.write(Wire.ok(requestId, result)).as(Chunk.empty)
+      case AcpMcp.Dispatch.Done(result)        => pipe.write(Wire.ok(requestId, result)).as(Chunk.empty)
       case AcpMcp.Dispatch.Fail(code, message) =>
         pipe.write(Wire.fail(requestId, code, message)).as(Chunk.empty)
       case AcpMcp.Dispatch.Skip => answerLocal(pipe, requestId, method, params, scope)

@@ -6,9 +6,9 @@ import zio.{Chunk, UIO, ZIO}
 
 /** Same-pipe MCP for one session. Official `mcp/message` wins over Grok's SDK reverse channel. */
 object AcpMcp:
-  val SdkFlag: String     = "x.ai/mcp/sdk"
-  val SdkServers: String  = "x.ai/mcp/servers"
-  val SdkCall: String     = "x.ai/mcp/sdk_call"
+  val SdkFlag: String      = "x.ai/mcp/sdk"
+  val SdkServers: String   = "x.ai/mcp/servers"
+  val SdkCall: String      = "x.ai/mcp/sdk_call"
   val OfficialCall: String = "mcp/message"
 
   private val InvalidParams = -32602
@@ -66,7 +66,7 @@ object AcpMcp:
 
   def install(params: Json, attachment: Option[Attachment]): Either[String, Json] =
     attachment match
-      case None => Right(params)
+      case None        => Right(params)
       case Some(bound) =>
         JsonFields.obj(params).toRight("session parameters are not an object").flatMap { root =>
           if declaredNames(root).contains(SessionGhPort.serverName) then
@@ -84,7 +84,7 @@ object AcpMcp:
 
   private def sdk(port: SessionGhPort, attachment: Attachment, params: Json): UIO[Dispatch] =
     JsonFields.obj(params) match
-      case None => ZIO.succeed(Dispatch.Fail(InvalidParams, "x.ai/mcp/sdk_call parameters must be an object"))
+      case None       => ZIO.succeed(Dispatch.Fail(InvalidParams, "x.ai/mcp/sdk_call parameters must be an object"))
       case Some(body) =>
         (JsonFields.str(body, "serverId"), JsonFields.field(body, "message")) match
           case (Some(server), _) if server != attachment.id.value =>
@@ -100,7 +100,7 @@ object AcpMcp:
 
   private def official(port: SessionGhPort, attachment: Attachment, params: Json): UIO[Dispatch] =
     JsonFields.obj(params) match
-      case None => ZIO.succeed(Dispatch.Fail(InvalidParams, "mcp/message parameters must be an object"))
+      case None       => ZIO.succeed(Dispatch.Fail(InvalidParams, "mcp/message parameters must be an object"))
       case Some(body) =>
         val server    = JsonFields.str(body, "serverId")
         val requestId = JsonFields.str(body, "requestId").filter(_.nonEmpty)
@@ -130,9 +130,9 @@ object AcpMcp:
     JsonFields.obj(json) match
       case Some(body) =>
         (JsonFields.field(body, "result"), JsonFields.field(body, "error")) match
-          case (Some(result), _)  => Dispatch.Done(Json.Obj("result" -> result))
+          case (Some(result), _)   => Dispatch.Done(Json.Obj("result" -> result))
           case (None, Some(error)) => Dispatch.Done(Json.Obj("error" -> error))
-          case _ => Dispatch.Fail(Internal, "the GitHub server returned no MCP result")
+          case _                   => Dispatch.Fail(Internal, "the GitHub server returned no MCP result")
       case None => Dispatch.Fail(Internal, "the GitHub server returned no MCP result")
 
   private def rpcRequest(id: String, method: String, params: Option[Json]): Json =

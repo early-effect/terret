@@ -77,10 +77,13 @@ object AcpMcpSpec extends ZIOSpecDefault:
     },
     test("a reverse call for another server id is refused before the binding") {
       for
-        port  <- recording
-        id    <- minted
+        port <- recording
+        id   <- minted
         bound = attachment(id, AcpMcp.Transport.Sdk)
-        other = sdkCall("ee" * 16, Json.Obj("jsonrpc" -> Json.Str("2.0"), "id" -> Json.Num(1), "method" -> Json.Str("tools/list")))
+        other = sdkCall(
+          "ee" * 16,
+          Json.Obj("jsonrpc" -> Json.Str("2.0"), "id" -> Json.Num(1), "method" -> Json.Str("tools/list")),
+        )
         reply <- AcpMcp.answer(port, bound, AcpMcp.SdkCall, other)
         seen  <- port.seen
       yield assertTrue(
@@ -90,23 +93,27 @@ object AcpMcpSpec extends ZIOSpecDefault:
     },
     test("an SDK call returns the MCP message, and a refusal stays a message the agent can read") {
       for
-        port    <- recording
-        id      <- minted
-        bound = attachment(id, AcpMcp.Transport.Sdk)
+        port <- recording
+        id   <- minted
+        bound   = attachment(id, AcpMcp.Transport.Sdk)
         message = Json.Obj("jsonrpc" -> Json.Str("2.0"), "id" -> Json.Num(4), "method" -> Json.Str("tools/list"))
-        ok      <- AcpMcp.answer(port, bound, AcpMcp.SdkCall, sdkCall(id.value, message))
-        _       <- port.refuse.set(Some("unknown or revoked GitHub server"))
-        denied  <- AcpMcp.answer(port, bound, AcpMcp.SdkCall, sdkCall(id.value, message))
+        ok     <- AcpMcp.answer(port, bound, AcpMcp.SdkCall, sdkCall(id.value, message))
+        _      <- port.refuse.set(Some("unknown or revoked GitHub server"))
+        denied <- AcpMcp.answer(port, bound, AcpMcp.SdkCall, sdkCall(id.value, message))
       yield assertTrue(
-        ok == AcpMcp.Dispatch.Done(Json.Obj("jsonrpc" -> Json.Str("2.0"), "id" -> Json.Num(4), "result" -> Json.Obj("tools" -> Json.Arr()))),
-        field(deniedResult(denied), "error").flatMap(field(_, "message")).contains(Json.Str("unknown or revoked GitHub server")),
+        ok == AcpMcp.Dispatch.Done(
+          Json.Obj("jsonrpc" -> Json.Str("2.0"), "id" -> Json.Num(4), "result" -> Json.Obj("tools" -> Json.Arr()))
+        ),
+        field(deniedResult(denied), "error")
+          .flatMap(field(_, "message"))
+          .contains(Json.Str("unknown or revoked GitHub server")),
       )
     },
     test("mcp/message unwraps a result and turns a refusal into an ACP registration error") {
       for
-        port   <- recording
-        id     <- minted
-        bound = attachment(id, AcpMcp.Transport.Official)
+        port <- recording
+        id   <- minted
+        bound  = attachment(id, AcpMcp.Transport.Official)
         params = Json.Obj(
           "serverId"  -> Json.Str(id.value),
           "requestId" -> Json.Str("req-1"),
@@ -124,11 +131,11 @@ object AcpMcpSpec extends ZIOSpecDefault:
     },
     test("a notification has no MCP body and an empty ACP result") {
       for
-        id    <- minted
-        bound = attachment(id, AcpMcp.Transport.Official)
+        id <- minted
+        bound  = attachment(id, AcpMcp.Transport.Official)
         notice = Json.Obj("serverId" -> Json.Str(id.value), "method" -> Json.Str("notifications/initialized"))
         official <- AcpMcp.answer(quiet, bound, AcpMcp.OfficialCall, notice)
-        sdk <- AcpMcp.answer(
+        sdk      <- AcpMcp.answer(
           quiet,
           bound.copy(transport = AcpMcp.Transport.Sdk),
           AcpMcp.SdkCall,
@@ -167,7 +174,7 @@ object AcpMcpSpec extends ZIOSpecDefault:
     Json.Obj("serverId" -> Json.Str(id), "message" -> message)
 
   private def deniedResult(dispatch: AcpMcp.Dispatch): Json = dispatch match
-    case AcpMcp.Dispatch.Done(result) => result
+    case AcpMcp.Dispatch.Done(result)                      => result
     case AcpMcp.Dispatch.Fail(_, _) | AcpMcp.Dispatch.Skip => Json.Obj()
 
   private def serverId(params: Json): Option[String] =
@@ -203,8 +210,8 @@ object AcpMcpSpec extends ZIOSpecDefault:
 
   private val quiet: SessionGhPort = new:
     def bind(session: terret.session.SessionId, allow: Set[Permission], connection: SessionGhConnection) = ZIO.none
-    def adopt(id: SessionGhId, connection: SessionGhConnection) = ZIO.succeed(false)
-    def revoke(id: SessionGhId) = ZIO.unit
+    def adopt(id: SessionGhId, connection: SessionGhConnection)                 = ZIO.succeed(false)
+    def revoke(id: SessionGhId)                                                 = ZIO.unit
     def handle(id: SessionGhId, connection: SessionGhConnection, message: Json) = ZIO.succeed(SessionGhOutcome.Noted)
 
   private def recording: ZIO[Any, Nothing, Recording] =
@@ -222,7 +229,7 @@ object AcpMcpSpec extends ZIOSpecDefault:
     def handle(id: SessionGhId, connection: SessionGhConnection, message: Json) =
       refuse.get.flatMap {
         case Some(detail) => ZIO.succeed(SessionGhOutcome.Refused(detail))
-        case None =>
+        case None         =>
           val reply = Json.Obj(
             "jsonrpc" -> Json.Str("2.0"),
             "id"      -> Json.Num(4),
@@ -230,4 +237,5 @@ object AcpMcpSpec extends ZIOSpecDefault:
           )
           calls.update(_ :+ message).as(SessionGhOutcome.Reply(reply))
       }
+  end Recording
 end AcpMcpSpec

@@ -12,8 +12,8 @@ import zio.test.*
 import zio.{Chunk, Promise, Ref, Scope, ZIO, durationInt}
 
 object SessionGhHarnessSpec extends ZIOSpecDefault:
-  private val read  = Ceiling(Set(Permission.ReadWorkspace, Permission.GitHubRead))
-  private val stage = HydrationMode.Stage(JournalBound.default)
+  private val read   = Ceiling(Set(Permission.ReadWorkspace, Permission.GitHubRead))
+  private val stage  = HydrationMode.Stage(JournalBound.default)
   private val opened =
     Wire.ok(Json.Num(BigDecimal(2)), Json.Obj("sessionId" -> Json.Str("sess-1")))
 
@@ -127,8 +127,8 @@ object SessionGhHarnessSpec extends ZIOSpecDefault:
           }
         }
         (during, frames, ended) = live
-        fresh = declarations(frames, "session/load")
-        id    = declaration(frames, "session/new")
+        fresh                   = declarations(frames, "session/load")
+        id                      = declaration(frames, "session/new")
         after <- port.snapshot
       yield assertTrue(
         ended,
@@ -209,9 +209,9 @@ object SessionGhHarnessSpec extends ZIOSpecDefault:
           any[Option[GrokHome.Prepared]],
         )
       )((_, _, _, _, _, _, _) => ZIO.acquireRelease(ZIO.succeed(pipe))(_ => pipe.close))
-      _ <- stub[RpcPipe](_.read)(pull(pending))
-      _ <- stub[RpcPipe](_.write(any[Json]))(json => record(json, pending, remaining, written, reply, loads))
-      _ <- stub[RpcPipe](_.close)(closed.succeed(()).unit)
+      _       <- stub[RpcPipe](_.read)(pull(pending))
+      _       <- stub[RpcPipe](_.write(any[Json]))(json => record(json, pending, remaining, written, reply, loads))
+      _       <- stub[RpcPipe](_.close)(closed.succeed(()).unit)
       harness <- GrokHarness.make(
         GrokConfig.stdio.withApproval(approval),
         idle,
@@ -222,8 +222,7 @@ object SessionGhHarnessSpec extends ZIOSpecDefault:
       )
       root   <- workspace
       result <- harness.open(publicId, local(root, ceiling, PermissionPolicy.Clamp(ceiling))).either
-    yield Script(result, written, closed)
-  ).provideSome[Scope](stubbed[RpcPipe], stubbed[AcpOpen])
+    yield Script(result, written, closed)).provideSome[Scope](stubbed[RpcPipe], stubbed[AcpOpen])
 
   private def record(
       json: Json,
@@ -253,8 +252,7 @@ object SessionGhHarnessSpec extends ZIOSpecDefault:
         loads.modify(left => (left > 0, if left > 0 then left - 1 else left)).flatMap { skip =>
           ZIO.unless(skip)(pending.update(_ :+ Wire.ok(id, Json.Obj()))).unit
         }
-      case _ => ZIO.unit
-    )
+      case _ => ZIO.unit)
 
   private def pull(pending: Ref[Chunk[Json]]) =
     pending.modify { waiting =>
@@ -267,7 +265,7 @@ object SessionGhHarnessSpec extends ZIOSpecDefault:
     Wire.ok(
       Json.Num(BigDecimal(1)),
       Json.Obj(
-        "protocolVersion"    -> Json.Num(BigDecimal(1)),
+        "protocolVersion"   -> Json.Num(BigDecimal(1)),
         "agentCapabilities" -> Json.Obj(
           "mcpCapabilities" -> Json.Obj(
             "http" -> Json.Bool(true),
@@ -341,7 +339,8 @@ object SessionGhHarnessSpec extends ZIOSpecDefault:
     case Some(Json.Arr(items)) =>
       items.collectFirst {
         Function.unlift { item =>
-          field(item, "name").collect { case Json.Str(name) if name == SessionGhPort.serverName => item }
+          field(item, "name")
+            .collect { case Json.Str(name) if name == SessionGhPort.serverName => item }
             .flatMap(field(_, "serverId"))
             .collect { case Json.Str(value) => value }
         }
@@ -403,20 +402,22 @@ object SessionGhHarnessSpec extends ZIOSpecDefault:
       if !allow.contains(Permission.GitHubRead) && !allow.contains(Permission.GitHubWrite) then ZIO.none
       else
         SessionGhId.mint.flatMap { id =>
-          state.update(current => current.copy(bindings = current.bindings.updated(id, Bound(session, connection)))).as(Some(id))
+          state
+            .update(current => current.copy(bindings = current.bindings.updated(id, Bound(session, connection))))
+            .as(Some(id))
         }
 
     def adopt(id: SessionGhId, connection: SessionGhConnection) =
       state.modify { current =>
         current.bindings.get(id) match
-          case None => (false, current)
+          case None        => (false, current)
           case Some(bound) =>
             val next = current.copy(
               bindings = current.bindings.updated(id, bound.copy(connection = connection)),
               adopted = current.adopted + 1,
             )
             (true, next)
-        }
+      }
 
     def revoke(id: SessionGhId) =
       state.update { current =>
@@ -430,6 +431,7 @@ object SessionGhHarnessSpec extends ZIOSpecDefault:
         "result"  -> Json.Obj("tools" -> Json.Arr()),
       )
       state.update(current => current.copy(calls = current.calls :+ message)).as(SessionGhOutcome.Reply(reply))
+  end Port
 
   private object Port:
     def make: ZIO[Any, Nothing, Port] = Ref.make(State.empty).map(Port(_))

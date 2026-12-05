@@ -15,7 +15,6 @@ private[mcp] object SessionGhGrants:
       Option.when(allow.contains(Permission.GitHubWrite) && process.allows(GhGrant.Write))(GhGrant.Write),
     ).flatten
     GhAccess(grants.toSet)
-end SessionGhGrants
 
 /** Binds one unguessable server id to one terret session. Host jobs do not use this. */
 trait SessionGh extends SessionGhPort:
@@ -61,7 +60,7 @@ object SessionGh:
       for
         process <- installed.get.map(_.fold(GhAccess.empty)(_.access))
         grants = SessionGhGrants.intersect(allow, process)
-        fresh <- SessionGhId.mint
+        fresh  <- SessionGhId.mint
         chosen <- table.modify { current =>
           current.bySession.get(session).flatMap(id => current.byId.get(id).map(id -> _)) match
             case Some((id, bound)) =>
@@ -81,7 +80,7 @@ object SessionGh:
     def adopt(id: SessionGhId, connection: SessionGhConnection): UIO[Boolean] =
       table.modify { current =>
         current.byId.get(id) match
-          case None => (false, current)
+          case None        => (false, current)
           case Some(bound) =>
             (true, current.copy(byId = current.byId.updated(id, bound.copy(connection = connection))))
       }
@@ -89,7 +88,7 @@ object SessionGh:
     def revoke(id: SessionGhId): UIO[Unit] =
       table.update { current =>
         current.byId.get(id) match
-          case None => current
+          case None        => current
           case Some(bound) =>
             current.copy(byId = current.byId.removed(id), bySession = current.bySession.removed(bound.session))
       }.unit
@@ -115,7 +114,7 @@ object SessionGh:
 
     private def run(live: Installed, bound: Bound)(tool: SessionTool, args: Json): IO[SessionFailure, String] =
       tool.decode(args) match
-        case Left(error) => ZIO.fail(SessionFailure.Argument(error))
+        case Left(error)             => ZIO.fail(SessionFailure.Argument(error))
         case Right(SessionCall.Push) =>
           GhJobs
             .executePush(live.terret, live.gh, bound.grants, bound.session.value)

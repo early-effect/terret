@@ -80,7 +80,8 @@ object Main extends ZIOAppDefault:
         val github  = ZLayer.fromZIO(SessionGh.make)
         val adapter =
           (
-            ZLayer.environment[Scope] ++ GrokHome.layer(config.grokConfig, state) ++ spawner ++             github.project[SessionGhPort](port => port)
+            ZLayer.environment[Scope] ++ GrokHome.layer(config.grokConfig, state) ++ spawner ++ github
+              .project[SessionGhPort](port => port)
           ) >>> GrokHarness.layer(
             grok,
             config.writeRoots,
