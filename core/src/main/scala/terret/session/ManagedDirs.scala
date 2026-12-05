@@ -20,7 +20,7 @@ end SessionRoots
 /** Directories a harness declared, one per session.
   *
   * `declare` binds the directory until its scope closes. A later declaration for the same session replaces it. Closing
-  * an older scope does not remove the directory that replaced it.
+  * an older scope does not remove the directory that replaced it, including one declared after that replacement closed.
   */
 trait ManagedDirs:
   def declare(session: SessionId, dir: ManagedDir): ZIO[Scope, Nothing, Unit]
@@ -31,29 +31,35 @@ end ManagedDirs
 
 object ManagedDirs:
   def make: UIO[ManagedDirs] =
-    Ref.make(Map.empty[SessionId, Binding]).map(Live(_))
+    Ref.make(State.empty).map(Live(_))
 
   private final case class Binding(dir: ManagedDir, epoch: Long)
 
-  private final class Live(ref: Ref[Map[SessionId, Binding]]) extends ManagedDirs:
+  /** `nextEpoch` only increases. A removed binding must not hand its number to the next declaration. */
+  private final case class State(bindings: Map[SessionId, Binding], nextEpoch: Long)
+
+  private object State:
+    val empty: State = State(Map.empty, 0L)
+
+  private final class Live(ref: Ref[State]) extends ManagedDirs:
     def declare(session: SessionId, dir: ManagedDir): ZIO[Scope, Nothing, Unit] =
-      ref
-        .modify { current =>
-          val epoch   = current.get(session).fold(0L)(_.epoch + 1)
-          val binding = Binding(dir, epoch)
-          (binding, current.updated(session, binding))
+      ZIO.acquireRelease {
+        ref.modify { state =>
+          val binding = Binding(dir, state.nextEpoch)
+          val next    = State(state.bindings.updated(session, binding), state.nextEpoch + 1)
+          (binding, next)
         }
-        .flatMap { binding =>
-          ZIO.addFinalizer {
-            ref.update { current =>
-              if current.get(session).exists(_.epoch == binding.epoch) then current.removed(session)
-              else current
-            }
-          }.unit
+      } { binding =>
+        ref.update { state =>
+          state.bindings.get(session) match
+            case Some(current) if current.epoch == binding.epoch =>
+              state.copy(bindings = state.bindings.removed(session))
+            case _ => state
         }
+      }.unit
 
     def current(session: SessionId): UIO[Option[ManagedDir]] =
-      ref.get.map(_.get(session).map(_.dir))
+      ref.get.map(_.bindings.get(session).map(_.dir))
 
     def roots(session: SessionId, readRoots: Chunk[Workspace], writeRoots: Chunk[Workspace]): UIO[SessionRoots] =
       current(session).map(SessionRoots.of(readRoots, writeRoots, _))

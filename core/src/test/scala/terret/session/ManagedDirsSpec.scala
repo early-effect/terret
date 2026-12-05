@@ -37,6 +37,23 @@ object ManagedDirsSpec extends ZIOSpecDefault:
         after.isEmpty,
       )
     },
+    test("an older declaration does not remove a directory declared after its replacement closed") {
+      for
+        dirs   <- ManagedDirs.make
+        first  <- ZIO.fromEither(ManagedDir.from(home))
+        second <- ZIO.fromEither(ManagedDir.from(Path.of("/var/terret/terret-b")))
+        third  <- ZIO.fromEither(ManagedDir.from(Path.of("/var/terret/terret-c")))
+        outer  <- Scope.make
+        _      <- outer.extend(dirs.declare(owner, first))
+        _      <- ZIO.scoped(dirs.declare(owner, second))
+        inner  <- Scope.make
+        _      <- inner.extend(dirs.declare(owner, third))
+        _      <- outer.close(Exit.unit)
+        during <- dirs.current(owner)
+        _      <- inner.close(Exit.unit)
+        after  <- dirs.current(owner)
+      yield assertTrue(during.contains(third), after.isEmpty)
+    },
     test("closing an older declaration does not drop the directory that replaced it") {
       for
         dirs   <- ManagedDirs.make
