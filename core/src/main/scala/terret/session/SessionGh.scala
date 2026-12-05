@@ -1,0 +1,89 @@
+package terret.session
+
+import terret.permission.Permission
+import zio.json.ast.Json
+import zio.{Chunk, Random, UIO, ZIO}
+
+import scala.annotation.publicInBinary
+
+/** An unguessable id for the GitHub server declared on one session's ACP connection. */
+opaque type SessionGhId = String
+
+/** An unguessable witness that the call arrived on the connection that declared the server. */
+opaque type SessionGhConnection = String
+
+object SessionGhId:
+  def from(raw: String): Option[SessionGhId] =
+    Option.when(SessionGhToken.wellFormed(raw))(raw)
+
+  def mint: UIO[SessionGhId] = SessionGhToken.mint
+
+  @publicInBinary private[terret] def trusted(raw: String): SessionGhId = raw
+
+  extension (id: SessionGhId) def value: String = id
+end SessionGhId
+
+object SessionGhConnection:
+  def from(raw: String): Option[SessionGhConnection] =
+    Option.when(SessionGhToken.wellFormed(raw))(raw)
+
+  def mint: UIO[SessionGhConnection] = SessionGhToken.mint
+
+  @publicInBinary private[terret] def trusted(raw: String): SessionGhConnection = raw
+
+  extension (connection: SessionGhConnection) def value: String = connection
+end SessionGhConnection
+
+private object SessionGhToken:
+  val Length = 32
+
+  def wellFormed(raw: String): Boolean =
+    raw.length == Length && raw.forall(hex)
+
+  def mint: UIO[String] =
+    Random.nextBytes(16).map(hexBytes)
+
+  private def hex(ch: Char): Boolean =
+    (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f')
+
+  private def hexBytes(bytes: Chunk[Byte]): String =
+    bytes.foldLeft("") { (text, byte) =>
+      val value = byte & 0xff
+      text + Character.forDigit(value >>> 4, 16) + Character.forDigit(value & 0x0f, 16)
+    }
+end SessionGhToken
+
+/** What a session-bound GitHub call returned. A refusal is not an MCP tool result. `Noted` has no JSON-RPC body. */
+enum SessionGhOutcome:
+  case Reply(message: Json)
+  case Noted
+  case Refused(detail: String)
+
+/** Session-scoped GitHub tools. The harness supplies the connection. This type does not know ACP. */
+trait SessionGhPort:
+  def bind(session: SessionId, allow: Set[Permission], connection: SessionGhConnection): UIO[Option[SessionGhId]]
+
+  /** Move a live binding onto the connection that is about to declare it again. */
+  def adopt(id: SessionGhId, connection: SessionGhConnection): UIO[Boolean]
+
+  def revoke(id: SessionGhId): UIO[Unit]
+
+  def handle(id: SessionGhId, connection: SessionGhConnection, message: Json): UIO[SessionGhOutcome]
+end SessionGhPort
+
+object SessionGhPort:
+  val serverName: String = "terret-github"
+
+  val closed: SessionGhPort = new:
+    def bind(session: SessionId, allow: Set[Permission], connection: SessionGhConnection): UIO[Option[SessionGhId]] =
+      ZIO.none
+
+    def adopt(id: SessionGhId, connection: SessionGhConnection): UIO[Boolean] =
+      ZIO.succeed(false)
+
+    def revoke(id: SessionGhId): UIO[Unit] =
+      ZIO.unit
+
+    def handle(id: SessionGhId, connection: SessionGhConnection, message: Json): UIO[SessionGhOutcome] =
+      ZIO.succeed(SessionGhOutcome.Refused("GitHub tools are not available on this process"))
+end SessionGhPort

@@ -541,6 +541,8 @@ object WatchPage:
       case Permission.RunCommands    => "run commands"
       case Permission.Network        => "network"
       case Permission.SpawnSubagents => "spawn subagents"
+      case Permission.GitHubRead     => "github read"
+      case Permission.GitHubWrite    => "github write"
 
   private def kindLabel(kind: WatchKind): String =
     kind match

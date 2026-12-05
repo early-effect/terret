@@ -142,7 +142,7 @@ An empty version is rejected. A relative root is rejected.
 | Key | Env | Default | Meaning |
 | --- | --- | --- | --- |
 | `policy` | `TERRET_POLICY` | `Closed` | `Closed`, `Inherit`, or `Clamp`. |
-| `allow` | `TERRET_ALLOW` | empty | Permission names for `Clamp`: `ReadWorkspace`, `WriteWorkspace`, `RunCommands`, `Network`, `SpawnSubagents`. `Closed` and `Inherit` ignore `allow`. |
+| `allow` | `TERRET_ALLOW` | empty | Permission names for `Clamp`: `ReadWorkspace`, `WriteWorkspace`, `RunCommands`, `Network`, `SpawnSubagents`, `GitHubRead`, `GitHubWrite`. `Closed` and `Inherit` ignore `allow`. |
 | `root` | `TERRET_ROOT` | unset | Absolute project root. Required to create, remove, or open a session in a managed worktree. |
 | `worktreeRoot` | `TERRET_WORKTREEROOT` | `java.io.tmpdir` joined with `terret-worktrees` | Absolute checkout root for managed worktrees. It is not a read or write grant. |
 | `readRoots` | `TERRET_READROOTS` | empty | Comma-separated absolute paths granted for reads besides the session workspace. Every write root is included. |
@@ -188,7 +188,7 @@ grant that other path.
 | --- | --- | --- | --- |
 | `mcp` | `TERRET_MCP` | empty | Opt-in grant for harness MCP calls. Empty denies them. `histos` grants every tool on that server. `histos:version` grants only `version`. An allowed server comes from the workspace `.mcp.json` and is passed on ACP `session/new`. `find` and `call` use that same grant. Empty returns no hits and hint `NoGrants`. A call also needs the server defined in `.mcp.json`. dsh stores the value and does not pass servers. |
 | `network` | `TERRET_NETWORK` | empty | Host allowlist. Empty denies every host. `example.com` grants that host. dsh stores the value and does not apply it. |
-| `gh` | `TERRET_GH` | empty | Grants `gh` operations on the session workspace. Empty denies them. `read` lists and views pull requests, issues, checks, and workflow runs. `write` creates and comments, merges when the caller names a method, and pushes the current branch with `gh_push`. `write` does not grant read. `read,write` grants both. A missing grant names itself. dsh does not apply it. |
+| `gh` | `TERRET_GH` | empty | Grants `gh` operations on the session workspace. Empty denies them. `read` lists and views pull requests, issues, checks, and workflow runs. `write` creates and comments, merges when the caller names a method, and pushes the current branch with `gh_push`. `write` does not grant read. `read,write` grants both. A missing grant names itself. Host jobs are gated only by this key. A session tool also needs `GitHubRead` or `GitHubWrite` on that session, and terret declares it only on a same-pipe ACP transport. dsh does not apply it. |
 | `github.repo` | `TERRET_GITHUB_REPO` | unset | Accepted as `owner/name` and not used. Gh tools target the session workspace `origin`, and only an `early-effect` repository is allowed. A missing origin or any other owner refuses the call. A value that is not `owner/name` is still rejected at startup. |
 
 """

@@ -12,7 +12,7 @@ Nothing set is `Closed`. That cap is `ReadWorkspace` only. A request is intersec
 cap, and the session records what was dropped.
 
 `Clamp` uses the ceiling it was given. `Inherit` uses every permission: `ReadWorkspace`,
-`WriteWorkspace`, `RunCommands`, `Network`, and `SpawnSubagents`. An ordinary workspace outside
+`WriteWorkspace`, `RunCommands`, `Network`, `SpawnSubagents`, `GitHubRead`, and `GitHubWrite`. An ordinary workspace outside
 `terret.root` is rejected. With no project root, an ordinary workspace is its own root. A managed
 worktree sits under the separate `terret.worktreeRoot` and still requires `terret.root` for
 admission. The checkout root is not an extra read or write grant.
@@ -103,6 +103,8 @@ another network tool, is `Network` too. A running command reports only new outpu
           Permission.RunCommands,
           Permission.Network,
           Permission.SpawnSubagents,
+          Permission.GitHubRead,
+          Permission.GitHubWrite,
         ),
       )
     },

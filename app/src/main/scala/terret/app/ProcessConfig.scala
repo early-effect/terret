@@ -482,6 +482,8 @@ object ProcessConfig:
       case "RunCommands"    => Right(Permission.RunCommands)
       case "Network"        => Right(Permission.Network)
       case "SpawnSubagents" => Right(Permission.SpawnSubagents)
+      case "GitHubRead"     => Right(Permission.GitHubRead)
+      case "GitHubWrite"    => Right(Permission.GitHubWrite)
       case other            => Left(ProcessError.Permission(other))
 
   private def harnessOf(

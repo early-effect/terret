@@ -40,6 +40,7 @@ import terret.mcp.{
   McpStepUpAuthorization,
   MilestoneEvents,
   Served,
+  SessionGh,
   StepUpClassifier,
   TerretMcp,
 }
@@ -52,16 +53,19 @@ object Process:
   def listen(
       config: ProcessConfig,
       gate: MilestoneGate,
-  ): ZIO[Harness & ModelCatalog & Scope, ProcessError, Unit] =
-    ZIO.serviceWithZIO[Harness](listen(config, _, gate))
+  ): ZIO[Harness & ModelCatalog & Scope & SessionGh, ProcessError, Unit] =
+    ZIO.serviceWithZIO[Harness] { harness =>
+      ZIO.serviceWithZIO[SessionGh](github => listen(config, harness, gate, github))
+    }
 
   def listen(
       config: ProcessConfig,
       harness: Harness,
       gate: MilestoneGate,
+      github: SessionGh = SessionGh.inactive,
   ): ZIO[ModelCatalog & Scope, ProcessError, Unit] =
     ZIO.scoped {
-      prepared(config, harness, gate).flatMap { prepared =>
+      prepared(config, harness, gate, github).flatMap { prepared =>
         val ingress = config.listen match
           case Listen.Stdio            => prepared.app.served.mcp.stdio().mapError(ProcessError.Stdio(_))
           case Listen.Http(host, port) => endpoint(prepared.app, config, host, port) *> ZIO.never
@@ -73,6 +77,7 @@ object Process:
   def bind(
       config: ProcessConfig,
       harness: Harness,
+      github: SessionGh = SessionGh.inactive,
   ): ZIO[ModelCatalog & Scope, ProcessError, Server] =
     config.listen match
       case Listen.Stdio            => ZIO.fail(ProcessError.Listen("stdio"))
@@ -82,7 +87,7 @@ object Process:
             restore(owner.extend {
               for
                 gate   <- MilestoneGate.make
-                ready  <- prepared(config, harness, gate)
+                ready  <- prepared(config, harness, gate, github)
                 server <- withIngress(ready)(endpoint(ready.app, config, host, port))
               yield server
             }).onExit {
@@ -96,10 +101,11 @@ object Process:
       config: ProcessConfig,
       harness: Harness,
       gate: MilestoneGate,
+      github: SessionGh,
   ): ZIO[ModelCatalog & Scope, ProcessError, Running] =
     for
       publisher <- ZIO.scopeWith(_.forkWith(ExecutionStrategy.Sequential))
-      app       <- assemble(config, harness, gate)
+      app       <- assemble(config, harness, gate, github)
       env       <- publisher.extend(publish(app.served, app.terret, gate, config))
     yield Running(app, env)
 
@@ -210,6 +216,7 @@ object Process:
       config: ProcessConfig,
       harness: Harness,
       gate: MilestoneGate,
+      github: SessionGh,
   ): ZIO[ModelCatalog & Scope, ProcessError, Prepared] =
     for
       key     <- loadKey(config)
@@ -228,6 +235,7 @@ object Process:
       )
       surface <- ToolRuntime.make(config)
       gh      <- ZIO.service[Gh].provide(Gh.live(config.root.map(_.path), Some(config.worktreeRoot.path)))
+      _       <- github.install(terret, gh, config.gh)
       removalAccess = config.listen match
         case Listen.Stdio   => TerretMcp.RemovalAccess.TrustedStdio
         case _: Listen.Http => TerretMcp.RemovalAccess.RequireKey

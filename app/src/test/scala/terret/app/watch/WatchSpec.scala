@@ -133,7 +133,9 @@ object WatchSpec extends ZIOSpecDefault:
           body.contains("data-session-facts"),
         ) && assertTrue(
           body.contains("Allow read workspace"),
-          body.contains("Dropped network, run commands, spawn subagents, write workspace"),
+          body.contains(
+            "Dropped github read, github write, network, run commands, spawn subagents, write workspace"
+          ),
           !body.contains("dropped:"),
           body.contains("data-composer=\"live\""),
         ) && assertTrue(

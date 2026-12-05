@@ -70,12 +70,15 @@ object AcpOpen:
     )
 
   def sessionNew(config: GrokConfig, workspace: Workspace, servers: Chunk[McpServer] = Chunk.empty): Json =
-    val fields = List(
-      "cwd"        -> Json.Str(workspace.path.toString),
-      "mcpServers" -> McpServer.encodeAll(servers),
+    Json.Obj(
+      (List(
+        "cwd"        -> Json.Str(workspace.path.toString),
+        "mcpServers" -> McpServer.encodeAll(servers),
+      ) ++ approvalMeta(config))*
     )
-    val withMeta =
-      if config.approval == GrokApproval.Always then fields :+ ("_meta" -> Json.Obj("yoloMode" -> Json.Bool(true)))
-      else fields
-    Json.Obj(withMeta*)
+
+  /** `_meta` that `session/new` and `session/load` both send before a session server is installed. */
+  def approvalMeta(config: GrokConfig): List[(String, Json)] =
+    if config.approval == GrokApproval.Always then List("_meta" -> Json.Obj("yoloMode" -> Json.Bool(true)))
+    else Nil
 end AcpOpen

@@ -3,8 +3,10 @@ package terret.app
 import terret.dsh.DshHarness
 import terret.grok.{GrokHarness, GrokHome, GrokModels, SandboxError, Spawner, SystemPerlProcessGroup}
 import terret.harness.{Harness, ModelSelection}
+import terret.mcp.SessionGh
 import terret.milestone.MilestoneGate
 import terret.model.ModelCatalog
+import terret.session.SessionGhPort
 import zio.{ExitCode, Scope, UIO, ZIO, ZIOAppArgs, ZIOAppDefault, ZLayer}
 
 import java.nio.file.Path
@@ -68,12 +70,19 @@ object Main extends ZIOAppDefault:
     ZIO.consoleWith(_.printLineError(message)).orDie *>
       exit(ExitCode.failure).as(ExitCode.failure)
 
-  private def wired(config: ProcessConfig, state: Path): ZLayer[Scope, SandboxError, Harness & ModelCatalog] =
+  private def wired(
+      config: ProcessConfig,
+      state: Path,
+  ): ZLayer[Scope, SandboxError, Harness & ModelCatalog & SessionGh] =
     config.harness match
       case ProcessHarness.Grok(grok) =>
         val spawner = SystemPerlProcessGroup.layer >>> Spawner.layer
+        val github  = ZLayer.fromZIO(SessionGh.make)
         val adapter =
-          (ZLayer.environment[Scope] ++ GrokHome.layer(config.grokConfig, state) ++ spawner) >>> GrokHarness.layer(
+          (
+            ZLayer.environment[Scope] ++ GrokHome.layer(config.grokConfig, state) ++ spawner ++ github
+              .project[SessionGhPort](port => port)
+          ) >>> GrokHarness.layer(
             grok,
             config.writeRoots,
             config.mcp,
@@ -83,12 +92,13 @@ object Main extends ZIOAppDefault:
             budget = config.budget,
             worktreeRoot = Some(config.worktreeRoot.path),
           )
-        adapter >+> ZLayer.fromFunction((harness: Harness) =>
+        (adapter ++ github) >+> ZLayer.fromFunction((harness: Harness) =>
           harness.capabilities.model match
             case ModelSelection.Selectable  => GrokModels.read(config.grokConfig)
             case ModelSelection.DefaultOnly => ModelCatalog.empty
         )
-      case ProcessHarness.Dsh(dsh) => DshHarness.layer(dsh) ++ ZLayer.succeed(ModelCatalog.empty)
+      case ProcessHarness.Dsh(dsh) =>
+        DshHarness.layer(dsh) ++ ZLayer.succeed(ModelCatalog.empty) ++ ZLayer.succeed(SessionGh.inactive)
 end Main
 
 enum AppFailure:

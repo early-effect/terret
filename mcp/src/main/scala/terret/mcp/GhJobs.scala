@@ -4,6 +4,7 @@ import heddle.*
 import terret.Terret
 import terret.event.Event
 import terret.github.*
+import terret.milestone.Milestones
 import terret.redact.Redact
 import zio.{Scope, ZIO}
 import zio.json.*
@@ -74,6 +75,25 @@ private[mcp] object GhJobs:
       .job(issueComment)(job => prepare(Action.GhIssueComment, job.session, GhOp.IssueComment(job.number, job.body)))
       .job(push)(job => pushed(terret, gh, access, job.session))
   end attach
+
+  /** Host jobs and the session binding both enter here. The session id is the caller's, already checked. */
+  private[mcp] def execute(
+      terret: Terret,
+      gh: Gh,
+      access: GhAccess,
+      action: McpStepUpAction,
+      session: String,
+      op: GhOp,
+  ): ZIO[Any, JobFailure, GhText] =
+    ZIO.scoped(invoke(terret, gh, access, action, session, op).flatMap(_.run)).provideLayer(Milestones.live)
+
+  private[mcp] def executePush(
+      terret: Terret,
+      gh: Gh,
+      access: GhAccess,
+      session: String,
+  ): ZIO[Any, JobFailure, GhText] =
+    ZIO.scoped(pushed(terret, gh, access, session).flatMap(_.run)).provideLayer(Milestones.live)
 
   private val read =
     "Needs a gh read grant in terret.gh. The repository is the session origin, passed as --repo. " +
