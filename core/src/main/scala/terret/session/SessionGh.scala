@@ -34,6 +34,28 @@ object SessionGhConnection:
   extension (connection: SessionGhConnection) def value: String = connection
 end SessionGhConnection
 
+/** Bearer for one session's HTTP GitHub server. It is not a path, a file, or an environment variable. */
+opaque type SessionGhCredential = String
+
+object SessionGhCredential:
+  def from(raw: String): Option[SessionGhCredential] =
+    Option.when(SessionGhToken.wellFormed(raw))(raw)
+
+  def mint: UIO[SessionGhCredential] = SessionGhToken.mint
+
+  @publicInBinary private[terret] def trusted(raw: String): SessionGhCredential = raw
+
+  extension (credential: SessionGhCredential) def value: String = credential
+end SessionGhCredential
+
+/** What a presented bearer is allowed to do. `Ended` is a live credential on a finished session. */
+enum SessionGhAdmission:
+  case Live(id: SessionGhId, connection: SessionGhConnection, session: SessionId)
+  case Foreign
+  case Revoked
+  case Ended(session: SessionId)
+  case Unavailable
+
 private object SessionGhToken:
   val Length = 32
 
@@ -66,6 +88,12 @@ trait SessionGhPort:
   /** Move a live binding onto the connection that is about to declare it again. */
   def adopt(id: SessionGhId, connection: SessionGhConnection): UIO[Boolean]
 
+  /** The session's HTTP bearer. The same value is returned until `revoke`. `None` is an unknown id. */
+  def issue(id: SessionGhId): UIO[Option[SessionGhCredential]]
+
+  /** A bearer this process issued, a bearer it revoked, or a bearer it does not know. */
+  def admit(credential: SessionGhCredential): UIO[SessionGhAdmission]
+
   def revoke(id: SessionGhId): UIO[Unit]
 
   def handle(id: SessionGhId, connection: SessionGhConnection, message: Json): UIO[SessionGhOutcome]
@@ -80,6 +108,12 @@ object SessionGhPort:
 
     def adopt(id: SessionGhId, connection: SessionGhConnection): UIO[Boolean] =
       ZIO.succeed(false)
+
+    def issue(id: SessionGhId): UIO[Option[SessionGhCredential]] =
+      ZIO.none
+
+    def admit(credential: SessionGhCredential): UIO[SessionGhAdmission] =
+      ZIO.succeed(SessionGhAdmission.Unavailable)
 
     def revoke(id: SessionGhId): UIO[Unit] =
       ZIO.unit

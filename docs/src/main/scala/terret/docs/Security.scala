@@ -24,7 +24,10 @@ receive it. The grant ends when the scope that created the directory closes. A w
 included in the read roots. A read root does not grant a
 write, and `ReadWorkspace` never grants a write. The shell stays off
 unless `RunCommands` is granted. When it is, its cwd is the workspace. A host that cannot apply a
-profile refuses the command. Grok's own process is not sandboxed.
+profile refuses the command. Mach and XPC lookups in that profile are an allowlist of the system
+agents a toolchain needs. Security and keychain services stay denied. When `Network` is granted,
+outbound TCP to terret's listen port and to the session GitHub port stays denied. Grok's own
+process is not sandboxed.
 
 A configured symlinked root covers its literal path and its resolved target for file tools and
 shell commands. The root is resolved at startup and again for each operation. An invalid or
@@ -291,8 +294,12 @@ bare repository. Hooks and `core.sshCommand` in the workspace are not used for t
   helper.
 - The token is not placed in the session sandbox, the command arguments, a workspace file, git
   config, or a milestone.
-- A session's GitHub tools travel on its ACP connection. Terret does not open an HTTP or stdio
-  listener for them, so the sandbox has no route to the token.
+- A session's GitHub tools use a same-pipe ACP transport when the agent advertises one. Otherwise
+  they use streamable HTTP on `127.0.0.1` and `terret.sessionGh.port`, with the bearer only in that
+  session's `session/new` and `session/load`. The bearer is revoked when the session ends.
+- The command sandbox denies outbound TCP to the main listen port and to that session port, on
+  `127.0.0.1`, `localhost`, and `[::1]`. Mach lookups are an allowlist. Security and keychain
+  services are not on it.
 - Gh children set `GIT_CONFIG_GLOBAL` and `GIT_CONFIG_SYSTEM` to `/dev/null`.
 
 Tokens, secret-shaped keys, and email addresses are replaced with `[redacted]` before an event

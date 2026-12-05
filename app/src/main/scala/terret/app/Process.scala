@@ -67,8 +67,10 @@ object Process:
     ZIO.scoped {
       prepared(config, harness, gate, github).flatMap { prepared =>
         val ingress = config.listen match
-          case Listen.Stdio            => prepared.app.served.mcp.stdio().mapError(ProcessError.Stdio(_))
-          case Listen.Http(host, port) => endpoint(prepared.app, config, host, port) *> ZIO.never
+          case Listen.Stdio            =>
+            sessionGithub(config, github) *> prepared.app.served.mcp.stdio().mapError(ProcessError.Stdio(_))
+          case Listen.Http(host, port) =>
+            sessionGithub(config, github) *> endpoint(prepared.app, config, host, port) *> ZIO.never
         withIngress(prepared)(ingress)
       }
     }
@@ -88,7 +90,7 @@ object Process:
               for
                 gate   <- MilestoneGate.make
                 ready  <- prepared(config, harness, gate, github)
-                server <- withIngress(ready)(endpoint(ready.app, config, host, port))
+                server <- withIngress(ready)(sessionGithub(config, github) *> endpoint(ready.app, config, host, port))
               yield server
             }).onExit {
               case Exit.Success(_)           => ZIO.unit
@@ -193,6 +195,11 @@ object Process:
           Some(new BrowserLogin(origin, sessions, native, github, bootstrap.map(_._1))),
           bootstrap.map((_, code) => origin.value -> code),
         )
+
+  private def sessionGithub(config: ProcessConfig, github: SessionGh): ZIO[Scope, ProcessError, Unit] =
+    ZIO.foreachDiscard(config.sessionGh) { listen =>
+      bind(terret.mcp.SessionGhHttp.routes(github), "127.0.0.1", listen.port).unit
+    }
 
   private def bind[R](
       routes: Routes[R, Response],

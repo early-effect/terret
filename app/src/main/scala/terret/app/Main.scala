@@ -91,6 +91,8 @@ object Main extends ZIOAppDefault:
             root = config.root,
             budget = config.budget,
             worktreeRoot = Some(config.worktreeRoot.path),
+            sessionGhUrl = config.sessionGhUrl,
+            closedPorts = config.closedPorts,
           )
         (adapter ++ github) >+> ZLayer.fromFunction((harness: Harness) =>
           harness.capabilities.model match

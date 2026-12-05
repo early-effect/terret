@@ -125,6 +125,7 @@ terret {
 | `listen` | `TERRET_LISTEN` | `http` | `http` or `stdio`. |
 | `host` | `TERRET_HOST` | `127.0.0.1` | HTTP bind host. |
 | `port` | `TERRET_PORT` | `8080` | HTTP bind port. |
+| `sessionGh.port` | `TERRET_SESSIONGH_PORT` | unset | Loopback port for session GitHub HTTP. Unset means that listener does not start. It is not the main listen port. The host is `127.0.0.1` and is not configurable. |
 | `harness` | `TERRET_HARNESS` | `grok` | `grok` or `dsh`. |
 | `command` | `TERRET_COMMAND` | the harness name | An unset command follows the harness. |
 | `profile` | `TERRET_PROFILE` | `headless` on dsh | Belongs to dsh. A profile on grok is rejected. |
@@ -189,7 +190,7 @@ grant that other path.
 | --- | --- | --- | --- |
 | `mcp` | `TERRET_MCP` | empty | Opt-in grant for harness MCP calls. Empty denies them. `histos` grants every tool on that server. `histos:version` grants only `version`. An allowed server comes from the workspace `.mcp.json` and is passed on ACP `session/new`. `find` and `call` use that same grant. Empty returns no hits and hint `NoGrants`. A call also needs the server defined in `.mcp.json`. dsh stores the value and does not pass servers. |
 | `network` | `TERRET_NETWORK` | empty | Host allowlist. Empty denies every host. `example.com` grants that host. dsh stores the value and does not apply it. |
-| `gh` | `TERRET_GH` | empty | Grants `gh` operations on the session workspace. Empty denies them. `read` lists and views pull requests, issues, checks, and workflow runs. `write` creates and comments, merges when the caller names a method, and pushes the current branch with `gh_push`. `write` does not grant read. `read,write` grants both. A missing grant names itself. Host jobs are gated only by this key. A session tool also needs `GitHubRead` or `GitHubWrite` on that session, and terret declares it only on a same-pipe ACP transport. dsh does not apply it. |
+| `gh` | `TERRET_GH` | empty | Grants `gh` operations on the session workspace. Empty denies them. `read` lists and views pull requests, issues, checks, and workflow runs. `write` creates and comments, merges when the caller names a method, and pushes the current branch with `gh_push`. `write` does not grant read. `read,write` grants both. A missing grant names itself. Host jobs are gated only by this key. A session tool also needs `GitHubRead` or `GitHubWrite` on that session. Terret declares it on a same-pipe ACP transport when the agent advertises one, and otherwise as streamable HTTP on `sessionGh.port`. dsh does not apply it. |
 | `github.repo` | `TERRET_GITHUB_REPO` | unset | Accepted as `owner/name` and not used. Gh tools target the session workspace `origin`, and only an `early-effect` repository is allowed. A missing origin or any other owner refuses the call. A value that is not `owner/name` is still rejected at startup. |
 
 """

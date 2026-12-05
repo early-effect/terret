@@ -212,7 +212,8 @@ private[mcp] object GhJobs:
       op: GhOp,
   ): ZIO[Scope, JobFailure, Jobs.Prepared[GhText]] =
     granted(access, op.grant, op.label) *> Jobs.forSession(terret, action, session, op.grant == GhGrant.Read) { held =>
-      gh.perform(op, held.workspace, access).mapBoth(JobFailure.fromGh, text => GhText(Redact.text(text)))
+      Jobs.refuseEnded(held) *>
+        gh.perform(op, held.workspace, access).mapBoth(JobFailure.fromGh, text => GhText(Redact.text(text)))
     }
 
   private def pushed(
@@ -223,6 +224,7 @@ private[mcp] object GhJobs:
   ): ZIO[Scope, JobFailure, Jobs.Prepared[GhText]] =
     granted(access, GhGrant.Write, "push") *> Jobs.forSession(terret, McpStepUpAction.GhPush, session) { held =>
       for
+        _    <- Jobs.refuseEnded(held)
         done <- gh.push(held.workspace, access).mapError(JobFailure.fromGh)
         _    <- terret.note(held.id, Event.Pushed(done.branch, done.sha)).mapError(JobFailure.from)
       yield GhText(Redact.text(s"${done.branch} ${done.sha}"))

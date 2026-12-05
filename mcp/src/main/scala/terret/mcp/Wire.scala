@@ -243,6 +243,7 @@ enum JobFailure derives Schema, JsonCodec:
   case SessionsUnreadable
   case SessionsUnwritable
   case SessionsMalformed
+  case Ended(id: String)
 
 object JobFailure:
   def from(error: TerretError): JobFailure =

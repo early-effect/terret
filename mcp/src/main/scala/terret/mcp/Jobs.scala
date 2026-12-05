@@ -15,7 +15,7 @@ import terret.github.{Gh, GhAccess}
 import terret.milestone.Milestones
 import terret.permission.{Ceiling, Permission}
 import terret.prompt.Prompt
-import terret.session.{Session, SessionId, SessionIdError}
+import terret.session.{Session, SessionId, SessionIdError, SessionState}
 import terret.event.Event
 import terret.transcript.Entry
 import terret.git.{WorktreeRemoval, WorktreeRequest}
@@ -128,7 +128,9 @@ private[mcp] object Jobs:
     GhJobs.attach(
       Dispatch(reads)
         .job(open)(prepareOpen(terret, _))
-        .job(run)(job => forSession(terret, Action.Run, job.session)(session => runTurn(terret, session.id, job)))
+        .job(run)(job =>
+          forSession(terret, Action.Run, job.session)(session => refuseEnded(session) *> runTurn(terret, session.id, job))
+        )
         .job(status, mark = false)(job =>
           forSession(terret, Action.Status, job.session) { session =>
             ZIO.succeed(StatusView(job.session, WireState.from(session.state)))
@@ -178,6 +180,7 @@ private[mcp] object Jobs:
       ErrorCase[JobFailure.WorktreePruneFailed.type](Status.BadGateway),
       ErrorCase[JobFailure.BadResume.type](Status.BadRequest),
       ErrorCase[JobFailure.Closed.type](Status.ServiceUnavailable),
+      ErrorCase[JobFailure.Ended](Status.Conflict),
       ErrorCase[JobFailure.SessionsUnreadable.type](Status.BadGateway),
       ErrorCase[JobFailure.SessionsUnwritable.type](Status.BadGateway),
       ErrorCase[JobFailure.SessionsMalformed.type](Status.BadGateway),
@@ -347,6 +350,7 @@ private[mcp] object Jobs:
         for
           id      <- ZIO.fromEither(SessionId.from(raw.trim)).orElseFail(JobFailure.BadResume)
           session <- terret.inspect(id).mapError(resumeFailure)
+          _       <- refuseEnded(session)
         yield openPrepared(
           StepUpRequest(
             McpStepUpAction.Open,
@@ -531,6 +535,11 @@ private[mcp] object Jobs:
 
   private def stop(terret: Terret, id: SessionId, job: SessionJob): IO[JobFailure, Stopped] =
     terret.cancel(id).mapError(JobFailure.from).as(Stopped(job.session))
+
+  private[mcp] def refuseEnded(session: Session): IO[JobFailure, Unit] =
+    session.state match
+      case SessionState.Ended(_)                       => ZIO.fail(JobFailure.Ended(session.id.value))
+      case SessionState.Open | SessionState.Running    => ZIO.unit
 
   private[mcp] def sessionOf(raw: String): IO[JobFailure, SessionId] =
     ZIO.fromEither(SessionId.from(raw)).mapError { case SessionIdError.Empty =>

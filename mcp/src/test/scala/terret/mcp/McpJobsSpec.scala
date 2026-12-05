@@ -233,6 +233,40 @@ object McpJobsSpec extends ZIOSpecDefault:
         )
       }
     },
+    test("work that starts on an ended session is refused, and status and export stay open") {
+      hosted(Script.echo, access = GhAccess(Set(GhGrant.Read, GhGrant.Write))) { (_, host) =>
+        for
+          opened   <- host.open
+          _        <- host.call("run", RunJob(opened.session, "hello"))
+          _        <- host.untilEnded(opened.session)
+          again    <- host.call("run", RunJob(opened.session, "again"))
+          listed   <- host.call("gh_pr_list", GhPrListJob(opened.session, 10, GhPrState.Open))
+          pushed   <- host.call("gh_push", GhPushJob(opened.session))
+          status   <- host.call("status", SessionJob(opened.session))
+          exported <- host.call("export", SessionJob(opened.session))
+          resumed  <- host.call("open", OpenJob("/work", Chunk(Permission.ReadWorkspace), Some(opened.session)))
+        yield assertTrue(
+          failure(again) == Right(JobFailure.Ended(opened.session)),
+          failure(listed) == Right(JobFailure.Ended(opened.session)),
+          failure(pushed) == Right(JobFailure.Ended(opened.session)),
+          failure(resumed) == Right(JobFailure.Ended(opened.session)),
+          asStatus(status).exists(_.state == done),
+          log(exported).exists(_.state == done),
+        )
+      }
+    },
+    test("follow still answers after the session has ended") {
+      ZIO.scoped {
+        for
+          (_, mcp) <- server(Script.echo)
+          id       <- sessionId(mcp)
+          _        <- invoke(mcp, "run", RunJob(id, "hello"), 2, sse = false)
+          ids      <- Ref.make(10L)
+          _        <- untilEnded(mcp, id, ids)
+          followed <- listen(mcp, id, None, 16)
+        yield assertTrue(followed.status == Status.Ok)
+      }
+    },
     test("follow is a subscription and the tool list is the jobs") {
       ZIO.scoped {
         for

@@ -4,9 +4,18 @@ import slayer.*
 import terret.grok.AdapterFixture.{local, publicId}
 import terret.harness.{HarnessFailure, HarnessSession, HydrationMode, ProtocolFault}
 import terret.permission.{Ceiling, Permission, PermissionPolicy}
-import terret.session.{SessionGhConnection, SessionGhId, SessionGhOutcome, SessionGhPort, SessionId}
+import terret.session.{
+  SessionGhAdmission,
+  SessionGhConnection,
+  SessionGhCredential,
+  SessionGhId,
+  SessionGhOutcome,
+  SessionGhPort,
+  SessionId,
+}
 import terret.transcript.JournalBound
 import terret.workspace.Workspace
+import zio.json.*
 import zio.json.ast.Json
 import zio.test.*
 import zio.{Chunk, Promise, Ref, Scope, ZIO, durationInt}
@@ -53,22 +62,59 @@ object SessionGhHarnessSpec extends ZIOSpecDefault:
         after.revoked.nonEmpty,
       )
     },
-    test("http and sse without a same-pipe transport fail the open and name what was advertised") {
+    test("streamable HTTP without a listener fails the open and revokes the binding") {
       for
         port     <- Port.make
         scripted <- ZIO.scoped(script(port, Chunk(init(acp = false, sdk = false)), read, Reply.Sdk))
         frames   <- scripted.written.get
         live     <- port.snapshot
       yield assertTrue(
-        adapter(scripted.opened).exists { message =>
-          message.contains("no same-pipe") &&
-          message.contains("mcpCapabilities.http") &&
-          message.contains("mcpCapabilities.sse") &&
-          !message.contains(AcpMcp.SdkFlag)
-        },
+        adapter(scripted.opened).exists(_.contains("terret.sessionGh.port is not set")),
         !frames.exists(isMethod("session/new")),
         live.bindings.isEmpty,
         live.revoked.nonEmpty,
+      )
+    },
+    test("legacy SSE without streamable HTTP fails even when the listener is set") {
+      for
+        port     <- Port.make
+        scripted <- ZIO.scoped(
+          script(
+            port,
+            Chunk(init(acp = false, sdk = false, http = false, sse = true)),
+            read,
+            Reply.Sdk,
+            endpoint = Some("http://127.0.0.1:8091/mcp"),
+          )
+        )
+        frames <- scripted.written.get
+        live   <- port.snapshot
+      yield assertTrue(
+        adapter(scripted.opened).exists(_.contains("legacy SSE")),
+        !frames.exists(isMethod("session/new")),
+        live.bindings.isEmpty,
+        live.revoked.nonEmpty,
+      )
+    },
+    test("the HTTP declaration sends one bearer on session/new and session/load and nowhere else") {
+      val url = "http://127.0.0.1:8091/mcp"
+      for
+        port   <- Port.make
+        frames <- ZIO.scoped {
+          script(port, Chunk(init(acp = false, sdk = false)), read, Reply.Sdk, endpoint = Some(url)).flatMap {
+            scripted =>
+              ZIO.fromEither(scripted.opened).flatMap(_.hydrate(stage)) *> scripted.written.get
+          }
+        }
+        fresh = bearerOf(frames, "session/new")
+        again = bearerOf(frames, "session/load")
+        token = fresh.map(_.stripPrefix("Bearer "))
+      yield assertTrue(
+        fresh.isDefined,
+        fresh == again,
+        token.exists(value => value.length == 32 && value.forall(hex)),
+        frames.forall(clean(_, token)),
+        frames.forall(noCommand),
       )
     },
     test("an always-approve load keeps yoloMode and the same server id") {
@@ -166,7 +212,7 @@ object SessionGhHarnessSpec extends ZIOSpecDefault:
         during.adopted == 0,
         during.revoked.isEmpty,
         during.bindings.nonEmpty,
-        adapter(failed).exists(_.contains("no same-pipe")),
+        adapter(failed).exists(_.contains("terret.sessionGh.port is not set")),
         after.revoked.nonEmpty,
         after.bindings.isEmpty,
       )
@@ -189,6 +235,7 @@ object SessionGhHarnessSpec extends ZIOSpecDefault:
       reply: Reply,
       failLoads: Int = 0,
       approval: GrokApproval = GrokApproval.Ask,
+      endpoint: Option[String] = None,
   ) =
     (for
       pipe      <- ZIO.service[RpcPipe]
@@ -219,6 +266,7 @@ object SessionGhHarnessSpec extends ZIOSpecDefault:
         sandbox = ShellSandbox.missing,
         homes = GrokHomeSpec.stub,
         github = port,
+        sessionGhUrl = endpoint,
       )
       root   <- workspace
       result <- harness.open(publicId, local(root, ceiling, PermissionPolicy.Clamp(ceiling))).either
@@ -261,15 +309,15 @@ object SessionGhHarnessSpec extends ZIOSpecDefault:
         case None        => (ZIO.succeed(None), waiting)
     }.flatten
 
-  private def init(acp: Boolean, sdk: Boolean): Json =
+  private def init(acp: Boolean, sdk: Boolean, http: Boolean = true, sse: Boolean = true): Json =
     Wire.ok(
       Json.Num(BigDecimal(1)),
       Json.Obj(
         "protocolVersion"   -> Json.Num(BigDecimal(1)),
         "agentCapabilities" -> Json.Obj(
           "mcpCapabilities" -> Json.Obj(
-            "http" -> Json.Bool(true),
-            "sse"  -> Json.Bool(true),
+            "http" -> Json.Bool(http),
+            "sse"  -> Json.Bool(sse),
             "acp"  -> Json.Bool(acp),
           )
         ),
@@ -383,7 +431,52 @@ object SessionGhHarnessSpec extends ZIOSpecDefault:
   private def workspace =
     ZIO.fromEither(Workspace.from("/work")).orDieWith(_ => new IllegalArgumentException("workspace"))
 
-  private final case class Bound(session: SessionId, connection: SessionGhConnection)
+  private def hex(char: Char): Boolean =
+    (char >= '0' && char <= '9') || (char >= 'a' && char <= 'f')
+
+  private def bearerOf(frames: Chunk[Json], method: String): Option[String] =
+    frames.collectFirst {
+      Function.unlift { json =>
+        Wire.parse(json).toOption.flatMap {
+          case Wire.Call(_, name, params) if name == method => headerOf(params)
+          case _                                            => None
+        }
+      }
+    }
+
+  private def headerOf(params: Json): Option[String] =
+    field(params, "mcpServers") match
+      case Some(Json.Arr(items)) =>
+        items.collectFirst {
+          Function.unlift { item =>
+            Option.when(field(item, "name").contains(Json.Str(SessionGhPort.serverName)))(valueOf(item)).flatten
+          }
+        }
+      case _ => None
+
+  private def valueOf(item: Json): Option[String] =
+    field(item, "headers") match
+      case Some(Json.Arr(Chunk(only))) => field(only, "value").collect { case Json.Str(value) => value }
+      case _                           => None
+
+  private def clean(json: Json, token: Option[String]): Boolean =
+    token.forall(value => !json.toJson.replace(value, "").contains(value))
+
+  private def noCommand(json: Json): Boolean =
+    Wire.parse(json).toOption.forall {
+      case Wire.Call(_, _, params) =>
+        field(params, "mcpServers") match
+          case Some(Json.Arr(items)) =>
+            items.forall(item => field(item, "command").isEmpty && field(item, "env").isEmpty)
+          case _ => true
+      case _ => true
+    }
+
+  private final case class Bound(
+      session: SessionId,
+      connection: SessionGhConnection,
+      credential: Option[SessionGhCredential] = None,
+  )
 
   private final case class State(
       bindings: Map[SessionGhId, Bound],
@@ -406,6 +499,34 @@ object SessionGhHarnessSpec extends ZIOSpecDefault:
             .update(current => current.copy(bindings = current.bindings.updated(id, Bound(session, connection))))
             .as(Some(id))
         }
+
+    def issue(id: SessionGhId) =
+      state.get.flatMap { current =>
+        current.bindings.get(id) match
+          case None => ZIO.none
+          case Some(bound) =>
+            bound.credential match
+              case Some(held) => ZIO.some(held)
+              case None =>
+                SessionGhCredential.mint.flatMap { fresh =>
+                  state.modify { latest =>
+                    latest.bindings.get(id) match
+                      case Some(again) if again.credential.isEmpty =>
+                        val stored = again.copy(credential = Some(fresh))
+                        (Some(fresh), latest.copy(bindings = latest.bindings.updated(id, stored)))
+                      case Some(again) => (again.credential, latest)
+                      case None        => (None, latest)
+                  }
+                }
+      }
+
+    def admit(credential: SessionGhCredential) =
+      state.get.map { current =>
+        current.bindings.collectFirst {
+          case (id, bound) if bound.credential.contains(credential) =>
+            SessionGhAdmission.Live(id, bound.connection, bound.session)
+        }.getOrElse(SessionGhAdmission.Foreign)
+      }
 
     def adopt(id: SessionGhId, connection: SessionGhConnection) =
       state.modify { current =>

@@ -163,6 +163,7 @@ private[mcp] object SessionGhRpc:
     case JobFailure.SessionsUnreadable                => "session index is unreadable"
     case JobFailure.SessionsUnwritable                => "session index is unwritable"
     case JobFailure.SessionsMalformed                 => "session index is malformed"
+    case JobFailure.Ended(id)                         => s"session $id has ended"
 
   private def workspaceProblem(problem: WorkspaceProblem): String = problem match
     case WorkspaceProblem.Empty         => "workspace is empty"
