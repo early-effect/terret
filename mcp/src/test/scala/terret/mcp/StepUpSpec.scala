@@ -607,7 +607,9 @@ object StepUpSpec extends ZIOSpecDefault:
       access: GhAccess = GhAccess.empty,
       authorization: Option[McpStepUpAuthorization] = None,
       index: SessionIndex = SessionIndex.empty,
-  )(use: (Terret, Mcp[Env]) => ZIO[Env & PasskeyStore & zio.Scope, E1, A]): ZIO[Any, TerretMcpError | E | E1, A] =
+  )(
+      use: (Terret, Mcp[Env]) => ZIO[Env & PasskeyStore & zio.Scope, E1, A]
+  ): ZIO[Any, zio.Config.Error | TerretMcpError | E | E1, A] =
     ZIO.scoped {
       for
         memory <- InMemory.make(Script.echo)

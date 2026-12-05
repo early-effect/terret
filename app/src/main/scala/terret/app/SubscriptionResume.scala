@@ -1,23 +1,12 @@
 package terret.app
 
 import heddle.mcp.events.{EventSnapshot, StoreError, StoredSubscription, WebhookUrl}
-import terret.Terret
 import terret.mcp.{ActivityEvents, ActivityFilter, MilestoneEvents, MilestoneFilter}
 import zio.json.JsonDecoder
-import zio.{Chunk, Clock, IO, UIO, ULayer, ZIO, ZLayer}
+import zio.{Chunk, IO, ULayer, ZIO, ZLayer}
 
 import java.nio.charset.StandardCharsets
 import java.nio.file.{AtomicMoveNotSupportedException, Files, Path, StandardCopyOption}
-import java.time.Instant
-
-/** Sessions this process still holds. */
-trait OpenSessions:
-  def ids: UIO[Set[String]]
-
-object OpenSessions:
-  def layer(terret: Terret): ULayer[OpenSessions] =
-    ZLayer.succeed(new OpenSessions:
-      def ids = terret.list.map(rows => rows.map(_.id.value).toSet))
 
 /** The subscriptions file. A missing file is empty, not a failure. */
 trait SubscriptionJournal:
@@ -30,18 +19,18 @@ object SubscriptionJournal:
 
 /** Drops saved subscriptions that would stop startup, then rewrites the file.
   *
-  * A row heddle cannot materialize is unrestorable. A row that names a session this process does not hold is stale. An
-  * expired row is dropped. Every other row keeps its id. Ring heads stay, so the next event is still one past the saved
+  * A row heddle cannot materialize is unrestorable. A lapsed lease stays, and so does a session filter for a session
+  * this process has not loaded. The journal and the ring heads stay, so the next event is still one past the saved
   * cursor.
   */
 trait SubscriptionResume:
-  def prepare: ZIO[OpenSessions & SubscriptionJournal, StoreError, Chunk[SkippedSubscription]]
+  def prepare: ZIO[SubscriptionJournal, StoreError, Chunk[SkippedSubscription]]
 
 object SubscriptionResume:
   val layer: ULayer[SubscriptionResume] =
     ZLayer.succeed(Resume())
 
-  def prepare: ZIO[SubscriptionResume & OpenSessions & SubscriptionJournal, StoreError, Chunk[SkippedSubscription]] =
+  def prepare: ZIO[SubscriptionResume & SubscriptionJournal, StoreError, Chunk[SkippedSubscription]] =
     ZIO.serviceWithZIO[SubscriptionResume](_.prepare)
 end SubscriptionResume
 
@@ -49,20 +38,16 @@ final case class SkippedSubscription(id: String, reason: SkipReason):
   def render: String = s"skipped event subscription $id: ${reason.render}"
 
 enum SkipReason:
-  case Expired
   case Secret
   case UnknownEvent(name: String)
   case Arguments
   case Url
-  case Session(id: String)
 
   def render: String = this match
-    case Expired            => "expired"
     case Secret             => "secret"
     case UnknownEvent(name) => s"unknown event $name"
     case Arguments          => "arguments"
     case Url                => "url"
-    case Session(id)        => s"session $id is not open"
 end SkipReason
 
 private final class Resume extends SubscriptionResume:
@@ -72,50 +57,39 @@ private final class Resume extends SubscriptionResume:
       case Some(text) =>
         for
           snapshot <- ZIO.fromEither(EventSnapshot.decode(text))
-          open     <- ZIO.serviceWithZIO[OpenSessions](_.ids)
-          now      <- Clock.instant
-          (kept, skipped) = partition(snapshot, open, now)
+          (kept, skipped) = partition(snapshot)
           _ <-
             if skipped.isEmpty then ZIO.unit
             else ZIO.serviceWithZIO[SubscriptionJournal](_.save(EventSnapshot.encode(kept)))
         yield skipped
     }
 
-  private def partition(
-      snapshot: EventSnapshot,
-      open: Set[String],
-      now: Instant,
-  ): (EventSnapshot, Chunk[SkippedSubscription]) =
+  private def partition(snapshot: EventSnapshot): (EventSnapshot, Chunk[SkippedSubscription]) =
     val (skipped, kept) =
       snapshot.subscriptions.foldLeft((Chunk.empty[SkippedSubscription], Vector.empty[StoredSubscription])) {
         (acc, sub) =>
           val (bad, good) = acc
-          reason(sub, open, now) match
+          reason(sub) match
             case Some(why) => (bad :+ SkippedSubscription(sub.id, why), good)
             case None      => (bad, good :+ sub)
       }
-    (EventSnapshot(kept, snapshot.heads), skipped)
+    (snapshot.copy(subscriptions = kept), skipped)
 
-  private def reason(sub: StoredSubscription, open: Set[String], now: Instant): Option[SkipReason] =
+  private def reason(sub: StoredSubscription): Option[SkipReason] =
     // Restore rejects a secret outside these bounds. A file row is already inside them; this keeps a bad one from
     // failing the layer.
     if sub.secret.length < 24 || sub.secret.length > 64 then Some(SkipReason.Secret)
     else if WebhookUrl.from(sub.url).isLeft then Some(SkipReason.Url)
     else if sub.name != MilestoneEvents.name.value && sub.name != ActivityEvents.name.value then
       Some(SkipReason.UnknownEvent(sub.name))
-    else
-      sessionOf(sub) match
-        case None                                       => Some(SkipReason.Arguments)
-        case Some(_) if !sub.refreshBefore.isAfter(now) => Some(SkipReason.Expired)
-        case Some(Some(id)) if !open.contains(id)       => Some(SkipReason.Session(id))
-        case Some(_)                                    => None
+    else if !argumentsDecode(sub) then Some(SkipReason.Arguments)
+    else None
 
-  private def sessionOf(sub: StoredSubscription): Option[Option[String]] =
+  private def argumentsDecode(sub: StoredSubscription): Boolean =
     val decoded =
-      if sub.name == MilestoneEvents.name.value then
-        JsonDecoder[MilestoneFilter].fromJsonAST(sub.arguments).map(_.session)
-      else JsonDecoder[ActivityFilter].fromJsonAST(sub.arguments).map(_.session)
-    decoded.toOption
+      if sub.name == MilestoneEvents.name.value then JsonDecoder[MilestoneFilter].fromJsonAST(sub.arguments)
+      else JsonDecoder[ActivityFilter].fromJsonAST(sub.arguments)
+    decoded.isRight
 end Resume
 
 private final class FileJournal(path: Path) extends SubscriptionJournal:

@@ -28,6 +28,7 @@ object HttpStepUpSpec extends ZIOSpecDefault:
     case Body
     case Sign(error: StepUpSupport.Fault)
     case Fixture(error: StepUpSupport.Fault)
+    case Config(error: zio.Config.Error)
 
   def spec = suite("HTTP passkey step-up")(
     test("every mutating job requires approval before reaching its handler") {
@@ -485,7 +486,10 @@ object HttpStepUpSpec extends ZIOSpecDefault:
           )
           .mapError(Fault.Build(_))
         env <- (served.mcp.eventsLayer ++ WebhookTransport.unavailable ++ Milestones.live ++ layer).build
-          .mapError(Fault.Fixture(_))
+          .mapError {
+            case error: StepUpSupport.Fault => Fault.Fixture(error)
+            case error: zio.Config.Error    => Fault.Config(error)
+          }
         result <- use(terret, served).provideEnvironment(env)
       yield result
     }

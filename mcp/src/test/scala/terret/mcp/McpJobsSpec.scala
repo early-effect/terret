@@ -1063,7 +1063,10 @@ object McpJobsSpec extends ZIOSpecDefault:
 
   private def supply[E, A](mcp: Mcp[Env])(effect: ZIO[Env, E, A]): ZIO[Scope, E | Fail, A] =
     (mcp.eventsLayer ++ WebhookTransport.unavailable ++ Milestones.live ++ StepUpSupport.registered).build
-      .mapError(Fail.Fixture(_))
+      .mapError {
+        case error: StepUpSupport.Fault => Fail.Fixture(error)
+        case error: zio.Config.Error    => Fail.Config(error)
+      }
       .flatMap(environment => effect.provideEnvironment(environment))
 
   private def callRequest(
@@ -1204,6 +1207,7 @@ object McpJobsSpec extends ZIOSpecDefault:
   enum Fail:
     case Build(error: TerretMcpError)
     case Fixture(error: StepUpSupport.Fault)
+    case Config(error: zio.Config.Error)
     case Closed
     case TooMuch
     case Unexpected(message: Message)
