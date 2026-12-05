@@ -423,24 +423,12 @@ object LiveGrokSpec extends ZIOSpecDefault:
 
   private def tee(inner: Spawner, log: OutputStream): Spawner = new:
     def spawn(command: String, args: Chunk[String], cwd: Workspace, home: Path) =
-      inner.spawn(command, args, cwd, home).map { spawned =>
-        new Spawned:
-          def stdin: OutputStream = spawned.stdin
-          def stdout: InputStream = new TeeInput(spawned.stdout, log)
-          def stderr: InputStream = spawned.stderr
-          def exit                = spawned.exit
-          def destroy             = spawned.destroy
-      }
+      inner.spawn(command, args, cwd, home).map(spawned => spawned.copy(stdout = new TeeInput(spawned.stdout, log)))
 
   private def teeBoth(inner: Spawner, log: OutputStream): Spawner = new:
     def spawn(command: String, args: Chunk[String], cwd: Workspace, home: Path) =
       inner.spawn(command, args, cwd, home).map { spawned =>
-        new Spawned:
-          def stdin: OutputStream = new TeeOutput(spawned.stdin, log)
-          def stdout: InputStream = new TeeInput(spawned.stdout, log)
-          def stderr: InputStream = spawned.stderr
-          def exit                = spawned.exit
-          def destroy             = spawned.destroy
+        spawned.copy(stdin = new TeeOutput(spawned.stdin, log), stdout = new TeeInput(spawned.stdout, log))
       }
 
   private final class TeeInput(inner: InputStream, log: OutputStream) extends InputStream:

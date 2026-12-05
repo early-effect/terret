@@ -17,6 +17,7 @@ enum CardFault derives Schema, JsonCodec:
   case Incomplete
   case Refused
   case PermissionDenied
+  case TimedOut(phase: String)
 
 enum CardFailure derives Schema, JsonCodec:
   case UnknownSession(id: String)

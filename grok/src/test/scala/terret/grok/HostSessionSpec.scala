@@ -1,7 +1,7 @@
 package terret.grok
 
 import slayer.*
-import terret.harness.{HarnessFailure, ProtocolFault}
+import terret.harness.HarnessFailure
 import terret.model.ModelKey
 import terret.permission.{Ceiling, PermissionPolicy}
 import terret.workspace.Workspace
@@ -16,7 +16,7 @@ object HostSessionSpec extends ZIOSpecDefault:
 
   private val idle: Spawner = new:
     def spawn(command: String, args: Chunk[String], cwd: Workspace, home: Path) =
-      ZIO.fail(HarnessFailure.Protocol(ProtocolFault.Incomplete))
+      ZIO.fail(SpawnError.Launch(LaunchError.StartFailed))
 
   def spec = suite("host allowlist session")(
     test("open waits for the allowlist and passes that policy to the agent") {

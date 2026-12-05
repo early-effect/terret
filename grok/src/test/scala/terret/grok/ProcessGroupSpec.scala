@@ -1,10 +1,12 @@
 package terret.grok
 
+import heddle.LinePipe
 import slayer.*
 import terret.harness.{HarnessFailure, ProtocolFault}
 import terret.permission.{Ceiling, PermissionPolicy}
 import terret.workspace.Workspace
 import zio.*
+import zio.json.ast.Json
 import zio.test.*
 
 import java.io.{BufferedReader, IOException, InputStream, InputStreamReader, OutputStream}
@@ -22,16 +24,15 @@ object ProcessGroupSpec extends ZIOSpecDefault:
           unrelated <- ZIO.acquireRelease(
             ZIO.attemptBlocking(new ProcessBuilder("/usr/bin/perl", "-e", "sleep 20").start())
           )(child => ZIO.attemptBlocking(child.destroyForcibly().waitFor()).ignore)
-          spawner <- ZIO.service[Spawner].provideLayer(SystemPerlProcessGroup.layer >>> Spawner.layer)
-          child   <- ZIO.acquireRelease(
-            spawner.spawn("/usr/bin/perl", Chunk("-e", descendants), root, root.path)
-          )(_.destroy)
+          spawner    <- ZIO.service[Spawner].provideLayer(SystemPerlProcessGroup.layer >>> Spawner.layer)
+          childScope <- ZIO.scopeWith(_.fork)
+          child      <- childScope.extend(spawner.spawn("/usr/bin/perl", Chunk("-e", descendants), root, root.path))
           reader = new BufferedReader(new InputStreamReader(child.stdout, UTF_8))
           line         <- ZIO.attemptBlockingInterrupt(Option(reader.readLine()))
           family       <- ZIO.fromOption(pids(line)).orElseFail(new IllegalStateException("missing process IDs"))
           code         <- child.exit
           before       <- ZIO.foreach(family)(running)
-          _            <- child.destroy.zipPar(child.destroy)
+          _            <- childScope.close(Exit.unit)
           eof          <- ZIO.attemptBlockingInterrupt(reader.read()).refineToOrDie[IOException].either
           stopped      <- ZIO.foreach(family)(awaitStopped).timeout(2.seconds)
           independent  <- ZIO.succeed(unrelated.isAlive)
@@ -142,6 +143,129 @@ object ProcessGroupSpec extends ZIOSpecDefault:
         yield assertTrue(reported == Right(23), missing == Left(ProcessGroupExitError.StatusUnavailable))
       }
     },
+    test("a ready supervisor parked after owner EOF cannot wedge scope close or supply a worker status") {
+      ZIO.scoped {
+        val script = """|use IO::Socket::UNIX;
+                         |my $s = IO::Socket::UNIX->new(Peer => $ARGV[0]) or die $!;
+                         |syswrite($s, "\x01");
+                         |sysread($s, my $byte, 1);
+                         |open(my $marker, '>', 'owner-eof') or die $!;
+                         |close $marker;
+                         |select(undef, undef, undef, 0.01) until -e 'rescue';
+                         |exit 0;
+                         |""".stripMargin
+        for
+          root <- workspace
+          launcher = SystemPerlProcessGroup.withScript(script, 5.seconds)
+          request  = ProcessGroupLauncher.Request(Argv("unused", Chunk.empty), root, Map.empty)
+          done  <- Promise.make[Nothing, Unit]
+          scope <- ZIO.scopeWith(_.fork)
+          child <- scope.extend(launcher.launch(request))
+          rescue = ZIO.attemptBlocking(Files.createFile(root.path.resolve("rescue"))).ignore
+          _       <- ZIO.addFinalizer(rescue *> scope.close(Exit.unit))
+          closing <- (scope.close(Exit.unit) *> done.succeed(())).forkScoped
+          _       <- awaitFile(root.path.resolve("owner-eof"))
+          bounded <- done.await.timeout(3.seconds).ensuring(rescue)
+          _       <- closing.join
+          missing <- child.exit.either
+        yield assertTrue(bounded.contains(()), missing == Left(ProcessGroupExitError.StatusUnavailable))
+      }
+    },
+    test("interrupting ACP stdio readiness closes the control socket before its caller scope closes") {
+      ZIO.scoped {
+        val script = """|use IO::Socket::UNIX;
+                         |my $s = IO::Socket::UNIX->new(Peer => $ARGV[0]) or die $!;
+                         |open(my $marker, '>', 'waiting') or die $!;
+                         |close $marker;
+                         |while (!-e 'rescue') {
+                         |  my $readable = '';
+                         |  vec($readable, fileno($s), 1) = 1;
+                         |  last if select($readable, undef, undef, 0.01) > 0;
+                         |}
+                         |syswrite($s, "\x00") if -e 'rescue';
+                         |open(my $closed, '>', 'socket-closed') or die $!;
+                         |close $closed;
+                         |""".stripMargin
+        for
+          root <- workspace
+          spawner = Spawner.withEnv(SystemPerlProcessGroup.withScript(script, 15.seconds), ZIO.succeed(Map.empty))
+          open    = AcpOpen
+            .live(GrokConfig.stdio, spawner)
+            .open(
+              root,
+              PermissionPolicy.Closed,
+              Ceiling.closed,
+              McpPolicy.empty,
+              NetworkPolicy.empty,
+              home = Some(GrokHome.Prepared(root.path, new UUID(0L, 0L))),
+            )
+          scope     <- ZIO.scope
+          fiber     <- scope.extend(open).forkScoped
+          _         <- awaitFile(root.path.resolve("waiting"))
+          interrupt <- fiber.interrupt.forkScoped
+          rescue = ZIO.attemptBlocking(Files.createFile(root.path.resolve("rescue"))).ignore
+          bounded <- interrupt.join.timeout(2.seconds).ensuring(rescue)
+          _       <- interrupt.join
+          _       <- awaitFile(root.path.resolve("socket-closed"))
+        yield assertTrue(bounded.exists(_.isInterrupted))
+      }
+    },
+    test("closing an RPC pipe settles a parked writer and queued writes and leaves sticky EOF") {
+      ZIO.scoped {
+        for
+          writing    <- Promise.make[Nothing, Unit]
+          reading    <- Promise.make[Nothing, Unit]
+          release    <- Promise.make[Nothing, Unit]
+          stopBegun  <- Promise.make[Nothing, Unit]
+          allowStop  <- Promise.make[Nothing, Unit]
+          readEnded  <- Promise.make[Nothing, Unit]
+          writeEnded <- Promise.make[Nothing, Unit]
+          writes     <- Ref.make(Chunk.empty[String])
+          stops      <- Ref.make(0)
+          peer = new LinePipe:
+            def readLine =
+              (reading.succeed(()) *> release.await.as(None)).ensuring(readEnded.succeed(())).uninterruptible
+            def writeLine(line: String) =
+              (writes.update(_ :+ line) *> writing.succeed(()) *> release.await)
+                .ensuring(writeEnded.succeed(()))
+                .uninterruptible
+          pipe <- LineRpc.make(
+            peer,
+            stops.update(_ + 1) *> stopBegun.succeed(()) *> allowStop.await *> release.succeed(()).unit,
+          )
+          _      <- ZIO.addFinalizer(allowStop.succeed(()))
+          first  <- pipe.write(Json.Str("in flight")).either.forkScoped
+          _      <- writing.await *> reading.await
+          second <- pipe.write(Json.Str("queued")).either.forkScoped
+          third  <- pipe.write(Json.Str("backpressured")).either.forkScoped
+          _      <- (ZIO.yieldNow *> second.status.zip(third.status)).repeatUntil { (left, right) =>
+            left.isSuspended && right.isSuspended
+          }
+          readers <- ZIO.foreach(1 to 2)(_ => pipe.read.forkScoped)
+          closing <- pipe.close.forkScoped
+          _       <- (stopBegun.await *> closing.interruptFork).ensuring(allowStop.succeed(()))
+          _       <- pipe.close *> closing.await
+          failed  <- ZIO.foreach(List(first, second, third))(_.join.timeout(1.second))
+          drained <- ZIO.foreach(readers)(_.join.timeout(1.second))
+          later   <- pipe.read.timeout(1.second)
+          refused <- pipe.write(Json.Str("after close")).either.timeout(1.second)
+          sent    <- writes.get
+          count   <- stops.get
+          read    <- readEnded.isDone
+          wrote   <- writeEnded.isDone
+          incomplete = HarnessFailure.Protocol(ProtocolFault.Incomplete)
+        yield assertTrue(
+          failed.forall(_.contains(Left(incomplete))),
+          drained.forall(_.contains(None)),
+          later.contains(None),
+          refused.contains(Left(incomplete)),
+          sent == Chunk("\"in flight\""),
+          count == 1,
+          read,
+          wrote,
+        )
+      }
+    },
     test("Spawner.layer gives a stub launcher the isolated request and closes its scope on failure") {
       ZIO.scoped {
         (for
@@ -173,7 +297,7 @@ object ProcessGroupSpec extends ZIOSpecDefault:
           existed,
           !remains,
           closed == 1,
-          result == Left(HarnessFailure.Protocol(ProtocolFault.Incomplete)),
+          result == Left(SpawnError.Launch(LaunchError.NotReady)),
         )).provideSome[Scope](stubbed[ProcessGroupLauncher], Spawner.layer)
       }
     },
@@ -182,14 +306,17 @@ object ProcessGroupSpec extends ZIOSpecDefault:
         calls <- Ref.make(0)
         _     <- ZIO.scoped {
           val spawner: Spawner = new:
-            def spawn(command: String, args: Chunk[String], cwd: Workspace, home: Path) = ZIO.succeed {
-              new Spawned:
-                val stdin   = OutputStream.nullOutputStream()
-                val stdout  = InputStream.nullInputStream()
-                val stderr  = InputStream.nullInputStream()
-                val exit    = ZIO.succeed(0)
-                val destroy = calls.update(_ + 1)
-            }
+            def spawn(command: String, args: Chunk[String], cwd: Workspace, home: Path) =
+              ZIO
+                .addFinalizer(calls.update(_ + 1))
+                .as(
+                  Spawned(
+                    OutputStream.nullOutputStream(),
+                    InputStream.nullInputStream(),
+                    InputStream.nullInputStream(),
+                    ZIO.succeed(0),
+                  )
+                )
           for
             root <- workspace
             pipe <- AcpOpen
@@ -211,6 +338,12 @@ object ProcessGroupSpec extends ZIOSpecDefault:
   ) @@ TestAspect.withLiveClock @@ TestAspect.timeout(10.seconds)
 
   private val workspace = GrokHomeSpec.scratch.flatMap(path => ZIO.fromEither(Workspace.from(path.toString)))
+
+  private def awaitFile(path: Path): IO[LaunchError, Unit] =
+    (ZIO.sleep(10.millis) *> ZIO.attemptBlocking(Files.isRegularFile(path)).orElseSucceed(false))
+      .repeatUntil(identity)
+      .timeoutFail(LaunchError.NotReady)(2.seconds)
+      .unit
 
   private def startup(script: String, root: Workspace): UIO[Either[LaunchError, ProcessGroup]] =
     val launcher = SystemPerlProcessGroup.withScript(script, 500.millis)

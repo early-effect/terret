@@ -1,9 +1,8 @@
 package terret.grok
 
-import heddle.LinePipe
 import terret.config.CommandBudget
 import terret.event.{Event, ToolName, TurnOutcome}
-import terret.harness.{Harness, HarnessFailure, ProtocolFault}
+import terret.harness.{Harness, HarnessFailure, ProtocolFault, SetupPhase}
 import terret.milestone.MilestoneSink
 import terret.transcript.JournalBound
 import terret.model.ModelKey
@@ -292,13 +291,16 @@ final class GrokHarness private (
   private def serversFor(workspace: Workspace, grants: McpPolicy): IO[HarnessFailure, Chunk[McpServer]] =
     catalog.load(workspace).map(grants.granted).mapError(_ => HarnessFailure.Protocol(ProtocolFault.Malformed))
 
+  private def initialize(pipe: RpcPipe): IO[HarnessFailure, Unit] =
+    AcpTurn.setup(SetupPhase.Handshake) {
+      pipe.write(Wire.request(1, "initialize", AcpOpen.initialize)) *> AcpTurn.await(pipe, 1).unit
+    }
+
   private def handshake(pipe: RpcPipe, workspace: Workspace, servers: Chunk[McpServer]): IO[HarnessFailure, Json] =
-    for
-      _      <- pipe.write(Wire.request(1, "initialize", AcpOpen.initialize))
-      _      <- AcpTurn.await(pipe, 1)
-      _      <- pipe.write(Wire.request(2, "session/new", AcpOpen.sessionNew(config, workspace, servers)))
-      result <- AcpTurn.await(pipe, 2)
-    yield result
+    initialize(pipe) *> AcpTurn.setup(SetupPhase.OpenSession) {
+      pipe
+        .write(Wire.request(2, "session/new", AcpOpen.sessionNew(config, workspace, servers))) *> AcpTurn.await(pipe, 2)
+    }
 
   private def watched(id: SessionId, slot: GrokHarness.Slot, prompt: Prompt): ZStream[Any, HarnessFailure, Event] =
     ZStream.unwrapScoped {
@@ -438,11 +440,11 @@ final class GrokHarness private (
         )
         prepared <- reopenHome(slot)
         home     <- ZIO.fromOption(prepared).orElseFail(HarnessFailure.Protocol(ProtocolFault.Incomplete))
-        spawned  <- ZIO.acquireRelease(spawner.spawn(argv.command, argv.args, slot.workspace, home.path))(_.destroy)
-        _        <- slot.cliStart.set(GrokHarness.CliStart.Resume)
-        _        <- Spawner.interruptOnClose(Spawner.drain(spawned.stderr))
-        output   <- LineRpc.buffered(LinePipe.streams(spawned.stdout, spawned.stdin))
-      yield CliTurn.events(output, spawned.exit, cancelled)
+        output   <- LineRpc
+          .cli(spawner.spawn(argv.command, argv.args, slot.workspace, home.path))
+          .mapError(_ => HarnessFailure.Protocol(ProtocolFault.Incomplete))
+        _ <- slot.cliStart.set(GrokHarness.CliStart.Resume)
+      yield CliTurn.events(output, cancelled)
     }
 
   private def replay(id: SessionId, slot: GrokHarness.Slot): IO[HarnessFailure, Unit] =
@@ -494,8 +496,7 @@ final class GrokHarness private (
       home       <- reopenHome(slot)
       pipe       <- acp.open(slot.workspace, slot.policy, slot.ceiling, slot.grants, slot.network, slot.model, home)
       generation <- makeGeneration(lifetime, pipe, servers)
-      _          <- pipe.write(Wire.request(1, "initialize", AcpOpen.initialize))
-      _          <- AcpTurn.await(pipe, 1)
+      _          <- initialize(pipe)
       _          <- load(id, slot, generation, 2, cancelled, replay)
     yield generation
 
@@ -515,18 +516,20 @@ final class GrokHarness private (
     val context                           = scope(id, slot, generation, cancelled)
     def receive(note: Event => UIO[Unit]) =
       AcpTurn.load(generation.pipe, Json.Num(BigDecimal(number)), context.copy(note = note))
+    val send     = generation.pipe.write(Wire.request(number, "session/load", body))
     val exchange = replay match
-      case GrokHarness.Replay.Discard => receive(_ => ZIO.unit).runDrain
-      case GrokHarness.Replay.Retain  =>
+      case GrokHarness.Replay.Discard =>
+        AcpTurn.setup(SetupPhase.RestoreSession)(send *> receive(_ => ZIO.unit).runDrain)
+      case GrokHarness.Replay.Retain =>
         Ref.make(scala.collection.immutable.Queue.empty[Event]).flatMap { staged =>
           def stage(event: Event): UIO[Unit] = staged.update { events =>
             val added = events.enqueue(event)
             if added.size <= journalBound.limit then added else added.drop(1)
           }
-          Retain.coalesce(receive(stage))(stage).runForeach(stage) *>
+          AcpTurn.setup(SetupPhase.RestoreSession)(send *> Retain.coalesce(receive(stage))(stage).runForeach(stage)) *>
             staged.get.flatMap(events => ZIO.foreachDiscard(events)(append(id, _))).uninterruptible
         }
-    generation.pipe.write(Wire.request(number, "session/load", body)) *> exchange *> generation.loaded.set(true)
+    exchange *> generation.loaded.set(true)
 
   private def makeGeneration(lifetime: Scope.Closeable, pipe: RpcPipe, servers: Chunk[McpServer]) =
     for

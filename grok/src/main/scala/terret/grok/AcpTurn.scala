@@ -2,14 +2,19 @@ package terret.grok
 
 import terret.config.CommandBudget
 import terret.event.{Event, ToolName, TurnOutcome}
-import terret.harness.{HarnessFailure, ProtocolFault, RpcRejection}
+import terret.harness.{HarnessFailure, ProtocolFault, RpcRejection, SetupPhase}
 import terret.permission.{Ceiling, PermissionPolicy}
 import terret.workspace.Workspace
 import zio.json.ast.Json
 import zio.stream.ZStream
-import zio.{Chunk, IO, Ref, UIO, ZIO}
+import zio.{Chunk, IO, Ref, UIO, ZIO, durationInt}
 
 object AcpTurn:
+  private[grok] val setupBudget = 20.seconds
+
+  private[grok] def setup[A](phase: SetupPhase)(exchange: IO[HarnessFailure, A]): IO[HarnessFailure, A] =
+    exchange.timeoutFail(HarnessFailure.Protocol(ProtocolFault.TimedOut(phase)))(setupBudget)
+
   final case class Scope(
       policy: PermissionPolicy,
       ceiling: Ceiling,

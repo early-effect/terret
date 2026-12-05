@@ -1,17 +1,12 @@
 package terret.grok
 
-import heddle.LinePipe
 import terret.event.{Event, ToolName, TurnOutcome}
 import terret.harness.{HarnessFailure, ProtocolFault}
 import zio.stream.ZStream
-import zio.{Chunk, Ref, ZIO}
+import zio.{Chunk, IO, Ref, ZIO}
 
 object CliTurn:
-  def events(
-      stdout: LinePipe,
-      exit: ZIO[Any, HarnessFailure, Int],
-      hostCancel: Ref[Boolean],
-  ): ZStream[Any, HarnessFailure, Event] =
+  private[grok] def events(output: LineRpc.CliOutput, hostCancel: Ref[Boolean]): ZStream[Any, HarnessFailure, Event] =
     ZStream.unwrap {
       for
         done    <- Ref.make(false)
@@ -21,8 +16,8 @@ object CliTurn:
         done.get.flatMap {
           case true  => ZIO.fail(None)
           case false =>
-            stdout.readLine.mapError(_ => Some(HarnessFailure.Protocol(ProtocolFault.Incomplete))).flatMap {
-              case None       => finish(exit)
+            output.read.mapError(Some(_)).flatMap {
+              case None       => finish(output.exit)
               case Some(line) =>
                 for
                   seen      <- names.get
@@ -51,8 +46,8 @@ object CliTurn:
         Event.TurnFinished(TurnOutcome.Cancelled)
       case other => other
 
-  private def finish(exit: ZIO[Any, HarnessFailure, Int]): ZIO[Any, Option[HarnessFailure], Chunk[Event]] =
-    exit.mapError(Some(_)).flatMap { code =>
+  private def finish(exit: IO[ProcessGroupExitError, Int]): IO[Option[HarnessFailure], Chunk[Event]] =
+    exit.mapError(_ => Some(HarnessFailure.Protocol(ProtocolFault.Incomplete))).flatMap { code =>
       if code == 0 then ZIO.fail(Some(HarnessFailure.Protocol(ProtocolFault.Incomplete)))
       else ZIO.fail(Some(HarnessFailure.Exited(code)))
     }

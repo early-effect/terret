@@ -1,7 +1,7 @@
 package terret.grok
 
 import terret.event.{Event, TurnOutcome}
-import terret.harness.{HarnessFailure, ProtocolFault, RpcRejection}
+import terret.harness.{HarnessFailure, ProtocolFault, RpcRejection, SetupPhase}
 import terret.milestone.MilestoneSink
 import terret.model.ModelKey
 import terret.permission.{Ceiling, PermissionPolicy, SessionTools}
@@ -11,7 +11,7 @@ import terret.transcript.Entry
 import terret.workspace.Workspace
 import zio.json.ast.Json
 import zio.test.*
-import zio.{Chunk, Exit, IO, Promise, Queue, Ref, Scope, UIO, ZIO, durationInt}
+import zio.{Chunk, Exit, IO, Promise, Queue, Ref, Scope, UIO, ZIO, duration2DurationOps, durationInt}
 
 import java.nio.file.Path
 
@@ -23,6 +23,66 @@ object GrokIdleLifecycleSpec extends ZIOSpecDefault:
   private val workspace  = ZIO.fromEither(Workspace.from("/work"))
 
   lazy val spec = suite("Grok idle lifecycle")(
+    test("a silent initialization retires the generation before open fails") {
+      ZIO.scoped {
+        for
+          root    <- workspace
+          agent   <- peer(SessionId("silent-init"), initialize = Initialization.Park)
+          harness <- makeHarness(List(agent))
+          opening <- harness.open(root, Ceiling.closed, PermissionPolicy.Closed).either.forkScoped
+          _       <- agent.nextCall("initialize")
+          _       <- TestClock.adjust(AcpTurn.setupBudget)
+          result  <- opening.join
+          closed  <- agent.releases.get
+        yield assertTrue(result == Left(timeout(SetupPhase.Handshake)), closed == 1)
+      }
+    },
+    test("silent session creation retires the generation before open fails") {
+      ZIO.scoped {
+        for
+          root    <- workspace
+          agent   <- peer(SessionId("silent-new"))
+          harness <- makeHarness(List(agent))
+          opening <- harness.open(root, Ceiling.closed, PermissionPolicy.Closed).either.forkScoped
+          _       <- agent.nextCall("session/new")
+          _       <- TestClock.adjust(AcpTurn.setupBudget)
+          result  <- opening.join
+          closed  <- agent.releases.get
+        yield assertTrue(result == Left(timeout(SetupPhase.OpenSession)), closed == 1)
+      }
+    },
+    test("a timed-out load discards its candidate generation and keeps the provider session id") {
+      ZIO.scoped {
+        for
+          root    <- workspace
+          first   <- peer(SessionId("silent-load"))
+          stalled <- peer(first.session)
+          next    <- peer(first.session)
+          harness <- makeHarness(List(first, stalled, next))
+          id      <- open(harness, root, first)
+          _       <- TestClock.adjust(idleFor)
+          _       <- first.closed.await
+          replay  <- harness.resume(id).runCollect.either.forkScoped
+          load    <- stalled.nextRequest("session/load")
+          _       <- stalled.text("discard this partial history")
+          _       <- TestClock.adjust(AcpTurn.setupBudget)
+          failed  <- replay.join
+          closed  <- stalled.releases.get
+          before  <- harness.page(id, None)
+          retry   <- harness.resume(id).runCollect.forkScoped
+          again   <- next.nextRequest("session/load")
+          _       <- next.text("complete history")
+          _       <- next.loaded(again.id)
+          events  <- retry.join
+        yield assertTrue(
+          failed == Left(timeout(SetupPhase.RestoreSession)),
+          closed == 1,
+          before.events.isEmpty,
+          load.params == again.params,
+          events == Chunk(Event.Assistant("complete history")),
+        )
+      }
+    },
     test("an untouched stdio generation expires one idle interval after session/new finishes") {
       ZIO.scoped {
         for
@@ -31,7 +91,7 @@ object GrokIdleLifecycleSpec extends ZIOSpecDefault:
           harness    <- makeHarness(List(agent))
           opening    <- harness.open(root, Ceiling.closed, PermissionPolicy.Closed).fork
           request    <- agent.nextCall("session/new")
-          _          <- TestClock.adjust(30.seconds)
+          _          <- TestClock.adjust(idleFor + 1.second)
           handshake  <- agent.releases.get
           _          <- agent.opened(request)
           id         <- opening.join
@@ -338,14 +398,19 @@ object GrokIdleLifecycleSpec extends ZIOSpecDefault:
     yield harness
 
   private val unusedSpawner: Spawner = new:
-    def spawn(command: String, args: Chunk[String], cwd: Workspace, home: Path): IO[HarnessFailure, Spawned] =
-      ZIO.fail(incomplete)
+    def spawn(command: String, args: Chunk[String], cwd: Workspace, home: Path) =
+      ZIO.fail(SpawnError.Launch(LaunchError.StartFailed))
 
   private def holdCompletion(entered: Promise[Nothing, Unit], release: Promise[Nothing, Unit]): MilestoneSink = new:
     def started(id: SessionId, cursor: Option[Long], epoch: Long): UIO[Unit] = ZIO.unit
     def appended(id: SessionId, entry: Entry): UIO[Unit]                     =
       (entered.succeed(()) *> release.await).when(entry.event == completed).unit
     def failed(id: SessionId, failure: HarnessFailure, cursor: Option[Long], epoch: Long): UIO[Unit] = ZIO.unit
+
+  private def timeout(phase: SetupPhase): HarnessFailure = HarnessFailure.Protocol(ProtocolFault.TimedOut(phase))
+
+  private enum Initialization:
+    case Reply, Park
 
   private final case class Peer(
       session: SessionId,
@@ -355,12 +420,14 @@ object GrokIdleLifecycleSpec extends ZIOSpecDefault:
       closed: Promise[Nothing, Unit],
       beforeClose: UIO[Unit],
       onCancel: UIO[Unit],
+      initialize: Initialization,
   ) extends RpcPipe:
     def read: IO[HarnessFailure, Option[Json]] = replies.take
 
     def write(json: Json): IO[HarnessFailure, Unit] =
       ZIO.fromEither(Wire.parse(json)).mapError(HarnessFailure.Protocol(_)).flatMap {
-        case Wire.Call(id, "initialize", _)        => reply(id, Json.Obj("protocolVersion" -> Json.Num(1)))
+        case Wire.Call(id, "initialize", _) if initialize == Initialization.Reply =>
+          reply(id, Json.Obj("protocolVersion" -> Json.Num(1)))
         case note @ Wire.Note("session/cancel", _) => requests.offer(note) *> onCancel
         case request                               => requests.offer(request).unit
       }
@@ -407,11 +474,12 @@ object GrokIdleLifecycleSpec extends ZIOSpecDefault:
       session: SessionId,
       beforeClose: UIO[Unit] = ZIO.unit,
       onCancel: UIO[Unit] = ZIO.unit,
+      initialize: Initialization = Initialization.Reply,
   ): UIO[Peer] =
     for
       requests <- Queue.unbounded[Wire]
       replies  <- Queue.unbounded[Option[Json]]
       releases <- Ref.make(0)
       closed   <- Promise.make[Nothing, Unit]
-    yield Peer(session, requests, replies, releases, closed, beforeClose, onCancel)
+    yield Peer(session, requests, replies, releases, closed, beforeClose, onCancel, initialize)
 end GrokIdleLifecycleSpec

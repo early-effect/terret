@@ -9,9 +9,9 @@ import terret.prompt.Prompt
 import terret.workspace.Workspace
 import zio.json.ast.Json
 import zio.test.*
-import zio.{Chunk, IO, Ref, Scope, UIO, ZIO}
+import zio.{Chunk, IO, Ref, Scope, ZIO}
 
-import java.io.{ByteArrayInputStream, ByteArrayOutputStream, InputStream, OutputStream}
+import java.io.{ByteArrayInputStream, ByteArrayOutputStream}
 import java.nio.charset.StandardCharsets
 import java.nio.file.Path
 
@@ -282,19 +282,16 @@ object CliHarnessSpec extends ZIOSpecDefault:
       |""".stripMargin
 
   private def recording(body: String, code: Int, calls: Ref[Chunk[SpawnCall]]): Spawner = new:
-    def spawn(command: String, args: Chunk[String], cwd: Workspace, home: Path): IO[HarnessFailure, Spawned] =
+    def spawn(command: String, args: Chunk[String], cwd: Workspace, home: Path) =
       calls.update(_ :+ SpawnCall(command +: args, cwd)) *> ZIO.succeed(scripted(body, code))
 
   private def scripted(body: String, code: Int): Spawned =
-    val out = ByteArrayInputStream(body.getBytes(StandardCharsets.UTF_8))
-    val err = ByteArrayInputStream(Array.emptyByteArray)
-    val in  = ByteArrayOutputStream()
-    new:
-      def stdin: OutputStream           = in
-      def stdout: InputStream           = out
-      def stderr: InputStream           = err
-      def exit: IO[HarnessFailure, Int] = ZIO.succeed(code)
-      def destroy: UIO[Unit]            = ZIO.unit
+    Spawned(
+      ByteArrayOutputStream(),
+      ByteArrayInputStream(body.getBytes(StandardCharsets.UTF_8)),
+      ByteArrayInputStream(Array.emptyByteArray),
+      ZIO.succeed(code),
+    )
 
   private final case class SpawnCall(argv: Chunk[String], cwd: Workspace)
 end CliHarnessSpec

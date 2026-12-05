@@ -22,6 +22,12 @@ enum ProtocolFault:
   case Incomplete
   case Refused
   case PermissionDenied
+  case TimedOut(phase: SetupPhase)
+
+enum SetupPhase(val label: String):
+  case Handshake      extends SetupPhase("handshake")
+  case OpenSession    extends SetupPhase("open session")
+  case RestoreSession extends SetupPhase("restore session")
 
 final case class RpcRejection private (code: Int, message: String, data: Option[Json])
 

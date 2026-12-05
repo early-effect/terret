@@ -40,6 +40,7 @@ enum WireFault derives Schema, JsonCodec:
   case Incomplete
   case Refused
   case PermissionDenied
+  case TimedOut(phase: String)
 
 object WireFault:
   def from(fault: ProtocolFault): WireFault =
@@ -50,6 +51,7 @@ object WireFault:
       case ProtocolFault.Incomplete       => Incomplete
       case ProtocolFault.Refused          => Refused
       case ProtocolFault.PermissionDenied => PermissionDenied
+      case ProtocolFault.TimedOut(phase)  => TimedOut(phase.label)
 
 enum WireFailure derives Schema, JsonCodec:
   case UnknownSession(id: String)

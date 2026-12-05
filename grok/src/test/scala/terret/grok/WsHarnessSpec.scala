@@ -12,6 +12,9 @@ import zio.test.*
 import zio.durationInt
 import zio.{Duration, Ref, Task, ZIO}
 
+import java.io.{BufferedReader, InputStreamReader}
+import java.net.{InetAddress, ServerSocket}
+import java.nio.charset.StandardCharsets.US_ASCII
 import java.nio.file.Path
 
 object WsHarnessSpec extends ZIOSpecDefault:
@@ -55,6 +58,53 @@ object WsHarnessSpec extends ZIOSpecDefault:
         yield assertTrue(id.value == "sess-1", seen.contains(s"Bearer $secret"))
       }
     },
+    test("interruption cancels an outstanding WebSocket upgrade and closes the local connection") {
+      ZIO.scoped {
+        for
+          server <- ZIO.acquireRelease(ZIO.attemptBlocking {
+            val socket = ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))
+            socket.setSoTimeout(3000)
+            socket
+          })(socket => ZIO.attemptBlocking(socket.close()).ignore)
+          bind       <- ZIO.fromEither(AcpBind.make("127.0.0.1", server.getLocalPort, "test-secret"))
+          connecting <- ZIO.scoped(WsClient.connect(bind)).forkScoped
+          peer       <- ZIO.acquireRelease(ZIO.attemptBlocking(server.accept()))(socket =>
+            ZIO.attemptBlocking(socket.close()).ignore
+          )
+          input = BufferedReader(InputStreamReader(peer.getInputStream, US_ASCII))
+          _ <- ZIO.attemptBlocking {
+            peer.setSoTimeout(3000)
+            Iterator.continually(Option(input.readLine())).takeWhile(_.exists(_.nonEmpty)).foreach(_ => ())
+          }
+          closing <- connecting.interrupt.forkScoped
+          closed  <- closing.join
+            .timeout(1.second)
+            .flatMap { result =>
+              val eof = ZIO.attemptBlocking(input.read()).either.map(_ == Right(-1))
+              eof.when(result.exists(_.isInterrupted))
+            }
+            .ensuring(ZIO.attemptBlocking(server.close()).ignore *> ZIO.attemptBlocking(peer.close()).ignore)
+          _ <- closing.join
+        yield assertTrue(closed.contains(true))
+      }
+    },
+    test("WebSocket close leaves EOF sticky for all readers and rejects writes") {
+      ZIO.scoped {
+        for
+          auth   <- Ref.make(Option.empty[String])
+          server <- Server.install(routes(auth), listen)
+          port   <- server.port
+          bind   <- ZIO.fromEither(AcpBind.make("127.0.0.1", port, "test-secret"))
+          pipe   <- WsClient.connect(bind)
+          _      <- pipe.close.zipPar(pipe.close)
+          ended  <- ZIO.collectAllPar(List.fill(3)(pipe.read.timeout(1.second)))
+          write  <- pipe.write(Json.Null).either
+        yield assertTrue(
+          ended.forall(_.contains(None)),
+          write == Left(HarnessFailure.Protocol(ProtocolFault.Incomplete)),
+        )
+      }
+    },
   ) @@ TestAspect.timeout(20.seconds) @@ TestAspect.withLiveClock
 
   private val noLocalHome: GrokHome = new:
@@ -62,7 +112,7 @@ object WsHarnessSpec extends ZIOSpecDefault:
 
   private val idle: Spawner = new:
     def spawn(command: String, args: zio.Chunk[String], cwd: Workspace, home: Path) =
-      ZIO.fail(HarnessFailure.Protocol(ProtocolFault.Incomplete))
+      ZIO.fail(SpawnError.Launch(LaunchError.StartFailed))
 
   private val listen: Server.Config =
     Server.Config.default.copy(

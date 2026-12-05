@@ -121,6 +121,7 @@ object Milestones:
           case ProtocolFault.Incomplete       => "incomplete"
           case ProtocolFault.Refused          => "refused"
           case ProtocolFault.PermissionDenied => "permission denied"
+          case ProtocolFault.TimedOut(phase)  => s"${phase.label} timed out"
       case HarnessFailure.BadResume       => "bad resume"
       case HarnessFailure.Sessions(error) =>
         error match

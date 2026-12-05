@@ -22,7 +22,7 @@ object McpSessionSpec extends ZIOSpecDefault:
 
   private val idle: Spawner = new:
     def spawn(command: String, args: Chunk[String], cwd: Workspace, home: Path) =
-      ZIO.fail(HarnessFailure.Protocol(ProtocolFault.Incomplete))
+      ZIO.fail(SpawnError.Launch(LaunchError.StartFailed))
 
   def spec = suite("MCP session")(
     test("session/new and session/load send only the granted server") {

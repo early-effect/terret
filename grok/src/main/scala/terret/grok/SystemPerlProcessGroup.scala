@@ -1,11 +1,12 @@
 package terret.grok
 
-import zio.{Duration, ExecutionStrategy, Exit, IO, Ref, Scope, UIO, ULayer, ZIO, ZLayer, durationInt}
+import zio.{Duration, ExecutionStrategy, Exit, Fiber, IO, Ref, Scope, UIO, ULayer, ZIO, ZLayer, durationInt}
 
 import java.net.{StandardProtocolFamily, UnixDomainSocketAddress}
 import java.nio.ByteBuffer
 import java.nio.channels.{ServerSocketChannel, SocketChannel}
 import java.nio.file.Path
+import java.util.concurrent.atomic.AtomicReference
 import scala.jdk.CollectionConverters.*
 
 object SystemPerlProcessGroup:
@@ -26,7 +27,7 @@ object SystemPerlProcessGroup:
 
     private def start(request: ProcessGroupLauncher.Request): ZIO[Scope, LaunchError, ProcessGroup] =
       for
-        // Most of a Darwin temp path can be consumed by $TMPDIR alone; AF_UNIX also has a fixed path limit.
+        // Darwin's $TMPDIR can consume most of the AF_UNIX path limit.
         directory <- ZIO.acquireRelease(SessionTemp.open(Path.of("/tmp")).mapError(_ => LaunchError.SetupFailed))(
           SessionTemp.remove
         )
@@ -36,9 +37,11 @@ object SystemPerlProcessGroup:
         listener <- ZIO.acquireRelease(
           blocking(LaunchError.SetupFailed)(ServerSocketChannel.open(StandardProtocolFamily.UNIX))
         )(close)
-        _       <- blocking(LaunchError.SetupFailed)(listener.bind(address))
-        owned   <- Ref.make(false)
-        process <- ZIO.acquireRelease(blocking(LaunchError.StartFailed) {
+        _        <- blocking(LaunchError.SetupFailed)(listener.bind(address))
+        accepted <- ZIO.succeed(AtomicReference(Option.empty[SocketChannel]))
+        status   <- Ref.make(Option.empty[StatusReader])
+        reader   <- ZIO.scopeWith(_.fork)
+        process  <- ZIO.acquireRelease(blocking(LaunchError.StartFailed) {
           val argv = List("/usr/bin/perl", "-f", "-e", script, "--", address.getPath.toString) ++
             request.argv.rendered.toList
           val builder = new ProcessBuilder(argv*).directory(request.workspace.path.toFile)
@@ -46,28 +49,53 @@ object SystemPerlProcessGroup:
           env.clear()
           env.putAll(request.environment.asJava)
           builder.start()
-        })(process => close(listener) *> abortStartup(process).unlessZIO(owned.get) *> retire(process))
-        expired = awaitSupervisor(process).raceFirst(ZIO.sleep(readyWithin)).interruptible
-        // Unblock the losing socket operation before joining it, including under acquireRelease's mask.
-        control <- ZIO
-          .acquireRelease(blocking(LaunchError.NotReady)(listener.accept()))(close)
-          .raceFirst(expired.flatMap(_ => close(listener) *> ZIO.fail(LaunchError.NotReady)))
-          .uninterruptible
-        _     <- close(listener)
-        ready <- receive(control, 1)
-          .mapError(_ => LaunchError.NotReady)
-          .raceFirst(expired.flatMap(_ => close(control) *> ZIO.fail(LaunchError.NotReady)))
-        _ <- ready.map(_.get().toInt) match
-          case Some(1) => ZIO.unit
-          case Some(0) => ZIO.fail(LaunchError.StartFailed)
-          case _       => ZIO.fail(LaunchError.NotReady)
-        // EOF requests destruction without having to signal a PID from the JVM. Wait for the status reader
-        // before closing its socket so an already reported worker exit code remains observable.
-        exit <- workerExit(control).uninterruptible.forkScoped.tap { status =>
-          ZIO.addFinalizer(ZIO.attemptBlocking(control.shutdownOutput()).ignore *> status.await.unit) *>
-            owned.set(true)
-        }.uninterruptible
+        })(process => stop(process, listener, accepted, status))
+        control <- readiness(listener, accepted)
+          .raceFirst(awaitSupervisor(process) *> ZIO.fail(LaunchError.NotReady))
+          .timeoutFail(LaunchError.NotReady)(readyWithin)
+        exit <- workerExit(control).uninterruptible.forkIn(reader).tap(fiber => status.set(Some(fiber))).uninterruptible
       yield ProcessGroup(process.getOutputStream, process.getInputStream, process.getErrorStream, exit.join)
+
+  private type StatusReader = Fiber.Runtime[ProcessGroupExitError, Int]
+
+  private def readiness(
+      listener: ServerSocketChannel,
+      accepted: AtomicReference[Option[SocketChannel]],
+  ): IO[LaunchError, SocketChannel] =
+    for
+      // Publish the accepted channel before the interruptible native accept can hand off its result.
+      control <- ZIO
+        .attemptBlockingInterrupt {
+          val socket = listener.accept()
+          accepted.set(Some(socket))
+          socket
+        }
+        .mapError(_ => LaunchError.NotReady)
+      _     <- close(listener)
+      ready <- receive(control, 1).mapError(_ => LaunchError.NotReady)
+      _     <- ready.map(_.get().toInt) match
+        case Some(1) => ZIO.unit
+        case Some(0) => ZIO.fail(LaunchError.StartFailed)
+        case _       => ZIO.fail(LaunchError.NotReady)
+    yield control
+
+  private def stop(
+      process: Process,
+      listener: ServerSocketChannel,
+      accepted: AtomicReference[Option[SocketChannel]],
+      status: Ref[Option[StatusReader]],
+  ): UIO[Unit] =
+    close(listener) *> ZIO.succeed(accepted.get()).flatMap { channel =>
+      ZIO.foreachDiscard(channel) { control =>
+        // EOF tells the in-group watcher to stop the group. Give a reported status time to reach its reader.
+        ZIO.attemptBlocking(control.shutdownOutput()).ignore *>
+          status.get.flatMap(ZIO.foreachDiscard(_)(fiber => bounded(fiber.await).unit)) *>
+          close(control)
+      }
+    } *> retire(process)
+
+  private def bounded[A](wait: UIO[A]): UIO[Option[A]] =
+    wait.asSome.interruptible.raceFirst(ZIO.sleep(1.second).as(None).interruptible)
 
   private def blocking[A](error: LaunchError)(value: => A): IO[LaunchError, A] =
     ZIO.attemptBlocking(value).mapError(_ => error)
@@ -90,15 +118,13 @@ object SystemPerlProcessGroup:
   private def close(resource: AutoCloseable): UIO[Unit] =
     ZIO.attemptBlocking(resource.close()).ignore
 
-  private def abortStartup(process: Process): UIO[Unit] =
-    awaitSupervisor(process).interruptible.timeout(1.second).flatMap {
-      case Some(_) => ZIO.unit
-      case None    => ZIO.attemptBlocking(process.destroyForcibly()).ignore
-    }
-
   private def retire(process: Process): UIO[Unit] =
-    awaitSupervisor(process) *> close(process.getOutputStream) *> close(process.getInputStream) *>
-      close(process.getErrorStream)
+    bounded(awaitSupervisor(process)).flatMap {
+      case Some(_) => ZIO.unit
+      case None    =>
+        // The watcher owns group signaling. This fallback targets only the JVM's original supervisor handle.
+        ZIO.attemptBlocking(process.toHandle.destroyForcibly()).ignore *> bounded(awaitSupervisor(process)).unit
+    } *> close(process.getOutputStream) *> close(process.getInputStream) *> close(process.getErrorStream)
 
   // The session leader never exits on worker completion. The watcher is in that same group and cannot
   // target a recycled group ID. Only the worker and its descendants retain the agent's standard streams.
