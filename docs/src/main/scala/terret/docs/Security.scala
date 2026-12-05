@@ -12,7 +12,7 @@ object Security extends DocSpec:
   def doc = page("Security")(
     md"""
 Nothing set is `Closed`. That cap is `ReadWorkspace` only. The permissions are `ReadWorkspace`,
-`WriteWorkspace`, `RunCommands`, `Network`, and `SpawnSubagents`. A request is intersected with the cap, and the
+`WriteWorkspace`, `RunCommands`, `Network`, `SpawnSubagents`, `GitHubRead`, and `GitHubWrite`. A request is intersected with the cap, and the
 session records what was dropped. The [Ceiling](ceiling.html) page covers how the cap is applied.
 """,
     section("Sandbox")(
@@ -286,6 +286,8 @@ bare repository. Hooks and `core.sshCommand` in the workspace are not used for t
   helper.
 - The token is not placed in the session sandbox, the command arguments, a workspace file, git
   config, or a milestone.
+- A session's GitHub tools travel on its ACP connection. Terret does not open an HTTP or stdio
+  listener for them, so the sandbox has no route to the token.
 - Gh children set `GIT_CONFIG_GLOBAL` and `GIT_CONFIG_SYSTEM` to `/dev/null`.
 
 Tokens, secret-shaped keys, and email addresses are replaced with `[redacted]` before an event
@@ -423,6 +425,8 @@ session. A read-only resource capability grants no tool or passkey authority.
           Permission.RunCommands,
           Permission.Network,
           Permission.SpawnSubagents,
+          Permission.GitHubRead,
+          Permission.GitHubWrite,
         ),
       )
     },

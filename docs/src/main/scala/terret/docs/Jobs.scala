@@ -35,7 +35,7 @@ tool controls its result. See [Config](config.html#grants) for the default empty
 
 | Job | Role |
 | --- | --- |
-| `open` | Start a session on a workspace. `allow` names `ReadWorkspace`, `WriteWorkspace`, `RunCommands`, `Network`, and `SpawnSubagents`. Optional `model` must be a `[model.<name>]` key in the grok config. A grok process terret spawns is started with `--model`. An unknown name fails and lists the known keys. The result reports the chosen model. Omit `model` to keep grok's default. Optional `worktree` is a `branch` and a `base`. Terret creates the worktree and opens that directory. Optional `resume` reopens a session id already stored for this server. An unknown id is rejected. |
+| `open` | Start a session on a workspace. `allow` names `ReadWorkspace`, `WriteWorkspace`, `RunCommands`, `Network`, `SpawnSubagents`, `GitHubRead`, and `GitHubWrite`. Optional `model` must be a `[model.<name>]` key in the grok config. A grok process terret spawns is started with `--model`. An unknown name fails and lists the known keys. The result reports the chosen model. Omit `model` to keep grok's default. Optional `worktree` is a `branch` and a `base`. Terret creates the worktree and opens that directory. Optional `resume` reopens a session id already stored for this server. An unknown id is rejected. |
 | `remove_worktree` | Remove a managed linked checkout while keeping its branch. MCP only. |
 | `run` | Accept one prompt and return while the turn is running. The turn keeps going if that call is cancelled. |
 | `status` | The poll: it stays `Running` until the turn ends, and then it carries the outcome. |
@@ -145,6 +145,16 @@ read.
 - `write` creates and comments, merges when the caller names a method, and pushes with `gh_push`.
 - A missing grant is `GhDenied` and names that grant, for example `pr list needs a gh read grant in
   terret.gh`.
+
+A harness session can use the same operations with no `session` argument. Terret declares them on
+that session's ACP connection under the server name `terret-github`, and only on a same-pipe
+transport the agent advertised (`mcp/message`, or Grok's `x.ai/mcp/sdk_call`). The server id is
+unguessable, it is sent again on `session/load`, and it is revoked when the session ends. The
+session sees a tool only where `open.allow` (`GitHubRead` or `GitHubWrite`) and `terret.gh` both
+allow it. `write` still does not include `read`. Host jobs stay gated only by `terret.gh` and
+still take a session id. `gh` runs on terret's side. dsh does not declare this server. An agent
+that advertises neither same-pipe transport fails the open when the intersection is non-empty.
+There is no HTTP or stdio fallback.
 
 | Tool | Grant | Role |
 | --- | --- | --- |

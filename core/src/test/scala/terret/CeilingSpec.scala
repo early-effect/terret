@@ -14,6 +14,8 @@ object CeilingSpec extends ZIOSpecDefault:
           Permission.RunCommands,
           Permission.Network,
           Permission.SpawnSubagents,
+          Permission.GitHubRead,
+          Permission.GitHubWrite,
         ),
       )
     },

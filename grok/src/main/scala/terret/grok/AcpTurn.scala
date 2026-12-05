@@ -33,12 +33,30 @@ object AcpTurn:
       budget: CommandBudget = CommandBudget.default,
       helpers: Helpers,
       note: Event => UIO[Unit],
+      reverse: (Json, String, Json) => IO[HarnessFailure, AcpMcp.Dispatch] = skip,
   )
 
+  private val skip: (Json, String, Json) => IO[HarnessFailure, AcpMcp.Dispatch] =
+    (_, _, _) => ZIO.succeed(AcpMcp.Dispatch.Skip)
+
   def await(pipe: RpcPipe, id: Int): IO[HarnessFailure, Json] =
-    await(pipe, Json.Num(BigDecimal(id)))
+    await(pipe, Json.Num(BigDecimal(id)), skip)
+
+  def await(
+      pipe: RpcPipe,
+      id: Int,
+      reverse: (Json, String, Json) => IO[HarnessFailure, AcpMcp.Dispatch],
+  ): IO[HarnessFailure, Json] =
+    await(pipe, Json.Num(BigDecimal(id)), reverse)
 
   private[grok] def await(pipe: RpcPipe, expect: Json): IO[HarnessFailure, Json] =
+    await(pipe, expect, skip)
+
+  private def await(
+      pipe: RpcPipe,
+      expect: Json,
+      reverse: (Json, String, Json) => IO[HarnessFailure, AcpMcp.Dispatch],
+  ): IO[HarnessFailure, Json] =
     pipe.read.flatMap {
       case None       => ZIO.fail(HarnessFailure.Protocol(ProtocolFault.Incomplete))
       case Some(json) =>
@@ -46,9 +64,17 @@ object AcpTurn:
           case Wire.Ok(got, result) if Wire.sameId(got, expect)  => ZIO.succeed(result)
           case Wire.Err(got, reason) if Wire.sameId(got, expect) =>
             ZIO.fail(rejection(reason))
-          case Wire.Call(requestId, _, _) =>
-            pipe.write(Wire.fail(requestId, Wire.methodNotFound, "Method not found")) *> await(pipe, expect)
-          case _ => await(pipe, expect)
+          case Wire.Call(requestId, method, params) =>
+            reverse(requestId, method, params).flatMap {
+              case AcpMcp.Dispatch.Skip =>
+                pipe.write(Wire.fail(requestId, Wire.methodNotFound, "Method not found")) *>
+                  await(pipe, expect, reverse)
+              case AcpMcp.Dispatch.Done(result) =>
+                pipe.write(Wire.ok(requestId, result)) *> await(pipe, expect, reverse)
+              case AcpMcp.Dispatch.Fail(code, message) =>
+                pipe.write(Wire.fail(requestId, code, message)) *> await(pipe, expect, reverse)
+            }
+          case _ => await(pipe, expect, reverse)
         }
     }
 
@@ -76,6 +102,20 @@ object AcpTurn:
     HarnessFailure.Protocol(ProtocolFault.Rejected(reason))
 
   private def answer(
+      pipe: RpcPipe,
+      requestId: Json,
+      method: String,
+      params: Json,
+      scope: Scope,
+  ): IO[HarnessFailure, Chunk[Event]] =
+    scope.reverse(requestId, method, params).flatMap {
+      case AcpMcp.Dispatch.Done(result) => pipe.write(Wire.ok(requestId, result)).as(Chunk.empty)
+      case AcpMcp.Dispatch.Fail(code, message) =>
+        pipe.write(Wire.fail(requestId, code, message)).as(Chunk.empty)
+      case AcpMcp.Dispatch.Skip => answerLocal(pipe, requestId, method, params, scope)
+    }
+
+  private def answerLocal(
       pipe: RpcPipe,
       requestId: Json,
       method: String,

@@ -1,4 +1,4 @@
 package terret.permission
 
 enum Permission:
-  case ReadWorkspace, WriteWorkspace, RunCommands, Network, SpawnSubagents
+  case ReadWorkspace, WriteWorkspace, RunCommands, Network, SpawnSubagents, GitHubRead, GitHubWrite

@@ -364,6 +364,8 @@ object TerretSpec extends ZIOSpecDefault:
             Permission.RunCommands,
             Permission.Network,
             Permission.SpawnSubagents,
+            Permission.GitHubRead,
+            Permission.GitHubWrite,
           ),
           session.state == SessionState.Open,
           applied.ceiling == Ceiling.closed,

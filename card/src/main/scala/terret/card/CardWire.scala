@@ -8,7 +8,7 @@ import zio.json.*
   * decodes here. This module does not import the server.
   */
 enum CardPermission derives Schema, JsonCodec:
-  case ReadWorkspace, WriteWorkspace, RunCommands, Network, SpawnSubagents
+  case ReadWorkspace, WriteWorkspace, RunCommands, Network, SpawnSubagents, GitHubRead, GitHubWrite
 
 enum CardFault derives Schema, JsonCodec:
   case Malformed
