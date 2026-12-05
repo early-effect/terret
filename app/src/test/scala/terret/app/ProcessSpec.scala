@@ -3,20 +3,29 @@ package terret.app
 import heddle.mcp.approval.StepUp
 import heddle.mcp.protocol.{ClientRequest, Message, Methods, ProtocolVersion, RequestId, ToolName}
 import heddle.mcp.transport.Http
-import terret.mcp.{EventsKey, Opened, RunJob}
+import terret.Terret
+import terret.app.watch.Steer
+import terret.event.{Event, PlanStep, TurnOutcome}
+import terret.hooks.Hooks
+import terret.harness.{ContinuationRef, Harness, HarnessFailure, HarnessSession, SavedContinuation, SessionRequest}
+import terret.mcp.{EventsKey, Log, Opened, RunAccepted, RunJob, StatusView, WireEvent, WireOutcome, WireState}
 import terret.memory.{InMemory, Script}
 import terret.model.ModelCatalog
-import terret.permission.PermissionPolicy
+import terret.permission.{Ceiling, PermissionPolicy, SessionTools}
 import terret.proc.WritableTmp
+import terret.prompt.Prompt
+import terret.session.{SessionId, SessionIndex, SessionRow, SessionState}
 import terret.workspace.Workspace
 import zio.json.ast.Json
 import zio.json.*
 import zio.test.*
-import terret.config.{CommandBudget, CommandBudgetError}
+import terret.config.{CommandBudget, CommandBudgetError, TerretConfig}
 import zio.durationInt
-import zio.{Chunk, ConfigProvider, Exit, Scope, ZIO, ZLayer}
-import java.net.URI
+import zio.stream.ZStream
+import zio.{Chunk, ConfigProvider, Exit, Promise, Ref, Schedule, Scope, UIO, ZIO, ZLayer}
+import java.net.{InetSocketAddress, Socket, URI}
 import java.net.http.{HttpClient, HttpRequest, HttpResponse}
+import java.nio.charset.StandardCharsets.UTF_8
 import java.nio.file.{Files, Path}
 import java.nio.file.attribute.PosixFilePermissions
 import scala.jdk.CollectionConverters.*
@@ -665,6 +674,157 @@ object ProcessSpec extends ZIOSpecDefault:
         )
       }
     },
+    test("keyed MCP serves independent connections and a full export during a parked turn") {
+      ZIO.scoped {
+        val events = Chunk.fromIterable((0 until 1024).map(i => Event.Plan(Chunk(PlanStep(s"event $i ${"x" * 512}")))))
+        for
+          turn   <- RequestGate.make
+          memory <- InMemory.make(Script { (id, prompt) =>
+            if prompt.text == "park" then
+              ZStream.fromChunk(events) ++ ZStream.fromZIO(turn.park.as(Event.TurnFinished(TurnOutcome.Completed)))
+            else Script.echo.onPrompt(id, prompt)
+          })
+          dir         <- scratch("process-mcp-parked-turn")
+          port        <- recoveryPort(dir, memory)
+          parked      <- openSession(port, dir)
+          other       <- openSession(port, dir)
+          started     <- runSession(port, parked.session, "park")
+          _           <- turn.entered.await
+          full        <- exportSession(port, parked.session).forkScoped
+          listedTools <- listed(port, HttpSecret)
+          status      <- statusSession(port, parked.session)
+          latest      <- exportSession(port, parked.session, Some(1020L), Some(2))
+          opened      <- openSession(port, dir)
+          accepted    <- runSession(port, other.session, "echo")
+          exported    <- full.join
+          _           <- turn.release.succeed(())
+        yield assertTrue(
+          started == RunAccepted(parked.session, WireState.Running),
+          listedTools.exists(_.contains("status")),
+          status == StatusView(parked.session, WireState.Running),
+          latest.state == WireState.Running,
+          latest.events == events.takeRight(2).map(WireEvent.from),
+          latest.cursor == exported.cursor,
+          exported.state == WireState.Running,
+          exported.events.takeRight(events.size) == events.map(WireEvent.from),
+          exported.cursor.contains(exported.events.size.toLong - 1L),
+          opened.state == WireState.Open,
+          accepted == RunAccepted(other.session, WireState.Running),
+        )
+      }
+    },
+    test("keyed MCP cold reads bypass attach and unrelated cold runs proceed during another attach") {
+      ZIO.scoped {
+        val coldA = SessionId("cold-a")
+        val coldB = SessionId("cold-b")
+        for
+          attach      <- RequestGate.make
+          attachCalls <- Ref.make(Map.empty[SessionId, Int])
+          memory      <- InMemory.make(Script.echo)
+          harness = RecoveryHarness(
+            memory,
+            id =>
+              attachCalls.update(calls => calls.updated(id, calls.getOrElse(id, 0) + 1)) *>
+                attach.park.when(id == coldA).unit,
+          )
+          dir       <- scratch("process-mcp-cold-attach")
+          workspace <- ZIO.fromEither(Workspace.from(dir.toString))
+          index     <- SessionIndex.file(SessionFiles.file(dir))
+          _         <- ZIO.foreachDiscard(Chunk(coldA, coldB)) { id =>
+            ZIO.fromEither(ContinuationRef.from(harness.key, 1, id.value)).flatMap { ref =>
+              index.save(
+                SessionRow(id, workspace, Ceiling(Set.empty), None, SessionTools.Unset, SavedContinuation.Saved(ref))
+              )
+            }
+          }
+          port         <- recoveryPort(dir, harness)
+          loaded       <- openSession(port, dir)
+          first        <- resumeThenListOnOneConnection(port, dir, coldA.value).forkScoped
+          _            <- attach.entered.await
+          same         <- openSession(port, dir, Some(coldA.value)).forkScoped
+          coldStatus   <- statusSession(port, coldA.value)
+          coldExport   <- exportSession(port, coldB.value)
+          readAttaches <- attachCalls.get
+          tools        <- listed(port, HttpSecret)
+          loadedStatus <- statusSession(port, loaded.session)
+          loadedExport <- exportSession(port, loaded.session)
+          opened       <- openSession(port, dir)
+          unrelated    <- runSession(port, coldB.value, "independent cold prompt")
+          completed    <- completedSession(port, coldB.value)
+          pending      <- first.poll
+          _            <- attach.release.succeed(())
+          sequenced    <- first.join
+          duplicate    <- same.join
+          _            <- runSession(port, coldA.value, "next prompt after resume")
+          resumed      <- completedSession(port, coldA.value)
+          calls        <- attachCalls.get
+        yield assertTrue(
+          coldStatus == StatusView(coldA.value, WireState.Open),
+          coldExport == Log(coldB.value, Chunk.empty, None, WireState.Open),
+          readAttaches == Map(coldA -> 1),
+          tools.exists(_.contains("status")),
+          loadedStatus == StatusView(loaded.session, WireState.Open),
+          loadedExport == Log(loaded.session, Chunk.empty, None, WireState.Open),
+          opened.state == WireState.Open,
+          unrelated == RunAccepted(coldB.value, WireState.Running),
+          completed.state == WireState.Ended(WireOutcome.Completed),
+          completed.events.contains(WireEvent.Assistant("independent cold prompt")),
+          pending.isEmpty,
+          duplicate.session == coldA.value,
+          duplicate.state == WireState.Open,
+          calls == Map(coldA -> 1, coldB -> 1),
+          resumed.state == WireState.Ended(WireOutcome.Completed),
+          resumed.events.collect { case event: WireEvent.Assistant => event } ==
+            Chunk(WireEvent.Assistant("next prompt after resume")),
+        ) && sequenced
+      }
+    },
+    test("closing a bound process closes ingress before releasing the harness session") {
+      ZIO.scoped {
+        for
+          released <- RequestGate.make
+          memory   <- InMemory.make(Script.echo)
+          harness = RecoveryHarness(memory, _ => ZIO.unit, released.park)
+          dir     <- scratch("process-mcp-close")
+          owner   <- ZIO.scopeWith(_.fork)
+          port    <- owner.extend(recoveryPort(dir, harness))
+          _       <- openSession(port, dir)
+          closing <- owner.close(Exit.unit).forkScoped
+          refused <- (released.entered.await *> listed(port, HttpSecret).either).ensuring(released.release.succeed(()))
+          _       <- closing.join
+        yield assertTrue(refused.left.exists(_.isInstanceOf[java.net.ConnectException]))
+      }
+    },
+    test("steering another session proceeds while cancellation waits for a turn finalizer") {
+      ZIO.scoped {
+        for
+          parked  <- Promise.make[Nothing, Unit]
+          seen    <- Promise.make[Nothing, String]
+          cleanup <- RequestGate.make
+          memory  <- InMemory.make(Script { (id, prompt) =>
+            if prompt.text == "park" then
+              ZStream.unwrapScoped(ZIO.addFinalizer(cleanup.park) *> parked.succeed(()).as(ZStream.never))
+            else ZStream.fromZIO(seen.succeed(prompt.text)).drain ++ Script.echo.onPrompt(id, prompt)
+          })
+          terret    <- Terret.make(memory, TerretConfig.closed, Hooks.identity)
+          steer     <- Steer.make(terret, Chunk.empty)
+          dir       <- scratch("process-steer-sessions")
+          workspace <- ZIO.fromEither(Workspace.from(dir.toString))
+          first     <- terret.open(workspace)
+          other     <- terret.open(workspace)
+          _         <- terret.start(first.id, Prompt("park"))
+          _         <- parked.await
+          stopping  <- steer.cancel(first.id, "fixture").forkScoped
+          progress  <- (cleanup.entered.await *> (steer.send(other.id, "unrelated prompt", "fixture") *> seen.await)
+            .timeout(2.seconds)).ensuring(cleanup.release.succeed(()))
+          _           <- stopping.join
+          firstStatus <- terret.status(first.id)
+        yield assertTrue(
+          progress.contains("unrelated prompt"),
+          firstStatus.state == SessionState.Ended(TurnOutcome.Cancelled),
+        )
+      }
+    },
     test(
       "GitHub configuration alone opens the configured watch listener without exposing watch on the local listener"
     ) {
@@ -1136,11 +1296,13 @@ object ProcessSpec extends ZIOSpecDefault:
   ): ZIO[Any, Throwable, HttpText] =
     ZIO.scoped {
       ZIO
-        .acquireRelease(ZIO.attempt(HttpClient.newHttpClient()))(client => ZIO.attempt(client.close()).ignore)
+        .acquireRelease(ZIO.attempt(HttpClient.newHttpClient()))(client => ZIO.attemptBlocking(client.close()).ignore)
         .flatMap { client =>
-          ZIO.attemptBlocking {
+          ZIO.attemptBlockingInterrupt {
             val builder =
-              HttpRequest.newBuilder(URI.create(s"http://127.0.0.1:$port$path"))
+              HttpRequest
+                .newBuilder(URI.create(s"http://127.0.0.1:$port$path"))
+                .timeout(java.time.Duration.ofSeconds(12))
             headers.foreach((name, value) => builder.header(name, value))
             val publisher = body match
               case Some(text) => HttpRequest.BodyPublishers.ofString(text)
@@ -1166,6 +1328,160 @@ object ProcessSpec extends ZIOSpecDefault:
             )
           }
         }
+    }
+
+  private def resumeThenListOnOneConnection(
+      port: Int,
+      workspace: Path,
+      session: String,
+  ): ZIO[Scope, Throwable, TestResult] =
+    def post(message: Message, headers: (String, String)*): String =
+      val body   = message.json.toJson
+      val common = List(
+        "Host"              -> s"127.0.0.1:$port",
+        "Content-Type"      -> "application/json",
+        "Content-Length"    -> body.getBytes(UTF_8).length.toString,
+        "Accept"            -> "application/json",
+        EventsKey.Header    -> HttpSecret,
+        Http.ProtocolHeader -> ProtocolVersion.Current.value,
+      )
+      val fields = (common ++ headers).map((name, value) => s"$name: $value").mkString("\r\n")
+      s"POST /mcp HTTP/1.1\r\n$fields\r\n\r\n$body"
+
+    val request =
+      post(
+        Message.stateless(
+          toolRequestId,
+          ClientRequest.CallTool(ToolName("open"), openArguments(workspace, Some(session))),
+        ),
+        Http.MethodHeader -> Methods.CallTool,
+        Http.NameHeader   -> "open",
+      ) + post(
+        Message.stateless(RequestId.Num(2), ClientRequest.ListTools(None)),
+        Http.MethodHeader -> Methods.ListTools,
+        "Connection"      -> "close",
+      )
+    def close(socket: Socket): UIO[Unit] = ZIO.attemptBlocking(socket.close()).ignore
+
+    ZIO.acquireRelease(ZIO.attempt(new Socket()))(close).flatMap { socket =>
+      ZIO
+        .attemptBlockingCancelable {
+          socket.connect(new InetSocketAddress("127.0.0.1", port), 2000)
+          socket.setSoTimeout(12000)
+          socket.getOutputStream.write(request.getBytes(UTF_8))
+          String(socket.getInputStream.readAllBytes(), UTF_8)
+        }(close(socket))
+        .map { wire =>
+          val responses = wire.split("HTTP/1.1 200[^\\r\\n]*\\r\\n").drop(1).toList
+          responses match
+            case first :: second :: Nil =>
+              val opened = first.split("\r\n\r\n", 2).lastOption.flatMap { body =>
+                successResult[Opened](HttpText(200, body, Map.empty))
+              }
+              val tools = second.split("\r\n\r\n", 2).lastOption.flatMap(body => names(body).toOption)
+              assertTrue(
+                opened.exists(row => row.session == session && row.state == WireState.Open),
+                tools.exists(_.contains("status")),
+              )
+            case _ => assertTrue(responses.size == 2)
+        }
+    }
+  end resumeThenListOnOneConnection
+
+  private def recoveryPort(dir: Path, harness: Harness): ZIO[Scope, Throwable | ProcessError, Int] =
+    for
+      source <- keyFile(dir, "rw-------")
+      root   <- ZIO.fromEither(Workspace.from(dir.toString)).mapError(error => new AssertionError(error))
+      config = ProcessConfig.local.copy(
+        listen = Listen.Http("127.0.0.1", 0),
+        root = Some(root),
+        grokConfig = dir.resolve("grok.toml"),
+        subscriptions = dir.resolve("subscriptions.json"),
+        state = Some(dir),
+        key = Some(source),
+      )
+      server <- Process.bind(config, harness).provideSome[Scope](ZLayer.succeed(ModelCatalog.empty))
+      port   <- server.port
+    yield port
+
+  private final case class RequestGate(entered: Promise[Nothing, Unit], release: Promise[Nothing, Unit]):
+    def park: UIO[Unit] = entered.succeed(()) *> release.await
+
+  private object RequestGate:
+    def make: ZIO[Scope, Nothing, RequestGate] =
+      ZIO.acquireRelease(Promise.make[Nothing, Unit].zipWith(Promise.make[Nothing, Unit])(RequestGate.apply))(
+        _.release.succeed(()).unit
+      )
+
+  private final class RecoveryHarness(
+      memory: InMemory,
+      beforeAttach: SessionId => UIO[Unit],
+      releaseSession: UIO[Unit] = ZIO.unit,
+  ) extends Harness:
+    export memory.{capabilities, key}
+
+    def open(id: SessionId, request: SessionRequest): ZIO[Scope, HarnessFailure, HarnessSession] =
+      memory.open(id, request).tap(_ => ZIO.addFinalizer(releaseSession))
+
+    override def attach(
+        id: SessionId,
+        request: SessionRequest,
+        ref: ContinuationRef,
+    ): ZIO[Scope, HarnessFailure, HarnessSession] =
+      beforeAttach(id) *> memory.attach(id, request, ref)
+  end RecoveryHarness
+
+  private def openArguments(workspace: Path, resume: Option[String]): Json.Obj =
+    Json.Obj(
+      Chunk("workspace" -> Json.Str(workspace.toString), "allow" -> Json.Arr()) ++ resume.map(id =>
+        "resume" -> Json.Str(id)
+      )
+    )
+
+  private def openSession(port: Int, workspace: Path, resume: Option[String] = None): ZIO[Any, Throwable, Opened] =
+    job[Opened](port, ToolName("open"), openArguments(workspace, resume))
+
+  private def statusSession(port: Int, session: String): ZIO[Any, Throwable, StatusView] =
+    job[StatusView](port, ToolName("status"), Json.Obj("session" -> Json.Str(session)))
+
+  private def runArguments(session: String, prompt: String): Json.Obj =
+    Json.Obj("session" -> Json.Str(session), "prompt" -> Json.Str(prompt))
+
+  private def runSession(port: Int, session: String, prompt: String): ZIO[Any, Throwable, RunAccepted] =
+    job[RunAccepted](port, ToolName("run"), runArguments(session, prompt))
+
+  private def completedSession(port: Int, session: String): ZIO[Any, Throwable, Log] =
+    exportSession(port, session)
+      .repeat(Schedule.spaced(20.millis).whileInput[Log](log => !isEnded(log.state)))
+      .timeoutFail(new AssertionError("cold turn did not finish"))(5.seconds)
+      .flatMap(_ => exportSession(port, session))
+
+  private def isEnded(state: WireState): Boolean = state match
+    case WireState.Ended(_)                 => true
+    case WireState.Open | WireState.Running => false
+
+  private def exportSession(
+      port: Int,
+      session: String,
+      after: Option[Long] = None,
+      latest: Option[Int] = None,
+  ): ZIO[Any, Throwable, Log] =
+    val fields = Chunk("session" -> Json.Str(session)) ++
+      after.map(n => "after" -> Json.Num(n)) ++ latest.map(n => "latest" -> Json.Num(n))
+    job[Log](port, ToolName("export"), Json.Obj(fields))
+
+  private def successResult[A: JsonDecoder](reply: HttpText): Option[A] =
+    for
+      result <- toolResult(reply) if reply.status == 200 && !result.get("isError").contains(Json.Bool(true))
+      data   <- result.get("structuredContent")
+      value  <- data.as[A].toOption
+    yield value
+
+  private def job[A: JsonDecoder](port: Int, tool: ToolName, args: Json.Obj): ZIO[Any, Throwable, A] =
+    callTool(port, tool, args, Some(HttpSecret)).flatMap { reply =>
+      ZIO
+        .fromOption(successResult[A](reply))
+        .orElseFail(new AssertionError(s"${tool.value} produced no success result (HTTP ${reply.status})"))
     }
 
   private val HttpSecret  = "terret-http-key"
@@ -1214,31 +1530,22 @@ object ProcessSpec extends ZIOSpecDefault:
       case Message.Result(`toolRequestId`, result) => result
     }
 
-  private def listed(
-      port: Int,
-      key: String,
-  ): ZIO[Any, Throwable, Either[String, Set[String]]] =
-    ZIO.scoped:
-      ZIO
-        .acquireRelease(ZIO.attempt(HttpClient.newHttpClient()))(client => ZIO.attempt(client.close()).ignore)
-        .flatMap: client =>
-          ZIO.attemptBlocking:
-            val tool =
-              Message.stateless(RequestId.Num(1), ClientRequest.ListTools(None))
-            val request = HttpRequest
-              .newBuilder(URI.create(s"http://127.0.0.1:$port/mcp"))
-              .header("Content-Type", "application/json")
-              .header("Accept", "application/json")
-              .header(EventsKey.Header, key)
-              .header(Http.ProtocolHeader, ProtocolVersion.Current.value)
-              .header(Http.MethodHeader, Methods.ListTools)
-              .POST(HttpRequest.BodyPublishers.ofString(tool.json.toJson))
-              .build()
-            val response =
-              client.send(request, HttpResponse.BodyHandlers.ofString())
-            val body = Option(response.body()).getOrElse("")
-            if response.statusCode() != 200 then Left(body)
-            else names(body)
+  private def listed(port: Int, key: String): ZIO[Any, Throwable, Either[String, Set[String]]] =
+    val request = Message.stateless(toolRequestId, ClientRequest.ListTools(None))
+    exchange(
+      port,
+      "POST",
+      "/mcp",
+      Some(request.json.toJson),
+      "Content-Type"      -> "application/json",
+      "Accept"            -> "application/json",
+      EventsKey.Header    -> key,
+      Http.ProtocolHeader -> ProtocolVersion.Current.value,
+      Http.MethodHeader   -> Methods.ListTools,
+    ).map { response =>
+      if response.status == 200 then names(response.body)
+      else Left(response.body)
+    }
 
   private def names(body: String): Either[String, Set[String]] =
     for

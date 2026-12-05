@@ -6,7 +6,7 @@ import terret.event.Event
 import terret.harness.HarnessFailure
 import terret.permission.{Ceiling, SessionTools}
 import terret.prompt.Prompt
-import terret.session.{Session, SessionId, SessionState}
+import terret.session.{Session, SessionId, SessionIndexError, SessionState}
 import terret.workspace.Workspace
 import zio.{Chunk, Clock, IO, Ref, Scope, Semaphore, UIO, URIO, ZIO}
 
@@ -36,6 +36,8 @@ enum SteerError:
   case Mcp(detail: String)
   case Model(name: String, known: Chunk[String])
   case Models
+  case Sessions(error: SessionIndexError)
+  case Closed
   case Harness(failure: HarnessFailure)
 
 /** Queues a prompt while a turn is running, and starts it when that turn ends. Stop and send cancels the running turn
@@ -56,14 +58,15 @@ object Steer:
 
   def make(terret: Terret, roots: Chunk[Workspace]): URIO[Scope, Steer] =
     for
-      scope <- ZIO.scope
-      lanes <- Ref.make(Map.empty[SessionId, Steer.Lane])
-      armed <- Ref.make(Set.empty[SessionId])
-      lock  <- Semaphore.make(1)
-    yield SteerLive(terret, roots, scope, lanes, armed, lock)
+      scope  <- ZIO.scope
+      lanes  <- Ref.make(Map.empty[SessionId, Steer.Lane])
+      armed  <- Ref.make(Set.empty[SessionId])
+      access <- Ref.make(Map.empty[SessionId, Steer.Access])
+    yield SteerLive(terret, roots, scope, lanes, armed, access)
 
   private[watch] final case class Item(id: String, text: String, actor: String)
   private[watch] final case class Lane(queue: Chunk[Item], next: Long)
+  private[watch] final case class Access(serial: Semaphore, users: Int)
 
   private[watch] object Lane:
     val empty: Lane = Lane(Chunk.empty, 1L)
@@ -75,7 +78,7 @@ private final class SteerLive(
     scope: Scope,
     lanes: Ref[Map[SessionId, Steer.Lane]],
     armed: Ref[Set[SessionId]],
-    lock: Semaphore,
+    access: Ref[Map[SessionId, Steer.Access]],
 ) extends Steer:
 
   def send(id: SessionId, text: String, actor: String): IO[SteerError, Unit] =
@@ -203,13 +206,26 @@ private final class SteerLive(
     }
 
   private def exclusive[A](id: SessionId)(use: Steer.Lane => IO[SteerError, (Steer.Lane, A)]): IO[SteerError, A] =
-    lock.withPermit {
-      lanes.get.map(_.getOrElse(id, Steer.Lane.empty)).flatMap { lane =>
-        use(lane).flatMap { (next, value) =>
-          lanes.update(_.updated(id, next)).as(value)
+    ZIO.scoped {
+      ZIO.acquireRelease(reserve(id))(_ => release(id)).flatMap { serial =>
+        serial.withPermit {
+          lanes.get.map(_.getOrElse(id, Steer.Lane.empty)).flatMap { lane =>
+            use(lane).flatMap { (next, value) => lanes.update(_.updated(id, next)).as(value) }
+          }
         }
       }
     }
+
+  private def reserve(id: SessionId): UIO[Semaphore] =
+    Semaphore.make(1).flatMap { fresh =>
+      access.modify { entries =>
+        val entry = entries.get(id).fold(Steer.Access(fresh, 1))(found => found.copy(users = found.users + 1))
+        (entry.serial, entries.updated(id, entry))
+      }
+    }
+
+  private def release(id: SessionId): UIO[Unit] =
+    access.update(_.updatedWith(id)(_.filter(_.users > 1).map(found => found.copy(users = found.users - 1))))
 
   private def arm(id: SessionId): UIO[Unit] =
     armed
@@ -223,10 +239,13 @@ private final class SteerLive(
             .follow(id, None)
             .foreach { entry =>
               entry.event match
+                // The journal publishes this after Terret clears the active turn and releases its resources.
                 case Event.TurnFinished(_) => pump(id).ignore
                 case _                     => ZIO.unit
             }
             .ignore
+            .ensuring(armed.update(_ - id))
+            .interruptible
             .forkIn(scope)
             .unit
       }
@@ -242,5 +261,6 @@ private final class SteerLive(
       case TerretError.Harness(failure)          => SteerError.Harness(failure)
       case TerretError.Worktree(_)               => SteerError.Workspace(WatchPathError.Invalid)
       case TerretError.BadResume                 => SteerError.Harness(HarnessFailure.BadResume)
-      case TerretError.Sessions(error)           => SteerError.Harness(HarnessFailure.Sessions(error))
+      case TerretError.Sessions(error)           => SteerError.Sessions(error)
+      case TerretError.Closed                    => SteerError.Closed
 end SteerLive

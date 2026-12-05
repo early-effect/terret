@@ -76,7 +76,7 @@ object GrokModelsSpec extends ZIOSpecDefault:
             "max_retries = 'synthetic-rejected-integer'\ntemperature = 'synthetic-rejected-decimal'\n"
           _       <- ZIO.attemptBlocking(Files.writeString(path, config)).orDie
           catalog <- GrokModels.read(path).known.either
-          launch  <- GrokHome.live(path, state).open(GrokHome.History.Fresh).either
+          launch  <- GrokHome.live(path, state).reserve.either
         yield assertTrue(
           catalog == Left(CatalogError.Malformed(path.toString, CatalogDiagnostic.InvalidSettings)),
           launch == Left(
@@ -125,9 +125,7 @@ object GrokModelsSpec extends ZIOSpecDefault:
             ZIO.attemptBlocking(Files.writeString(path, input)).orDie *> GrokModels.read(path).known.either
           }
         yield assertTrue(
-          errors == separators.map(_ =>
-            Left(CatalogError.Malformed(path.toString, CatalogDiagnostic.ReservedDelimiter))
-          )
+          errors == separators.map(_ => Left(CatalogError.Malformed(path.toString, CatalogDiagnostic.InvalidSyntax)))
         )
       }
     },

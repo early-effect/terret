@@ -2,664 +2,595 @@ package terret.grok
 
 import terret.config.CommandBudget
 import terret.event.{Event, ToolName, TurnOutcome}
-import terret.harness.{Harness, HarnessFailure, ProtocolFault, SetupPhase}
-import terret.milestone.MilestoneSink
-import terret.transcript.JournalBound
+import terret.harness.*
 import terret.model.ModelKey
 import terret.permission.{Ceiling, PermissionPolicy, SessionTools}
 import terret.prompt.Prompt
-import terret.session.{SessionId, SessionRow}
-import terret.transcript.{Entry, Journal, Page, Retain, Transcript}
+import terret.session.{CheckpointReceipt, SessionId, TurnRef}
+import terret.transcript.Retain
 import terret.workspace.Workspace
 import zio.json.ast.Json
-import zio.stream.{Take, ZStream}
-import zio.{
-  Chunk,
-  ExecutionStrategy,
-  Exit,
-  IO,
-  Promise,
-  Queue,
-  Random,
-  Ref,
-  Scope,
-  Semaphore,
-  UIO,
-  ZIO,
-  ZLayer,
-  durationInt,
-}
+import zio.stream.ZStream
+import zio.{Chunk, ExecutionStrategy, Exit, IO, Promise, Random, Ref, Scope, Semaphore, UIO, ZIO, ZLayer, durationInt}
 
 import java.nio.file.Path
-import java.util.UUID
+import scala.collection.immutable.Queue
 
 final class GrokHarness private (
     config: GrokConfig,
     spawner: Spawner,
     acp: AcpOpen,
-    lifetime: Scope.Closeable,
-    sessions: Ref[Option[Map[SessionId, GrokHarness.Slot]]],
-    stopped: Promise[Nothing, Unit],
-    registration: Semaphore,
-    journal: Journal,
-    journalBound: JournalBound,
-    writeRoots: Chunk[Workspace],
-    mcp: McpPolicy,
-    catalog: McpCatalog,
-    hosts: HostAllowlist,
-    readRoots: Chunk[Workspace],
-    files: FileRoots,
+    settings: GrokHarness.Settings,
     sandboxes: SessionSandboxes,
-    budget: CommandBudget,
     homes: GrokHome,
 ) extends Harness:
+  import GrokHarness.*
+  import GrokContinuation.{Context, Delivery}
 
-  def open(
-      workspace: Workspace,
-      ceiling: Ceiling,
-      policy: PermissionPolicy,
-      model: Option[ModelKey] = None,
-      tools: SessionTools = SessionTools.Unset,
-  ): IO[HarnessFailure, SessionId] =
-    val chosen = grantsOf(tools)
-    config.transport match
-      case GrokTransport.Cli => openCli(workspace, ceiling, policy, model, chosen)
-      case _                 => openAcp(workspace, ceiling, policy, model, chosen)
+  val key: HarnessKey = GrokContinuation.key
 
-  def prompt(id: SessionId, prompt: Prompt): ZStream[Any, HarnessFailure, Event] =
-    ZStream.unwrap(require(id).map(slot => watched(id, slot, prompt)))
-
-  def resume(id: SessionId): ZStream[Any, HarnessFailure, Event] =
-    ZStream.fromZIO {
-      require(id).flatMap { slot =>
-        config.transport match
-          case GrokTransport.Cli                                   => journal.events(id)
-          case GrokTransport.AcpStdio | GrokTransport.AcpWebSocket =>
-            inSession(slot.workers) {
-              slot.serial.withPermit {
-                require(id) *> replay(id, slot).ensuring(armIdle(slot)) *> journal.events(id)
-              }
-            }
-      }
-    }.flattenChunks
-
-  def transcript(id: SessionId): IO[HarnessFailure, Transcript] =
-    require(id) *> journal.events(id).map(Transcript(id, _))
-
-  def markTurn(id: SessionId, turn: Long): UIO[Unit] =
-    journal.mark(id, turn)
-
-  def follow(id: SessionId, after: Option[Long]): ZStream[Any, HarnessFailure, Entry] =
-    ZStream.unwrap(require(id).as(journal.follow(id, after)))
-
-  def page(id: SessionId, after: Option[Long]): IO[HarnessFailure, Page] =
-    require(id) *> journal.page(id, after).flatMap {
-      case Some(found) => ZIO.succeed(found)
-      case None        => ZIO.fail(HarnessFailure.UnknownSession(id))
-    }
-
-  def note(id: SessionId, event: Event): UIO[Unit] =
-    journal.append(id, event)
-
-  def cancel(id: SessionId): IO[HarnessFailure, Unit] =
-    require(id).flatMap(requestCancel)
-
-  /** The confinement a running helper was given. Empty when that call is not a live helper. */
-  private[grok] def helperSeat(id: SessionId, callId: String): UIO[Option[Confinement]] =
-    lookup(id).flatMap {
-      case Some(slot) => slot.helpers.seat(callId)
-      case None       => ZIO.none
-    }
-
-  override def checkRetirement(id: SessionId): ZIO[Scope, HarnessFailure, Unit] =
-    lookup(id).flatMap { slot =>
-      ZIO.foreachDiscard(slot)(
-        _.terminals.reserveRetirement.mapError(_ => HarnessFailure.Protocol(ProtocolFault.Refused))
+  val capabilities: HarnessCapabilities = config.transport match
+    case GrokTransport.Cli =>
+      HarnessCapabilities(
+        ExecutionSupport.Restricted,
+        ModelSelection.Selectable,
+        ToolSelection.Selectable,
+        ContinuationSupport.Durable,
+        ReplaySupport.RetainedOnly,
       )
+    case GrokTransport.AcpStdio =>
+      HarnessCapabilities(
+        ExecutionSupport.Restricted,
+        ModelSelection.Selectable,
+        ToolSelection.Selectable,
+        ContinuationSupport.Durable,
+        ReplaySupport.Provider,
+      )
+    case GrokTransport.AcpWebSocket =>
+      HarnessCapabilities(
+        ExecutionSupport.TrustedOnly,
+        ModelSelection.DefaultOnly,
+        ToolSelection.DefaultsOnly,
+        ContinuationSupport.Durable,
+        ReplaySupport.Provider,
+      )
+
+  def open(id: SessionId, requested: SessionRequest): ZIO[Scope, HarnessFailure, Session] =
+    val request = effective(requested)
+    validate(request) *> admission {
+      config.transport match
+        case GrokTransport.Cli =>
+          for
+            history <- withHomeDiagnostic(homes.reserve)
+            remote  <- Random.nextUUID.map(GrokSessionId.generated)
+            session <- sessionOf(
+              id,
+              request,
+              GrokContinuation(remote, Context.Cli(history.history), Delivery.Unsent),
+              Some(history),
+            )
+          yield session
+        case GrokTransport.AcpStdio =>
+          withHomeDiagnostic(homes.reserve).flatMap { history =>
+            openAcp(id, request, Context.Stdio(history.history), Some(history))
+          }
+        case GrokTransport.AcpWebSocket =>
+          socketContext.flatMap(context => openAcp(id, request, context, None))
     }
 
-  def retire(id: SessionId): UIO[Unit] =
-    registration.withPermit {
-      sessions.modify(rows => (rows.flatMap(_.get(id)), rows.map(_.removed(id)))).flatMap { slot =>
-        ZIO.foreachDiscard(slot) { held =>
-          (requestCancel(held) *> held.helpers.cancel *> held.terminals.retireExited)
-            .ensuring(held.lifetime.close(Exit.unit))
+  override def attach(
+      id: SessionId,
+      requested: SessionRequest,
+      ref: ContinuationRef,
+  ): ZIO[Scope, HarnessFailure, Session] =
+    val request = effective(requested)
+    for
+      _       <- validate(request)
+      prior   <- ZIO.fromEither(GrokContinuation.decode(ref, config))
+      session <- admission(sessionOf(id, request, prior, None))
+    yield session
+
+  private def admission[A](open: ZIO[Scope, HarnessFailure, A]): ZIO[Scope, HarnessFailure, A] =
+    ZIO.uninterruptibleMask { restore =>
+      ZIO.scopeWith(_.forkWith(ExecutionStrategy.Sequential)).flatMap { child =>
+        restore(child.extend(open)).onExit {
+          case Exit.Success(_) => ZIO.unit
+          case failed          => child.close(failed)
         }
-      } *> journal.retire(id)
-    }.uninterruptible
-
-  def close: UIO[Unit] =
-    sessions
-      .getAndSet(None)
-      .flatMap {
-        case None       => stopped.await
-        case Some(rows) =>
-          ZIO
-            .foreachDiscard(rows.values)(slot => requestCancel(slot) *> slot.helpers.cancel)
-            .ensuring(lifetime.close(Exit.unit))
-            .ensuring(registration.withPermit(ZIO.unit))
-            .ensuring(stopped.succeed(()))
       }
-      .uninterruptible
+    }
 
-  override def grokHistory(id: SessionId): UIO[Option[UUID]] =
-    lookup(id).map(_.flatMap(_.history))
+  private def effective(request: SessionRequest): SessionRequest = request.policy match
+    case PermissionPolicy.Inherit if request.ceiling != Ceiling.all =>
+      request.copy(policy = PermissionPolicy.Clamp(request.ceiling))
+    case PermissionPolicy.Inherit | PermissionPolicy.Closed | PermissionPolicy.Clamp(_) => request
 
-  private def prepareHome(history: GrokHome.History): ZIO[Scope, HarnessFailure, Option[GrokHome.Prepared]] =
-    config.transport match
-      case GrokTransport.AcpWebSocket                 => ZIO.none
-      case GrokTransport.Cli | GrokTransport.AcpStdio =>
-        homes
-          .open(history)
-          .tapError { error =>
-            val diagnostic = error match
-              case GrokHomeError.SourceMalformed(found) => found.message
-              case GrokHomeError.SourceUnreadable | GrokHomeError.HomeUnavailable | GrokHomeError.HistoryUnavailable =>
-                error.productPrefix
-            ZIO.logWarning(s"Grok home preparation failed: $diagnostic")
-          }
-          .mapBoth(
-            {
-              case GrokHomeError.HistoryUnavailable => HarnessFailure.BadResume
-              case GrokHomeError.SourceMalformed(_) => HarnessFailure.Protocol(ProtocolFault.Malformed)
-              case GrokHomeError.SourceUnreadable | GrokHomeError.HomeUnavailable =>
-                HarnessFailure.Protocol(ProtocolFault.Incomplete)
-            },
-            Some(_),
-          )
+  private def validate(request: SessionRequest): IO[HarnessFailure, Unit] =
+    val grants      = mcpFor(request.tools).grants
+    val enforceable = config.transport match
+      case GrokTransport.Cli =>
+        grants.isEmpty && (request.policy != PermissionPolicy.Inherit || request.tools == SessionTools.Unset)
+      case GrokTransport.AcpStdio     => config.approval != GrokApproval.Always || grants.forall(_.tools.isEmpty)
+      case GrokTransport.AcpWebSocket => grants.isEmpty
+    request.validate(capabilities) *> ZIO
+      .fail(HarnessFailure.Unsupported(HarnessFeature.ToolSelection))
+      .unless(enforceable)
+      .unit
 
-  private def requestCancel(slot: GrokHarness.Slot): UIO[Unit] =
-    slot.operations.get.flatMap { pending =>
-      ZIO.foreachDiscard(pending.headOption)(op => op.cancelled.set(true) *> op.stop.succeed(()))
-    }.uninterruptible
+  private def mcpFor(tools: SessionTools): McpPolicy = tools match
+    case SessionTools.Unset          => settings.mcp
+    case SessionTools.Chosen(grants) => McpPolicy(grants.map(grant => McpGrant(grant.server, grant.tools)))
 
-  private def openCli(
-      workspace: Workspace,
-      ceiling: Ceiling,
-      policy: PermissionPolicy,
-      model: Option[ModelKey],
-      grants: McpPolicy,
-  ): IO[HarnessFailure, SessionId] =
-    sessionScope { scopes =>
-      for
-        uuid <- Random.nextUUID
-        id   <- ZIO
-          .fromEither(SessionId.from(uuid.toString))
-          .mapError(_ => HarnessFailure.Protocol(ProtocolFault.Incomplete))
-        home <- ZIO.scoped(prepareHome(GrokHome.History.Fresh))
-        row = SessionRow(id, workspace, ceiling, model, SessionTools.Unset, home.map(_.history))
-        network <- hosts.load
-        slot    <- makeSlot(scopes, row, policy, grants, GrokHarness.CliStart.Fresh, network)
-      yield slot
-    }(slot => publish(slot.grok, slot).as(slot.grok))
+  private def socketContext: IO[HarnessFailure, Context.Socket] =
+    ZIO
+      .fromOption(config.bind)
+      .catchAll(_ => AcpOpen.noBinding)
+      .map(bind => Context.Socket(bind.host, bind.port))
 
   private def openAcp(
-      workspace: Workspace,
-      ceiling: Ceiling,
-      policy: PermissionPolicy,
-      model: Option[ModelKey],
-      grants: McpPolicy,
-  ): IO[HarnessFailure, SessionId] =
-    sessionScope { scopes =>
-      for
-        generationScope <- scopes.resources.fork
-        servers         <- serversFor(workspace, grants)
-        network         <- hosts.load
-        home            <- generationScope.extend(prepareHome(GrokHome.History.Fresh))
-        pipe            <- generationScope.extend(acp.open(workspace, policy, ceiling, grants, network, model, home))
-        result          <- handshake(pipe, workspace, servers)
-        id              <- ZIO.fromEither(AcpEvents.sessionId(result)).mapError(HarnessFailure.Protocol(_))
-        row = SessionRow(id, workspace, ceiling, model, SessionTools.Unset, home.map(_.history))
-        slot       <- makeSlot(scopes, row, policy, grants, GrokHarness.CliStart.Fresh, network)
-        generation <- makeGeneration(generationScope, pipe, servers)
-        _          <- slot.acp.set(GrokHarness.AcpState.Ready(generation))
-        _          <- armIdle(slot)
-      yield slot
-    }(slot => publish(slot.grok, slot).as(slot.grok))
-
-  override def attach(row: SessionRow, policy: PermissionPolicy): IO[HarnessFailure, Unit] =
-    lookup(row.session).flatMap {
-      case Some(_) => ZIO.unit
-      case None    =>
-        sessionScope { scopes =>
-          for
-            _ <- config.transport match
-              case GrokTransport.AcpWebSocket                 => ZIO.unit
-              case GrokTransport.Cli | GrokTransport.AcpStdio =>
-                ZIO.fail(HarnessFailure.BadResume).when(row.grokHistory.isEmpty).unit
-            network <- hosts.load
-            slot    <- makeSlot(scopes, row, policy, grantsOf(row.tools), GrokHarness.CliStart.Resume, network)
-          yield slot
-        } { slot =>
-          register(row.session, slot).flatMap(won => slot.lifetime.close(Exit.unit).unless(won).unit)
-        }
-    }
-
-  private def makeSlot(
-      scopes: GrokHarness.SessionScopes,
-      row: SessionRow,
-      policy: PermissionPolicy,
-      grants: McpPolicy,
-      start: GrokHarness.CliStart,
-      network: NetworkPolicy,
-  ): IO[HarnessFailure, GrokHarness.Slot] =
+      id: SessionId,
+      request: SessionRequest,
+      context: Context,
+      reservation: Option[GrokHome.Reservation],
+  ): ZIO[Scope, HarnessFailure, Session] =
     for
-      bound      <- bindSession(scopes.resources)
-      helpers    <- Helpers.make
-      names      <- Ref.make(Map.empty[String, ToolName])
-      refusals   <- Ref.make(Map.empty[String, String])
-      printed    <- Ref.make(Map.empty[String, String])
-      cliStart   <- Ref.make(start)
-      serial     <- Semaphore.make(1)
-      acpState   <- Ref.make[GrokHarness.AcpState](GrokHarness.AcpState.Dormant)
-      operations <- Ref.make(List.empty[GrokHarness.Operation])
-    yield GrokHarness.Slot(
-      row.workspace,
-      row.allow,
-      policy,
-      names,
-      refusals,
-      printed,
-      bound,
-      helpers,
-      row.session,
-      scopes,
-      serial,
-      row.grokHistory,
-      cliStart,
-      acpState,
-      operations,
-      network,
-      row.model,
-      grants,
-    )
+      runtime  <- runtimeOf(request, Delivery.Unsent)
+      lifetime <- runtime.resources.fork
+      opened   <- lifetime.extend(createRemote(request, runtime, lifetime, context, reservation.map(_.history)))
+      (generation, remote, ref) = opened
+      identity <- Ref.make(remote)
+      _        <- runtime.acp.set(AcpState.Ready(generation))
+      session = Session(id, request, identity, ref, reservation, runtime)
+      _ <- session.armIdle
+    yield session
 
-  private def publish(id: SessionId, slot: GrokHarness.Slot): IO[HarnessFailure, Unit] =
-    register(id, slot).flatMap(won => ZIO.fail(HarnessFailure.Protocol(ProtocolFault.Incomplete)).unless(won).unit)
+  private def createRemote(
+      request: SessionRequest,
+      runtime: Runtime,
+      lifetime: Scope.Closeable,
+      context: Context,
+      history: Option[java.util.UUID],
+  ): ZIO[Scope, HarnessFailure, (Generation, GrokContinuation, ContinuationRef)] =
+    for
+      servers <- serversFor(request.workspace, runtime.grants)
+      home    <- prepareHome(history)
+      pipe    <- connect(request, runtime, home)
+      _       <- initialize(pipe)
+      result  <- AcpTurn.setup(SetupPhase.OpenSession) {
+        pipe.write(Wire.request(2, "session/new", AcpOpen.sessionNew(config, request.workspace, servers))) *> AcpTurn
+          .await(pipe, 2)
+      }
+      remote <- ZIO.fromEither(AcpEvents.sessionId(result)).mapError(HarnessFailure.Protocol(_))
+      initial = context match
+        case Context.Cli(_) | Context.Stdio(_) => Delivery.Unsent
+        case Context.Socket(_, _)              => Delivery.MayHaveSent
+      continuation = GrokContinuation(remote, context, initial)
+      ref        <- ZIO.fromEither(continuation.ref)
+      generation <- generationOf(lifetime, pipe, servers)
+    yield (generation, continuation, ref)
 
-  private def register(id: SessionId, slot: GrokHarness.Slot): IO[HarnessFailure, Boolean] =
-    registration.withPermit {
-      journal.open(id) *> sessions
-        .modify {
-          case None                            => (Left(HarnessFailure.Cancelled), None)
-          case Some(rows) if rows.contains(id) => (Right(false), Some(rows))
-          case Some(rows)                      => (Right(true), Some(rows.updated(id, slot)))
-        }
-        .flatMap(ZIO.fromEither)
-    }
+  private def sessionOf(
+      id: SessionId,
+      request: SessionRequest,
+      prior: GrokContinuation,
+      reservation: Option[GrokHome.Reservation],
+  ): ZIO[Scope, HarnessFailure, Session] =
+    for
+      ref      <- ZIO.fromEither(prior.ref)
+      runtime  <- runtimeOf(request, prior.delivery)
+      identity <- Ref.make(prior)
+    yield Session(id, request, identity, ref, reservation, runtime)
+
+  private def runtimeOf(request: SessionRequest, initial: Delivery): ZIO[Scope, HarnessFailure, Runtime] =
+    for
+      resources <- ZIO.scopeWith(_.forkWith(ExecutionStrategy.Sequential))
+      workers   <- ZIO.scopeWith(_.fork)
+      bound     <- resources.extend(sandboxes.open).mapError(_ => incomplete)
+      _         <- resources.addFinalizer {
+        ZIO.ifZIO(bound.terminals.hasUnconfirmedExit)(bound.terminals.shutdown, bound.terminals.retireExited)
+      }
+      helpers  <- Helpers.make
+      network  <- settings.hosts.load
+      serial   <- Semaphore.make(1)
+      state    <- Ref.make[AcpState](AcpState.Dormant)
+      delivery <- Ref.make(initial)
+    yield Runtime(resources, workers, bound, helpers, network, mcpFor(request.tools), serial, state, delivery)
+
+  private def prepareHome(history: Option[java.util.UUID]): ZIO[Scope, HarnessFailure, Option[GrokHome.Prepared]] =
+    ZIO.foreach(history)(id => withHomeDiagnostic(homes.open(id)))
+
+  private def connect(request: SessionRequest, runtime: Runtime, home: Option[GrokHome.Prepared]) =
+    acp.open(request.workspace, request.policy, request.ceiling, runtime.grants, runtime.network, request.model, home)
 
   private def serversFor(workspace: Workspace, grants: McpPolicy): IO[HarnessFailure, Chunk[McpServer]] =
-    catalog.load(workspace).map(grants.granted).mapError(_ => HarnessFailure.Protocol(ProtocolFault.Malformed))
+    settings.catalog.load(workspace).map(grants.granted).mapError(_ => HarnessFailure.Protocol(ProtocolFault.Malformed))
 
   private def initialize(pipe: RpcPipe): IO[HarnessFailure, Unit] =
     AcpTurn.setup(SetupPhase.Handshake) {
       pipe.write(Wire.request(1, "initialize", AcpOpen.initialize)) *> AcpTurn.await(pipe, 1).unit
     }
 
-  private def handshake(pipe: RpcPipe, workspace: Workspace, servers: Chunk[McpServer]): IO[HarnessFailure, Json] =
-    initialize(pipe) *> AcpTurn.setup(SetupPhase.OpenSession) {
-      pipe
-        .write(Wire.request(2, "session/new", AcpOpen.sessionNew(config, workspace, servers))) *> AcpTurn.await(pipe, 2)
-    }
+  private def generationOf(lifetime: Scope.Closeable, pipe: RpcPipe, servers: Chunk[McpServer]): UIO[Generation] =
+    for
+      nextId  <- Ref.make(3)
+      initial <- Signals.make
+      signals <- Ref.make(initial)
+    yield Generation(lifetime, pipe, servers, nextId, signals)
 
-  private def watched(id: SessionId, slot: GrokHarness.Slot, prompt: Prompt): ZStream[Any, HarnessFailure, Event] =
-    ZStream.unwrapScoped {
+  final class Session private[GrokHarness] (
+      id: SessionId,
+      request: SessionRequest,
+      identity: Ref[GrokContinuation],
+      reference: ContinuationRef,
+      reservation: Option[GrokHome.Reservation],
+      runtime: Runtime,
+  ) extends HarnessSession:
+    val model: Option[ModelKey]         = request.model
+    val continuation: SavedContinuation = SavedContinuation.Saved(reference)
+
+    override def commitAdmission(receipt: CheckpointReceipt): UIO[Unit] = receipt match
+      case CheckpointReceipt.Durable      => ZIO.foreachDiscard(reservation)(_.retain)
+      case CheckpointReceipt.ProcessLocal => ZIO.unit
+
+    def prepare(ref: TurnRef, prompt: Prompt, output: TurnOutput): ZIO[Scope, HarnessFailure, HarnessTurn] =
       for
-        queue     <- Queue.unbounded[Take[HarnessFailure, Event]]
-        stop      <- Promise.make[HarnessFailure, Unit]
+        _         <- ZIO.fail(incomplete).unless(ref.session == id)
+        halted    <- Promise.make[Nothing, Unit]
+        done      <- Promise.make[Nothing, Unit]
+        status    <- Ref.make(TurnStatus.Prepared)
         cancelled <- Ref.make(false)
-        active    <- Ref.make(Option.empty[GrokHarness.Generation])
-        operation = GrokHarness.Operation(stop, cancelled, active)
-        _ <- ZIO.acquireRelease(slot.operations.update(operation :: _))(_ =>
-          slot.operations.update(_.filterNot(_ == operation))
-        )
-        fiber <- slot.serial
-          .withPermit {
-            require(id) *> produce(id, slot, prompt, operation, queue)
-          }
-          .catchAllCause(cause => queue.offer(Take.failCause(cause)).unit)
-          .ensuring(queue.offer(Take.end))
-          .interruptible
-          .forkIn(slot.workers)
-        _ <- ZIO.addFinalizer(fiber.interruptFork)
-      yield ZStream.fromQueue(queue).flattenTake
-    }
-
-  private def produce(
-      id: SessionId,
-      slot: GrokHarness.Slot,
-      prompt: Prompt,
-      operation: GrokHarness.Operation,
-      queue: Queue[Take[HarnessFailure, Event]],
-  ): IO[HarnessFailure, Unit] =
-    Ref.make(false).flatMap { finished =>
-      val events = ZStream.unwrap(operation.cancelled.get.map { cancelled =>
-        if cancelled then ZStream.empty else turn(id, slot, prompt, operation).interruptWhen(operation.stop)
-      })
-      Retain
-        .coalesce(events)(append(id, _))
-        .tap(append(id, _))
-        .runForeach { event =>
-          ZIO.whenCase(event) { case Event.TurnFinished(_) => finished.set(true) } *>
-            queue.offer(Take.single(event)).unit
-        }
-        .onExit { exit =>
-          finished.get
-            .zip(operation.cancelled.get)
-            .flatMap { (done, cancelled) =>
-              if done then ZIO.unit
-              else if cancelled then
-                val event = Event.TurnFinished(TurnOutcome.Cancelled)
-                slot.helpers.cancel *> closeActive(id, slot, operation, GrokHarness.Stop.Cancel) *>
-                  append(id, event) *> queue.offer(Take.single(event)).unit
-              else if exit.isFailure then closeActive(id, slot, operation, GrokHarness.Stop.Discard)
-              else ZIO.unit
-            }
-            .ensuring(armIdle(slot))
-        }
-        .catchAllCause(cause => ZIO.unlessZIO(operation.cancelled.get)(ZIO.failCause(cause)).unit)
-    }
-
-  private def closeActive(
-      id: SessionId,
-      slot: GrokHarness.Slot,
-      operation: GrokHarness.Operation,
-      stop: GrokHarness.Stop,
-  ): UIO[Unit] =
-    operation.active.getAndSet(None).flatMap { held =>
-      ZIO.foreachDiscard(held) { generation =>
-        val notify = stop match
-          case GrokHarness.Stop.Discard => ZIO.unit
-          case GrokHarness.Stop.Cancel  =>
-            val frame = Wire.notify("session/cancel", Json.Obj("sessionId" -> Json.Str(slot.grok.value)))
-            generation.pipe
-              .write(frame)
-              .ignore
-              .timeout(1.second)
-              .unit
-              .interruptible
-              .whenZIO(lookup(id).map(_.nonEmpty))
-              .unit
-        // ACP updates have no prompt ID. A stream cut short cannot share its pipe with the next turn.
-        notify.ensuring(generation.lifetime.close(Exit.unit) *> slot.acp.set(GrokHarness.AcpState.Dormant))
-      }
-    }
-
-  private def turn(
-      id: SessionId,
-      slot: GrokHarness.Slot,
-      prompt: Prompt,
-      operation: GrokHarness.Operation,
-  ): ZStream[Any, HarnessFailure, Event] =
-    config.transport match
-      case GrokTransport.Cli                                   => cliTurn(slot, prompt, operation.cancelled)
-      case GrokTransport.AcpStdio | GrokTransport.AcpWebSocket =>
-        ZStream.unwrap {
-          acquireAcp(id, slot, operation.cancelled, GrokHarness.Replay.Discard).flatMap { generation =>
-            for
-              number <- generation.nextId.getAndUpdate(_ + 1)
-              _      <- operation.active.set(Some(generation))
-            yield ZStream.fromZIO(
-              generation.pipe.write(Wire.request(number, "session/prompt", promptBody(slot, prompt)))
-            ) *>
-              AcpTurn.prompt(
-                generation.pipe,
-                Json.Num(BigDecimal(number)),
-                scope(id, slot, generation, operation.cancelled),
-              )
+        sent      <- Ref.make(Option.empty[(Generation, GrokSessionId)])
+        operation = Operation(cancelled, halted, sent)
+        _ <- ZIO.addFinalizer {
+          status.getAndSet(TurnStatus.Closed).flatMap {
+            case TurnStatus.Running                      => operation.stop *> done.await
+            case TurnStatus.Prepared | TurnStatus.Closed => ZIO.unit
           }
         }
+      yield new HarnessTurn:
+        def stop: UIO[Unit] = operation.stop
 
-  private def reopenHome(slot: GrokHarness.Slot): ZIO[Scope, HarnessFailure, Option[GrokHome.Prepared]] =
-    config.transport match
-      case GrokTransport.AcpWebSocket                 => ZIO.none
-      case GrokTransport.Cli | GrokTransport.AcpStdio =>
-        ZIO
-          .fromOption(slot.history)
-          .orElseFail(HarnessFailure.BadResume)
-          .flatMap(history => prepareHome(GrokHome.History.Resume(history)))
-
-  private def cliTurn(
-      slot: GrokHarness.Slot,
-      prompt: Prompt,
-      cancelled: Ref[Boolean],
-  ): ZStream[Any, HarnessFailure, Event] =
-    ZStream.unwrapScoped {
-      for
-        start <- slot.cliStart.get
-        argv = Launch.cli(
-          config,
-          slot.grok,
-          prompt,
-          start == GrokHarness.CliStart.Resume,
-          slot.policy,
-          slot.ceiling,
-          slot.grants,
-          slot.network,
-          slot.model,
-        )
-        prepared <- reopenHome(slot)
-        home     <- ZIO.fromOption(prepared).orElseFail(HarnessFailure.Protocol(ProtocolFault.Incomplete))
-        output   <- LineRpc
-          .cli(spawner.spawn(argv.command, argv.args, slot.workspace, home.path))
-          .mapError(_ => HarnessFailure.Protocol(ProtocolFault.Incomplete))
-        _ <- slot.cliStart.set(GrokHarness.CliStart.Resume)
-      yield CliTurn.events(output, cancelled)
-    }
-
-  private def replay(id: SessionId, slot: GrokHarness.Slot): IO[HarnessFailure, Unit] =
-    for
-      empty     <- journal.isEmpty(id)
-      cancelled <- Ref.make(false)
-      mode = if empty then GrokHarness.Replay.Retain else GrokHarness.Replay.Discard
-      generation <- acquireAcp(id, slot, cancelled, mode)
-      _          <- ZIO.whenZIO(generation.loaded.get.map(loaded => empty && !loaded)) {
-        generation.nextId.getAndUpdate(_ + 1).flatMap(load(id, slot, generation, _, cancelled, mode)).onExit {
-          case Exit.Success(_) => ZIO.unit
-          case failed          => generation.lifetime.close(failed) *> slot.acp.set(GrokHarness.AcpState.Dormant)
-        }
-      }
-    yield ()
-
-  private def acquireAcp(
-      id: SessionId,
-      slot: GrokHarness.Slot,
-      cancelled: Ref[Boolean],
-      replay: GrokHarness.Replay,
-  ): IO[HarnessFailure, GrokHarness.Generation] =
-    import GrokHarness.AcpState.*
-    ZIO.uninterruptibleMask { restore =>
-      slot.acp.get.flatMap {
-        case Ready(generation)       => ZIO.succeed(generation)
-        case Idle(generation, reset) => (reset.succeed(()) *> slot.acp.set(Ready(generation))).as(generation)
-        case Dormant                 =>
-          slot.scopes.resources.fork.flatMap { attempt =>
-            restore(attempt.extend(loadResumed(id, slot, attempt, cancelled, replay)))
-              .onExit {
-                case Exit.Success(_) => ZIO.unit
-                case failed          => attempt.close(failed)
+        def run: IO[TurnFailure, HarnessOutcome] =
+          ZIO.uninterruptibleMask { restore =>
+            status
+              .modify {
+                case TurnStatus.Prepared => (true, TurnStatus.Running)
+                case other               => (false, other)
               }
-              .tap(generation => slot.acp.set(Ready(generation)))
+              .flatMap {
+                case true =>
+                  restore {
+                    ZIO.acquireReleaseWith(execute(prompt, output, operation).interruptible.forkIn(runtime.workers))(
+                      _.interrupt
+                    )(_.join)
+                  }.ensuring(done.succeed(()))
+                case false => ZIO.fail(TurnFailure.Adapter(incomplete))
+              }
+          }
+
+    private def execute(prompt: Prompt, output: TurnOutput, operation: Operation): IO[TurnFailure, HarnessOutcome] =
+      runtime.serial.withPermit {
+        val run = Ref.make(HarnessOutcome.Failed(incomplete): HarnessOutcome).flatMap { outcome =>
+          val events = config.transport match
+            case GrokTransport.Cli                                   => cliTurn(prompt, output, operation.cancelled)
+            case GrokTransport.AcpStdio | GrokTransport.AcpWebSocket => acpTurn(prompt, output, operation)
+          Retain.coalesce(events)(emit(output, _)).runForeach {
+            case event: Event.Output        => output.emit(event)
+            case Event.TurnFinished(result) => ZIO.fromEither(normalize(result)).flatMap(outcome.set)
+            case _                          => ZIO.unit
+          } *> outcome.get
+        }
+        ZIO
+          .ifZIO(operation.halted.isDone)(
+            ZIO.succeed(HarnessOutcome.Cancelled),
+            run.raceFirst(operation.halted.await.as(HarnessOutcome.Cancelled)),
+          )
+          .onExit {
+            case Exit.Success(HarnessOutcome.Cancelled) => runtime.helpers.cancel *> dispose(operation, StopMode.Cancel)
+            case Exit.Success(HarnessOutcome.Failed(HarnessFailure.Protocol(ProtocolFault.Rejected(_)))) |
+                Exit.Failure(_) =>
+              runtime.helpers.cancel *> dispose(operation, StopMode.Discard)
+            case Exit.Success(_) => runtime.helpers.clear
+          }
+          .ensuring(armIdle)
+      }
+
+    override def hydrate(mode: HydrationMode): ZIO[Scope, HarnessFailure, Chunk[Event.Output]] =
+      config.transport match
+        case GrokTransport.Cli                                   => super.hydrate(mode)
+        case GrokTransport.AcpStdio | GrokTransport.AcpWebSocket =>
+          runtime.serial.withPermit(acquireAcp(mode).map(_._2).ensuring(armIdle))
+
+    override def checkRetirement: ZIO[Scope, HarnessFailure, Unit] =
+      runtime.bound.terminals.reserveRetirement.mapError(_ => HarnessFailure.Protocol(ProtocolFault.Refused))
+
+    private[grok] def helperSeat(callId: String): UIO[Option[Confinement]] = runtime.helpers.seat(callId)
+
+    private def cliTurn(prompt: Prompt, output: TurnOutput, cancelled: Ref[Boolean]): ZStream[Any, TurnFailure, Event] =
+      ZStream.unwrapScoped {
+        for
+          remote  <- identity.get
+          started <- cliDelivery(remote).mapError(TurnFailure.Adapter(_))
+          argv = Launch.cli(
+            config,
+            remote.session,
+            prompt,
+            started == Delivery.MayHaveSent,
+            request.policy,
+            request.ceiling,
+            runtime.grants,
+            runtime.network,
+            request.model,
+          )
+          found <- prepareHome(remote.history).mapError(TurnFailure.Adapter(_))
+          home  <- ZIO.fromOption(found).orElseFail(TurnFailure.Adapter(incomplete))
+          _     <- checkpointDispatch(output, remote)
+          child <- ZIO.uninterruptibleMask { restore =>
+            val run = LineRpc.cli(spawner.spawn(argv.command, argv.args, request.workspace, home.path))
+            // CLI sends the prompt in argv. Readiness failure cannot prove the child never received it.
+            ZIO.interrupt.whenZIO(cancelled.get) *> runtime.delivery.set(Delivery.MayHaveSent) *>
+              restore(run).mapError(_ => TurnFailure.Adapter(incomplete))
+          }
+        yield CliTurn.events(child, cancelled).mapError(TurnFailure.Adapter(_))
+      }
+
+    private def cliDelivery(remote: GrokContinuation): IO[HarnessFailure, Delivery] =
+      runtime.delivery.get.flatMap {
+        case Delivery.MayHaveSent                     => ZIO.succeed(Delivery.MayHaveSent)
+        case Delivery.Unsent if reservation.isDefined => ZIO.succeed(Delivery.Unsent)
+        case Delivery.Unsent                          =>
+          ZIO.fromOption(remote.history).orElseFail(incomplete).flatMap { history =>
+            withHomeDiagnostic(homes.backing(history)).map {
+              case GrokHome.Backing.Empty    => Delivery.Unsent
+              case GrokHome.Backing.Occupied => Delivery.MayHaveSent
+            }
           }
       }
-    }
 
-  private def loadResumed(
-      id: SessionId,
-      slot: GrokHarness.Slot,
-      lifetime: Scope.Closeable,
-      cancelled: Ref[Boolean],
-      replay: GrokHarness.Replay,
-  ): ZIO[Scope, HarnessFailure, GrokHarness.Generation] =
-    for
-      servers    <- serversFor(slot.workspace, slot.grants)
-      home       <- reopenHome(slot)
-      pipe       <- acp.open(slot.workspace, slot.policy, slot.ceiling, slot.grants, slot.network, slot.model, home)
-      generation <- makeGeneration(lifetime, pipe, servers)
-      _          <- initialize(pipe)
-      _          <- load(id, slot, generation, 2, cancelled, replay)
-    yield generation
+    private def checkpointDispatch(output: TurnOutput, remote: GrokContinuation): IO[TurnFailure, Unit] =
+      remote.delivery match
+        case Delivery.MayHaveSent => ZIO.unit
+        case Delivery.Unsent      =>
+          val pending = remote.copy(delivery = Delivery.MayHaveSent)
+          // Clear the durable never-sent marker before attempting any wire or argv delivery.
+          ZIO.fromEither(pending.ref).mapError(TurnFailure.Adapter(_)).flatMap(output.checkpoint) *>
+            identity.set(pending)
 
-  private def load(
-      id: SessionId,
-      slot: GrokHarness.Slot,
-      generation: GrokHarness.Generation,
-      number: Int,
-      cancelled: Ref[Boolean],
-      replay: GrokHarness.Replay,
-  ): IO[HarnessFailure, Unit] =
-    val body = Json.Obj(
-      "sessionId"  -> Json.Str(slot.grok.value),
-      "cwd"        -> Json.Str(slot.workspace.path.toString),
-      "mcpServers" -> McpServer.encodeAll(generation.servers),
-    )
-    val context                           = scope(id, slot, generation, cancelled)
-    def receive(note: Event => UIO[Unit]) =
-      AcpTurn.load(generation.pipe, Json.Num(BigDecimal(number)), context.copy(note = note))
-    val send     = generation.pipe.write(Wire.request(number, "session/load", body))
-    val exchange = replay match
-      case GrokHarness.Replay.Discard =>
-        AcpTurn.setup(SetupPhase.RestoreSession)(send *> receive(_ => ZIO.unit).runDrain)
-      case GrokHarness.Replay.Retain =>
-        Ref.make(scala.collection.immutable.Queue.empty[Event]).flatMap { staged =>
-          def stage(event: Event): UIO[Unit] = staged.update { events =>
-            val added = events.enqueue(event)
-            if added.size <= journalBound.limit then added else added.drop(1)
-          }
-          AcpTurn.setup(SetupPhase.RestoreSession)(send *> Retain.coalesce(receive(stage))(stage).runForeach(stage)) *>
-            staged.get.flatMap(events => ZIO.foreachDiscard(events)(append(id, _))).uninterruptible
+    private def acpTurn(prompt: Prompt, output: TurnOutput, operation: Operation): ZStream[Any, TurnFailure, Event] =
+      ZStream.unwrap {
+        for
+          generation <- forPrompt.mapError(TurnFailure.Adapter(_))
+          remote     <- identity.get
+          _          <- checkpointDispatch(output, remote)
+          number     <- generation.nextId.getAndUpdate(_ + 1)
+          signals    <- generation.signals.get
+          context = protocolScope(generation, signals, runtime.helpers, operation.cancelled, emit(output, _))
+          body    = Json.Obj(
+            "sessionId" -> Json.Str(remote.session.value),
+            "prompt"    -> Json.Arr(Json.Obj("type" -> Json.Str("text"), "text" -> Json.Str(prompt.text))),
+          )
+        yield ZStream.fromZIO {
+          ZIO
+            .uninterruptibleMask { restore =>
+              ZIO.interrupt.whenZIO(operation.cancelled.get) *> runtime.delivery.set(Delivery.MayHaveSent) *>
+                operation.sent.set(Some(generation -> remote.session)) *>
+                restore(generation.pipe.write(Wire.request(number, "session/prompt", body)))
+            }
+            .mapError(TurnFailure.Adapter(_))
+        } *> AcpTurn.prompt(generation.pipe, Json.Num(number), context).mapError(TurnFailure.Adapter(_))
+      }
+
+    private def dispose(operation: Operation, mode: StopMode): UIO[Unit] =
+      operation.sent.getAndSet(None).flatMap { held =>
+        ZIO.foreachDiscard(held) { (generation, session) =>
+          val notify = mode match
+            case StopMode.Discard => ZIO.unit
+            case StopMode.Cancel  =>
+              val frame = Wire.notify("session/cancel", Json.Obj("sessionId" -> Json.Str(session.value)))
+              generation.pipe.write(frame).ignore.timeout(1.second).unit.interruptible
+          // ACP updates have no prompt identifier, so a cut-short exchange cannot share its pipe.
+          notify.ensuring(closeGeneration(generation, Exit.unit))
         }
-    exchange *> generation.loaded.set(true)
+      }
 
-  private def makeGeneration(lifetime: Scope.Closeable, pipe: RpcPipe, servers: Chunk[McpServer]) =
-    for
-      nextId <- Ref.make(3)
-      loaded <- Ref.make(false)
-    yield GrokHarness.Generation(lifetime, pipe, servers, nextId, loaded)
+    private def forPrompt: IO[HarnessFailure, Generation] =
+      def loadPrior = acquireAcp(HydrationMode.Discard).map(_._1)
+      identity.get.flatMap { remote =>
+        remote.context match
+          case Context.Stdio(history) =>
+            runtime.acp.get.zip(runtime.delivery.get).flatMap {
+              case (AcpState.Dormant, Delivery.Unsent) =>
+                withHomeDiagnostic(homes.backing(history)).flatMap {
+                  case GrokHome.Backing.Empty    => replaceEmpty(history)
+                  case GrokHome.Backing.Occupied => loadPrior
+                }
+              case _ => loadPrior
+            }
+          case Context.Cli(_) | Context.Socket(_, _) => loadPrior
+      }
 
-  private def armIdle(slot: GrokHarness.Slot): UIO[Unit] =
-    import GrokHarness.AcpState.*
-    config.transport match
+    private def replaceEmpty(history: java.util.UUID): IO[HarnessFailure, Generation] =
+      ZIO.uninterruptibleMask { restore =>
+        runtime.resources.fork.flatMap { lifetime =>
+          val opened = createRemote(request, runtime, lifetime, Context.Stdio(history), Some(history))
+          restore(lifetime.extend(opened))
+            .onExit {
+              case Exit.Success(_) => ZIO.unit
+              case failure         => lifetime.close(failure)
+            }
+            .flatMap { (generation, remote, _) =>
+              // Keep the same candidate across an interrupted checkpoint, which may already be durable.
+              identity.set(remote) *> runtime.acp.set(AcpState.Ready(generation)).as(generation)
+            }
+        }
+      }
+
+    private def acquireAcp(mode: HydrationMode): IO[HarnessFailure, (Generation, Chunk[Event.Output])] =
+      def warm(generation: Generation) =
+        mode match
+          case HydrationMode.Stage(_) =>
+            generation.nextId.getAndUpdate(_ + 1).flatMap(load(generation, _, mode)).map(generation -> _).onExit {
+              case Exit.Success(_) => ZIO.unit
+              case failed          => closeGeneration(generation, failed)
+            }
+          case HydrationMode.Discard => ZIO.succeed(generation -> Chunk.empty)
+
+      ZIO.uninterruptibleMask { restore =>
+        runtime.acp.get.flatMap {
+          case AcpState.Ready(generation)       => restore(warm(generation))
+          case AcpState.Idle(generation, reset) =>
+            reset.succeed(()) *> runtime.acp.set(AcpState.Ready(generation)) *> restore(warm(generation))
+          case AcpState.Dormant =>
+            runtime.resources.fork.flatMap { attempt =>
+              val opened = for
+                current    <- identity.get
+                servers    <- serversFor(request.workspace, runtime.grants)
+                home       <- prepareHome(current.history)
+                pipe       <- connect(request, runtime, home)
+                generation <- generationOf(attempt, pipe, servers)
+                _          <- initialize(pipe)
+                entries    <- load(generation, 2, mode)
+              yield (generation, entries)
+              restore(attempt.extend(opened))
+                .onExit {
+                  case Exit.Success(_) => ZIO.unit
+                  case failed          => attempt.close(failed)
+                }
+                .tap(result => runtime.acp.set(AcpState.Ready(result._1)))
+            }
+        }
+      }
+    end acquireAcp
+
+    private def load(
+        generation: Generation,
+        number: Int,
+        mode: HydrationMode,
+    ): IO[HarnessFailure, Chunk[Event.Output]] =
+      AcpTurn.setup(SetupPhase.RestoreSession) {
+        for
+          current <- identity.get
+          body = Json.Obj(
+            "sessionId"  -> Json.Str(current.session.value),
+            "cwd"        -> Json.Str(request.workspace.path.toString),
+            "mcpServers" -> McpServer.encodeAll(generation.servers),
+          )
+          send = generation.pipe.write(Wire.request(number, "session/load", body))
+          signals   <- Signals.make
+          cancelled <- Ref.make(false)
+          helpers   <- Helpers.make
+          entries   <- mode match
+            case HydrationMode.Discard =>
+              val scope = protocolScope(generation, signals, helpers, cancelled, _ => ZIO.unit)
+              (send *> AcpTurn.load(generation.pipe, Json.Num(number), scope).runDrain).as(Chunk.empty)
+            case HydrationMode.Stage(bound) =>
+              Ref.make((Queue.empty[Event.Output], 0)).flatMap { staged =>
+                def stage(event: Event): UIO[Unit] = event match
+                  case output: Event.Output =>
+                    staged.update { (events, count) =>
+                      val added = events.enqueue(output)
+                      if count == bound.limit then (added.drop(1), count) else (added, count + 1)
+                    }
+                  case _ => ZIO.unit
+                val scope = protocolScope(generation, signals, helpers, cancelled, stage)
+                send *> Retain
+                  .coalesce(AcpTurn.load(generation.pipe, Json.Num(number), scope))(stage)
+                  .runForeach(stage) *>
+                  staged.get.map((events, _) => Chunk.fromIterable(events))
+              }
+          _ <- generation.signals.set(signals)
+        yield entries
+      }
+
+    private[GrokHarness] def armIdle: UIO[Unit] = config.transport match
       case GrokTransport.Cli | GrokTransport.AcpWebSocket => ZIO.unit
       case GrokTransport.AcpStdio                         =>
-        slot.acp.get.flatMap {
-          case Ready(generation) =>
+        runtime.acp.get.flatMap {
+          case AcpState.Ready(generation) =>
             for
               reset <- Promise.make[Nothing, Unit]
-              _     <- slot.acp.set(Idle(generation, reset))
-              _     <- ZIO
+              _     <- runtime.acp.set(AcpState.Idle(generation, reset))
+              _     <- (ZIO
                 .sleep(config.idleTimeout.duration)
                 .as(true)
                 .raceFirst(reset.await.as(false))
-                .flatMap(elapsed => expire(slot, reset).when(elapsed))
+                .flatMap(elapsed => expire(reset).when(elapsed)))
                 .interruptible
-                .forkIn(slot.workers)
+                .forkIn(runtime.workers)
             yield ()
-          case Dormant | Idle(_, _) => ZIO.unit
+          case AcpState.Dormant | AcpState.Idle(_, _) => ZIO.unit
         }.uninterruptible
 
-  private def expire(slot: GrokHarness.Slot, reset: Promise[Nothing, Unit]): UIO[Unit] =
-    import GrokHarness.AcpState.*
-    slot.serial.withPermit {
-      slot.acp.get.flatMap {
-        case Idle(generation, current) if current == reset =>
-          generation.lifetime.close(Exit.unit) *> slot.acp.set(Dormant)
-        case Dormant | Ready(_) | Idle(_, _) => ZIO.unit
-      }.uninterruptible
-    }
-
-  private def promptBody(slot: GrokHarness.Slot, prompt: Prompt): Json =
-    Json.Obj(
-      "sessionId" -> Json.Str(slot.grok.value),
-      "prompt"    -> Json.Arr(Json.Obj("type" -> Json.Str("text"), "text" -> Json.Str(prompt.text))),
-    )
-
-  private def scope(
-      id: SessionId,
-      slot: GrokHarness.Slot,
-      generation: GrokHarness.Generation,
-      cancelled: Ref[Boolean],
-  ): AcpTurn.Scope =
-    AcpTurn.Scope(
-      slot.policy,
-      slot.ceiling,
-      slot.workspace,
-      readRoots,
-      writeRoots,
-      files,
-      slot.names,
-      slot.refusals,
-      slot.printed,
-      cancelled,
-      McpAccess(slot.grants, generation.servers.map(_.server).toSet),
-      slot.network,
-      slot.sandbox,
-      slot.terminals,
-      budget,
-      slot.helpers,
-      event => journal.append(id, event),
-    )
-
-  private def sessionScope[A, B](build: GrokHarness.SessionScopes => IO[HarnessFailure, A])(
-      publish: A => IO[HarnessFailure, B]
-  ): IO[HarnessFailure, B] =
-    ZIO.uninterruptibleMask { restore =>
-      ZIO.fail(HarnessFailure.Cancelled).whenZIO(sessions.get.map(_.isEmpty)) *>
-        lifetime.forkWith(ExecutionStrategy.Sequential).flatMap { child =>
-          val prepare = for
-            resources <- child.fork
-            workers   <- child.fork
-            slot      <- restore(inSession(workers)(build(GrokHarness.SessionScopes(child, workers, resources))))
-            result    <- publish(slot)
-          yield result
-          prepare.onExit {
-            case Exit.Success(_) => ZIO.unit
-            case failed          => child.close(failed)
-          }
-        }
-    }
-
-  private def inSession[A](lifetime: Scope)(use: IO[HarnessFailure, A]): IO[HarnessFailure, A] =
-    Promise.make[Nothing, Unit].flatMap { start =>
-      ZIO.acquireReleaseWith((start.await *> use).interruptible.forkIn(lifetime))(_.interrupt) { fiber =>
-        start.succeed(()) *> fiber.join
+    private def expire(reset: Promise[Nothing, Unit]): UIO[Unit] =
+      runtime.serial.withPermit {
+        runtime.acp.get.flatMap {
+          case AcpState.Idle(generation, current) if current == reset => closeGeneration(generation, Exit.unit)
+          case _                                                      => ZIO.unit
+        }.uninterruptible
       }
-    }
 
-  private def bindSession(lifetime: Scope): IO[HarnessFailure, SessionBound] =
-    lifetime.forkWith(ExecutionStrategy.Sequential).flatMap { child =>
-      child.extend(sandboxes.open).mapError(sandboxOpened).tap(bound => child.addFinalizer(bound.terminals.shutdown))
-    }
+    private def closeGeneration(generation: Generation, exit: Exit[Any, Any]): UIO[Unit] =
+      generation.lifetime.close(exit) *> runtime.acp.set(AcpState.Dormant)
 
-  private def sandboxOpened(error: SandboxError): HarnessFailure =
-    error match
-      case SandboxError.Unavailable | SandboxError.BadPath(_) | SandboxError.Rejected | SandboxError.TooLarge |
-          SandboxError.TimedOut =>
-        HarnessFailure.Protocol(ProtocolFault.Incomplete)
-
-  private def grantsOf(tools: SessionTools): McpPolicy =
-    tools match
-      case SessionTools.Unset          => mcp
-      case SessionTools.Chosen(grants) => McpPolicy(grants.map(grant => McpGrant(grant.server, grant.tools)))
-
-  private def append(id: SessionId, event: Event): UIO[Unit] =
-    journal.append(id, event)
-
-  private def lookup(id: SessionId): UIO[Option[GrokHarness.Slot]] =
-    sessions.get.map(_.flatMap(_.get(id)))
-
-  private def require(id: SessionId): IO[HarnessFailure, GrokHarness.Slot] =
-    lookup(id).someOrFail(HarnessFailure.UnknownSession(id))
+    private def protocolScope(
+        generation: Generation,
+        signals: Signals,
+        helpers: Helpers,
+        cancelled: Ref[Boolean],
+        note: Event => UIO[Unit],
+    ): AcpTurn.Scope =
+      AcpTurn.Scope(
+        request.policy,
+        request.ceiling,
+        request.workspace,
+        settings.readRoots,
+        settings.writeRoots,
+        settings.files,
+        signals.names,
+        signals.refusals,
+        signals.printed,
+        cancelled,
+        McpAccess(runtime.grants, generation.servers.map(_.server).toSet),
+        runtime.network,
+        runtime.bound.sandbox,
+        runtime.bound.terminals,
+        settings.budget,
+        helpers,
+        note,
+      )
+  end Session
 end GrokHarness
 
 object GrokHarness:
-  private enum CliStart:
-    case Fresh, Resume
+  private val incomplete = HarnessFailure.Protocol(ProtocolFault.Incomplete)
 
-  private enum Replay:
-    case Retain, Discard
+  private def withHomeDiagnostic[R, A](prepare: ZIO[R, GrokHomeError, A]): ZIO[R, HarnessFailure, A] =
+    prepare
+      .tapError {
+        case GrokHomeError.SourceMalformed(diagnostic) =>
+          ZIO.logWarning(s"Grok home preparation failed: ${diagnostic.message}")
+        case error => ZIO.logWarning(s"Grok home preparation failed: ${error.productPrefix}")
+      }
+      .mapError {
+        case GrokHomeError.HistoryUnavailable => HarnessFailure.BadResume
+        case GrokHomeError.SourceMalformed(_) => HarnessFailure.Protocol(ProtocolFault.Malformed)
+        case GrokHomeError.SourceUnreadable | GrokHomeError.HomeUnavailable => incomplete
+      }
 
-  private enum Stop:
+  private def normalize(outcome: TurnOutcome): Either[TurnFailure, HarnessOutcome] = outcome match
+    case TurnOutcome.Completed               => Right(HarnessOutcome.Completed)
+    case TurnOutcome.Cancelled               => Right(HarnessOutcome.Cancelled)
+    case TurnOutcome.Failed(error)           => Right(HarnessOutcome.Failed(error))
+    case TurnOutcome.CheckpointFailed(error) => Left(TurnFailure.Checkpoint(error))
+
+  private def emit(output: TurnOutput, event: Event): UIO[Unit] = event match
+    case event: Event.Output => output.emit(event)
+    case _                   => ZIO.unit
+
+  private enum TurnStatus:
+    case Prepared, Running, Closed
+
+  private enum StopMode:
     case Cancel, Discard
 
   private enum AcpState:
@@ -672,41 +603,50 @@ object GrokHarness:
       pipe: RpcPipe,
       servers: Chunk[McpServer],
       nextId: Ref[Int],
-      loaded: Ref[Boolean],
+      signals: Ref[Signals],
   )
 
   private final case class Operation(
-      stop: Promise[HarnessFailure, Unit],
       cancelled: Ref[Boolean],
-      active: Ref[Option[Generation]],
-  )
+      halted: Promise[Nothing, Unit],
+      sent: Ref[Option[(Generation, GrokSessionId)]],
+  ):
+    def stop: UIO[Unit] = (cancelled.set(true) *> halted.succeed(())).uninterruptible.unit
 
-  private final case class SessionScopes(lifetime: Scope.Closeable, workers: Scope, resources: Scope)
-
-  private final case class Slot(
-      workspace: Workspace,
-      ceiling: Ceiling,
-      policy: PermissionPolicy,
+  private final case class Signals(
       names: Ref[Map[String, ToolName]],
       refusals: Ref[Map[String, String]],
       printed: Ref[Map[String, String]],
+  )
+
+  private object Signals:
+    def make: UIO[Signals] = for
+      names    <- Ref.make(Map.empty[String, ToolName])
+      refusals <- Ref.make(Map.empty[String, String])
+      printed  <- Ref.make(Map.empty[String, String])
+    yield Signals(names, refusals, printed)
+
+  private final case class Runtime(
+      resources: Scope.Closeable,
+      workers: Scope,
       bound: SessionBound,
       helpers: Helpers,
-      grok: SessionId,
-      scopes: SessionScopes,
-      serial: Semaphore,
-      history: Option[UUID],
-      cliStart: Ref[CliStart],
-      acp: Ref[AcpState],
-      operations: Ref[List[Operation]],
       network: NetworkPolicy,
-      model: Option[ModelKey],
       grants: McpPolicy,
-  ):
-    def lifetime: Scope.Closeable = scopes.lifetime
-    def workers: Scope            = scopes.workers
-    def sandbox: ShellSandbox     = bound.sandbox
-    def terminals: ShellTerminals = bound.terminals
+      serial: Semaphore,
+      acp: Ref[AcpState],
+      delivery: Ref[GrokContinuation.Delivery],
+  )
+
+  private final case class Settings(
+      writeRoots: Chunk[Workspace],
+      mcp: McpPolicy,
+      catalog: McpCatalog,
+      hosts: HostAllowlist,
+      readRoots: Chunk[Workspace],
+      files: FileRoots,
+      budget: CommandBudget,
+  )
 
   def make(
       config: GrokConfig,
@@ -716,15 +656,13 @@ object GrokHarness:
       mcp: McpPolicy = McpPolicy.empty,
       catalog: McpCatalog = McpCatalog.empty,
       hosts: HostAllowlist = HostAllowlist.closed,
-      milestones: MilestoneSink = MilestoneSink.discard,
-      journalBound: JournalBound = JournalBound.default,
       readRoots: Chunk[Workspace] = Chunk.empty,
       files: FileRoots = FileRoots.live,
       sandbox: ShellSandbox,
       denials: SandboxLog = SandboxLog.quiet,
       budget: CommandBudget = CommandBudget.default,
       homes: GrokHome,
-  ): ZIO[Scope, Nothing, GrokHarness] =
+  ): UIO[GrokHarness] =
     build(
       config,
       spawner,
@@ -734,8 +672,6 @@ object GrokHarness:
       mcp,
       catalog,
       hosts,
-      milestones,
-      journalBound,
       readRoots,
       files,
       budget,
@@ -751,41 +687,21 @@ object GrokHarness:
       mcp: McpPolicy = McpPolicy.empty,
       catalog: McpCatalog = McpCatalog.empty,
       hosts: HostAllowlist = HostAllowlist.closed,
-      milestones: MilestoneSink = MilestoneSink.discard,
-      journalBound: JournalBound = JournalBound.default,
       readRoots: Chunk[Workspace] = Chunk.empty,
       files: FileRoots = FileRoots.live,
       budget: CommandBudget = CommandBudget.default,
       homes: GrokHome,
-  ): ZIO[Scope, Nothing, GrokHarness] =
-    for
-      lifetime     <- Scope.parallel
-      sessions     <- Ref.make(Option(Map.empty[SessionId, Slot]))
-      stopped      <- Promise.make[Nothing, Unit]
-      registration <- Semaphore.make(1)
-      journal      <- Journal.make(milestones, journalBound)
-      harness = GrokHarness(
+  ): UIO[GrokHarness] =
+    ZIO.succeed(
+      GrokHarness(
         config,
         spawner,
         acp,
-        lifetime,
-        sessions,
-        stopped,
-        registration,
-        journal,
-        journalBound,
-        writeRoots,
-        mcp,
-        catalog,
-        hosts,
-        readRoots,
-        files,
+        Settings(writeRoots, mcp, catalog, hosts, readRoots, files, budget),
         sandboxes,
-        budget,
         homes,
       )
-      _ <- ZIO.addFinalizer(harness.close)
-    yield harness
+    )
 
   def layer(
       config: GrokConfig,
@@ -793,8 +709,6 @@ object GrokHarness:
       mcp: McpPolicy = McpPolicy.empty,
       catalog: McpCatalog = McpCatalog.live,
       network: NetworkPolicy = NetworkPolicy.empty,
-      milestones: MilestoneSink = MilestoneSink.discard,
-      journal: JournalBound = JournalBound.default,
       readRoots: Chunk[Workspace] = Chunk.empty,
       root: Option[Workspace] = None,
       budget: CommandBudget = CommandBudget.default,
@@ -816,8 +730,6 @@ object GrokHarness:
           mcp,
           catalog,
           HostAllowlist.fixed(network),
-          milestones,
-          journal,
           readRoots,
           budget = budget,
           homes = homes,

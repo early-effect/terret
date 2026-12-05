@@ -42,7 +42,6 @@ import terret.find.{
 }
 import terret.git.{SessionWorktree, WorktreeRequest, WorktreeRoot}
 import terret.github.{Gh, GhAccess, GhCommand, GhGrant, GhOp, PushGit, PushResult}
-import terret.session.SessionId
 import terret.permission.{Permission, PermissionPolicy}
 import terret.proc.ChildEnv
 import terret.workspace.Workspace
@@ -422,13 +421,13 @@ object McpJobsSpec extends ZIOSpecDefault:
     },
     test("a malformed catalog returns the typed failure and safe diagnostic on MCP open") {
       catalogued(Script.echo, stubbed[ModelCatalog]) { host =>
-        val path = "/var/terret/grok.toml"
+        val path = "/var/terret/models.toml"
         for
           _ <- stub[ModelCatalog](_.known)(ZIO.fail(CatalogError.Malformed(path, CatalogDiagnostic.InvalidSettings)))
-          reply <- host.call("open", OpenJob("/work", Chunk(Permission.ReadWorkspace), Some("grok-4.7")))
+          reply <- host.call("open", OpenJob("/work", Chunk(Permission.ReadWorkspace), Some("fixture-model")))
         yield assertTrue(
           reply.result.get("isError").contains(Json.Bool(true)),
-          failure(reply) == Right(JobFailure.ModelsMalformed(path, "Invalid Grok settings")),
+          failure(reply) == Right(JobFailure.ModelsMalformed(path, "Invalid model catalog settings")),
         )
       }
     },
@@ -634,15 +633,14 @@ object McpJobsSpec extends ZIOSpecDefault:
         for
           _      <- stub[Gh](_.push(any[Workspace], any[GhAccess]))(ZIO.succeed(PushResult("feature", sha)))
           gh     <- ZIO.service[Gh]
-          result <- hosted(Script.echo, gh = gh, access = GhAccess(Set(GhGrant.Write))) { (memory, host) =>
+          result <- hosted(Script.echo, gh = gh, access = GhAccess(Set(GhGrant.Write))) { (_, host) =>
             for
-              opened <- host.open
-              pushed <- host.call("gh_push", GhPushJob(opened.session))
-              id     <- ZIO.fromEither(SessionId.from(opened.session)).mapError(error => Fail.Decode(error.message))
-              log    <- memory.transcript(id).mapError(error => Fail.Decode(error.toString))
+              opened   <- host.open
+              pushed   <- host.call("gh_push", GhPushJob(opened.session))
+              exported <- host.call("export", ExportJob(opened.session))
             yield assertTrue(
               structured(pushed.result).flatMap(_.as[GhText]) == Right(GhText(s"feature $sha")),
-              log.events.contains(Event.Pushed("feature", sha)),
+              structured(exported.result).flatMap(_.as[Log]).exists(_.events.contains(WireEvent.Pushed("feature", sha))),
             )
           }
         yield result

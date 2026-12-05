@@ -5,7 +5,7 @@ import terret.event.{Event, ToolCall}
 import terret.redact.Redact
 import zio.json.ast.Json
 import zio.stream.ZStream
-import zio.{Duration, Ref, ZIO}
+import zio.{Duration, Ref, UIO, ZIO}
 
 import java.time.Instant
 
@@ -33,7 +33,11 @@ object TurnProgress:
     }
     Redact.text(clip(body))
 
-  def attach[R](events: ZStream[R, TerretError, Event], interval: Duration): ZStream[R, TerretError, Event] =
+  def attach[R](
+      events: ZStream[R, TerretError, Event],
+      interval: Duration,
+      notice: Event.Progress => UIO[Unit] = _ => ZIO.unit,
+  ): ZStream[R, TerretError, Event] =
     ZStream.unwrap {
       for
         now    <- ZIO.clockWith(_.instant)
@@ -47,7 +51,7 @@ object TurnProgress:
           case Event.ToolUpdated(_) => active.set(true)
           case _                    => ZIO.unit
         }
-        marked.mergeHaltLeft(ZStream.repeatZIO(due(last, notes, active, interval)))
+        marked.mergeHaltLeft(ZStream.repeatZIO(due(last, notes, active, interval)).tap(notice))
     }
 
   private def remember(phrase: String, notes: List[String]): List[String] =

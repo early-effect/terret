@@ -1,14 +1,14 @@
 package terret.dsh
 
-import terret.event.{CallId, ToolCall, ToolName, TurnOutcome}
-import terret.harness.{HarnessFailure, ProtocolFault}
+import terret.event.{CallId, ToolCall, ToolName}
+import terret.harness.{HarnessFailure, HarnessOutcome, ProtocolFault}
 import zio.json.ast.Json
 import zio.test.*
 
 object DshLineSpec extends ZIOSpecDefault:
   private val call    = ToolCall(CallId("call_1"), ToolName("read_file"), Json.Obj("path" -> Json.Str("a")))
-  private val failed  = TurnOutcome.Failed(HarnessFailure.Protocol(ProtocolFault.Incomplete))
-  private val refused = TurnOutcome.Failed(HarnessFailure.Protocol(ProtocolFault.Refused))
+  private val failed  = HarnessOutcome.Failed(HarnessFailure.Protocol(ProtocolFault.Incomplete))
+  private val refused = HarnessOutcome.Failed(HarnessFailure.Protocol(ProtocolFault.Refused))
 
   def spec = suite("DshLine")(
     test("text, thought, tool, and status lines become notices") {
@@ -51,10 +51,10 @@ object DshLineSpec extends ZIOSpecDefault:
     test("turn_end kind decides the outcome and the error payload is not control") {
       assertTrue(
         DshLine.parse("""{"type":"status","phase":"turn_end","turn":1,"reason":{"kind":"completed"}}""") ==
-          Right(DshNotice.Turn(TurnOutcome.Completed)),
+          Right(DshNotice.Turn(HarnessOutcome.Completed)),
         DshLine.parse(
           """{"type":"status","phase":"turn_end","turn":1,"reason":{"kind":"aborted","reason":{"kind":"user"}}}"""
-        ) == Right(DshNotice.Turn(TurnOutcome.Cancelled)),
+        ) == Right(DshNotice.Turn(HarnessOutcome.Cancelled)),
         DshLine.parse("""{"type":"status","phase":"turn_end","turn":1,"reason":{"kind":"blocked"}}""") ==
           Right(DshNotice.Turn(refused)),
         DshLine.parse(

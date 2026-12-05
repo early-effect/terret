@@ -1,13 +1,13 @@
 package terret.grok
 
+import terret.error.TerretError
 import terret.event.{Event, TurnOutcome}
-import terret.harness.{HarnessFailure, ProtocolFault, RpcRejection, SetupPhase}
-import terret.milestone.MilestoneSink
+import terret.grok.AdapterFixture.{adapter, collect, local, prepare, provider, publicId, server}
+import terret.harness.{HarnessFailure, HydrationMode, ProtocolFault, RpcRejection, SetupPhase}
 import terret.model.ModelKey
-import terret.permission.{Ceiling, PermissionPolicy, SessionTools}
+import terret.permission.{Ceiling, PermissionPolicy}
 import terret.prompt.Prompt
-import terret.session.{SessionId, SessionRow}
-import terret.transcript.Entry
+import terret.transcript.JournalBound
 import terret.workspace.Workspace
 import zio.json.ast.Json
 import zio.test.*
@@ -21,351 +21,341 @@ object GrokIdleLifecycleSpec extends ZIOSpecDefault:
   private val cancelled  = Event.TurnFinished(TurnOutcome.Cancelled)
   private val incomplete = HarnessFailure.Protocol(ProtocolFault.Incomplete)
   private val workspace  = ZIO.fromEither(Workspace.from("/work"))
+  private val stage      = HydrationMode.Stage(JournalBound.default)
+  private val remoteId   = "grok-remote"
 
-  lazy val spec = suite("Grok idle lifecycle")(
-    test("a silent initialization retires the generation before open fails") {
+  private val tests = suite("Grok idle lifecycle")(
+    timeoutOpen(SetupPhase.Handshake, "initialize"),
+    timeoutOpen(SetupPhase.OpenSession, "session/new"),
+    test("timed-out replay releases its candidate and the next load stages only complete history") {
       ZIO.scoped {
         for
-          root    <- workspace
-          agent   <- peer(SessionId("silent-init"), initialize = Initialization.Park)
-          harness <- makeHarness(List(agent))
-          opening <- harness.open(root, Ceiling.closed, PermissionPolicy.Closed).either.forkScoped
-          _       <- agent.nextCall("initialize")
-          _       <- TestClock.adjust(AcpTurn.setupBudget)
-          result  <- opening.join
-          closed  <- agent.releases.get
-        yield assertTrue(result == Left(timeout(SetupPhase.Handshake)), closed == 1)
-      }
-    },
-    test("silent session creation retires the generation before open fails") {
-      ZIO.scoped {
-        for
-          root    <- workspace
-          agent   <- peer(SessionId("silent-new"))
-          harness <- makeHarness(List(agent))
-          opening <- harness.open(root, Ceiling.closed, PermissionPolicy.Closed).either.forkScoped
-          _       <- agent.nextCall("session/new")
-          _       <- TestClock.adjust(AcpTurn.setupBudget)
-          result  <- opening.join
-          closed  <- agent.releases.get
-        yield assertTrue(result == Left(timeout(SetupPhase.OpenSession)), closed == 1)
-      }
-    },
-    test("a timed-out load discards its candidate generation and keeps the provider session id") {
-      ZIO.scoped {
-        for
-          root    <- workspace
-          first   <- peer(SessionId("silent-load"))
-          stalled <- peer(first.session)
-          next    <- peer(first.session)
+          first   <- peer
+          stalled <- peer
+          next    <- peer
           harness <- makeHarness(List(first, stalled, next))
-          id      <- open(harness, root, first)
+          session <- open(harness, first)
           _       <- TestClock.adjust(idleFor)
           _       <- first.closed.await
-          replay  <- harness.resume(id).runCollect.either.forkScoped
+          replay  <- session.hydrate(stage).either.forkScoped
           load    <- stalled.nextRequest("session/load")
-          _       <- stalled.text("discard this partial history")
+          _       <- stalled.text("discard this history")
           _       <- TestClock.adjust(AcpTurn.setupBudget)
           failed  <- replay.join
           closed  <- stalled.releases.get
-          before  <- harness.page(id, None)
-          retry   <- harness.resume(id).runCollect.forkScoped
+          bound   <- ZIO.fromEither(JournalBound.from(1))
+          retry   <- session.hydrate(HydrationMode.Stage(bound)).forkScoped
           again   <- next.nextRequest("session/load")
-          _       <- next.text("complete history")
+          _       <- next.text("truncated history")
+          _       <- next.thought("complete history")
           _       <- next.loaded(again.id)
           events  <- retry.join
         yield assertTrue(
           failed == Left(timeout(SetupPhase.RestoreSession)),
           closed == 1,
-          before.events.isEmpty,
           load.params == again.params,
-          events == Chunk(Event.Assistant("complete history")),
+          events == Chunk(Event.Thought("complete history")),
         )
       }
     },
-    test("an untouched stdio generation expires one idle interval after session/new finishes") {
-      ZIO.scoped {
-        for
-          root       <- workspace
-          agent      <- peer(SessionId("untouched"))
-          harness    <- makeHarness(List(agent))
-          opening    <- harness.open(root, Ceiling.closed, PermissionPolicy.Closed).fork
-          request    <- agent.nextCall("session/new")
-          _          <- TestClock.adjust(idleFor + 1.second)
-          handshake  <- agent.releases.get
-          _          <- agent.opened(request)
-          id         <- opening.join
-          history    <- harness.grokHistory(id)
-          _          <- TestClock.adjust(9.seconds)
-          early      <- agent.releases.get
-          _          <- TestClock.adjust(1.second)
-          _          <- agent.closed.await
-          transcript <- harness.transcript(id)
-          retained   <- harness.grokHistory(id)
-          _          <- harness.close
-          releases   <- agent.releases.get
-        yield assertTrue(
-          id == agent.session,
-          handshake == 0,
-          early == 0,
-          releases == 1,
-          transcript.session == id,
-          transcript.events.isEmpty,
-          history.nonEmpty,
-          retained == history,
-        )
-      }
-    },
-    test("an active prompt survives expiry and receives a full new idle interval after journal flush") {
-      ZIO.scoped {
-        for
-          root         <- workspace
-          agent        <- peer(SessionId("active"))
-          flushing     <- Promise.make[Nothing, Unit]
-          flushed      <- Promise.make[Nothing, Unit]
-          harness      <- makeHarness(List(agent), holdCompletion(flushing, flushed))
-          id           <- open(harness, root, agent)
-          _            <- TestClock.adjust(3.seconds)
-          turn         <- harness.prompt(id, Prompt("park")).runCollect.fork
-          request      <- agent.nextCall("session/prompt")
-          _            <- TestClock.adjust(11.seconds)
-          whilePrompt  <- agent.releases.get
-          _            <- agent.finished(request)
-          _            <- flushing.await
-          _            <- TestClock.adjust(11.seconds)
-          whileJournal <- agent.releases.get
-          _            <- flushed.succeed(())
-          events       <- turn.join
-          _            <- TestClock.adjust(9.seconds)
-          early        <- agent.releases.get
-          _            <- TestClock.adjust(1.second)
-          _            <- agent.closed.await
-          transcript   <- harness.transcript(id)
-        yield assertTrue(
-          whilePrompt == 0,
-          whileJournal == 0,
-          early == 0,
-          events == Chunk(completed),
-          transcript.events == events,
-        )
-      }
-    },
-    test("a returning prompt waits for expiry cleanup and replay reloads the same id without moving its cursor") {
+    test("an untouched generation expires one idle interval after session/new and retains its continuation") {
       ZIO.scoped {
         for
           root      <- workspace
-          unloading <- Promise.make[Nothing, Unit]
-          allow     <- Promise.make[Nothing, Unit]
-          id = SessionId("resumable")
-          first   <- peer(id, unloading.succeed(()) *> allow.await)
-          second  <- peer(id)
-          third   <- peer(id)
-          harness <- makeHarness(List(first, second, third))
-          _       <- ZIO.addFinalizer(allow.succeed(()))
-          _       <- open(harness, root, first)
-          _       <- TestClock.adjust(idleFor)
-          _       <- unloading.await
-          prompt  <- harness.prompt(id, Prompt("after expiry")).runCollect.fork
-          _       <- TestClock.adjust(0.seconds)
-          waiting <- second.requests.size
-          _       <- allow.succeed(())
-          load    <- second.nextRequest("session/load")
-          _       <- second.loaded(load.id)
-          call    <- second.nextCall("session/prompt")
-          _       <- second.text("from the turn")
-          _       <- second.finished(call)
-          events  <- prompt.join
-          before  <- harness.page(id, None)
-          _       <- TestClock.adjust(idleFor)
-          _       <- second.closed.await
-          replay  <- harness.resume(id).runCollect.fork
-          reload  <- third.nextRequest("session/load")
-          _       <- third.text("from the turn")
-          _       <- third.loaded(reload.id)
-          log     <- replay.join
-          after   <- harness.page(id, None)
+          first     <- peer
+          harness   <- makeHarness(List(first))
+          opening   <- harness.open(publicId, local(root)).forkScoped
+          call      <- first.nextRequest("session/new")
+          _         <- TestClock.adjust(idleFor + 1.second)
+          handshake <- first.releases.get
+          _         <- first.opened(call.id)
+          session   <- opening.join
+          before    <- provider(session, GrokConfig.stdio)
+          _         <- TestClock.adjust(9.seconds)
+          early     <- first.releases.get
+          _         <- TestClock.adjust(1.second)
+          _         <- first.closed.await
+          after     <- provider(session, GrokConfig.stdio)
+          releases  <- first.releases.get
         yield assertTrue(
-          waiting == 0,
-          load.id == Json.Num(2),
-          call == Json.Num(3),
-          load.params == reload.params,
-          load.params.toString.contains(id.value),
-          log == events,
-          log == Chunk(Event.Assistant("from the turn"), completed),
-          after == before,
+          handshake == 0,
+          early == 0,
+          releases == 1,
+          before == after,
+          before.session.value == remoteId,
+          before.session.value != publicId.value,
+          before.history.nonEmpty,
         )
       }
     },
-    test("closing the server scope seals admissions while releasing live and in-flight generations") {
+    test("an active prompt survives expiry and receives a new interval after output flush") {
       ZIO.scoped {
         for
-          root       <- workspace
-          closing    <- Promise.make[Nothing, Unit]
-          allowClose <- Promise.make[Nothing, Unit]
-          left       <- peer(SessionId("first"))
-          right      <- peer(SessionId("second"))
-          loading    <- peer(SessionId("in-flight"), closing.succeed(()) *> allowClose.await)
-          owner      <- ZIO.acquireRelease(Scope.make)(_.close(Exit.unit))
-          harness    <- owner.extend(makeHarness(List(left, right, loading)))
-          first      <- open(harness, root, left)
-          second     <- open(harness, root, right)
-          inFlight   <- harness.open(root, Ceiling.closed, PermissionPolicy.Closed).fork
-          _          <- loading.nextCall("session/new")
-          shut       <- owner.close(Exit.unit).fork
-          admissions <- (for
-            _        <- closing.await
-            waiting  <- shut.poll
-            opened   <- harness.open(root, Ceiling.closed, PermissionPolicy.Closed).either
-            attached <- harness
-              .attach(
-                SessionRow(
-                  SessionId("too-late"),
-                  root,
-                  Ceiling.closed,
-                  None,
-                  SessionTools.Unset,
-                  Some(GrokHomeSpec.historyId),
-                ),
-                PermissionPolicy.Closed,
-              )
-              .either
-            old <- harness.transcript(first).either
-          yield assertTrue(
-            waiting.isEmpty,
-            opened == Left(HarnessFailure.Cancelled),
-            attached == Left(HarnessFailure.Cancelled),
-            old == Left(HarnessFailure.UnknownSession(first)),
-          )).ensuring(allowClose.succeed(()))
-          _        <- shut.join
-          aborted  <- inFlight.await
-          other    <- harness.transcript(second).either
-          releases <- ZIO.foreach(List(left, right, loading))(_.releases.get)
-        yield admissions && assertTrue(
-          aborted.causeOption.exists(cause =>
-            cause.isInterruptedOnly || cause.failureOption.contains(HarnessFailure.Cancelled)
-          ),
-          other == Left(HarnessFailure.UnknownSession(second)),
-          releases == List(1, 1, 1),
+          first    <- peer
+          harness  <- makeHarness(List(first))
+          session  <- open(harness, first)
+          flushing <- Promise.make[Nothing, Unit]
+          flushed  <- Promise.make[Nothing, Unit]
+          _        <- ZIO.addFinalizer(flushed.succeed(()))
+          prepared <- prepare(session, Prompt("park"), observe = _ => flushing.succeed(()) *> flushed.await)
+          _        <- TestClock.adjust(3.seconds)
+          turn     <- adapter(prepared.collect).forkScoped
+          request  <- first.nextRequest("session/prompt")
+          _        <- TestClock.adjust(11.seconds)
+          during   <- first.releases.get
+          _        <- first.text("pending output")
+          _        <- first.finished(request.id)
+          _        <- flushing.await
+          _        <- TestClock.adjust(11.seconds)
+          flush    <- first.releases.get
+          _        <- flushed.succeed(())
+          events   <- turn.join
+          _        <- TestClock.adjust(9.seconds)
+          early    <- first.releases.get
+          _        <- TestClock.adjust(1.second)
+          _        <- first.closed.await
+        yield assertTrue(
+          during == 0,
+          flush == 0,
+          early == 0,
+          events == Chunk(Event.Assistant("pending output"), completed),
         )
       }
     },
-    test("reattaching during retirement starts with a new journal after the old scope closes") {
+    test(
+      "warm continuation keeps the generation and expired continuation waits for cleanup then loads the same remote ID"
+    ) {
+      ZIO.scoped {
+        for
+          entered <- Promise.make[Nothing, Unit]
+          release <- Promise.make[Nothing, Unit]
+          first   <- makePeer(beforeClose = entered.succeed(()) *> release.await)
+          second  <- peer
+          harness <- makeHarness(List(first, second))
+          _       <- ZIO.addFinalizer(release.succeed(()))
+          session <- open(harness, first)
+          one     <- collect(session, Prompt("start")).forkScoped
+          prompt  <- first.nextRequest("session/prompt")
+          _       <- first.finished(prompt.id)
+          _       <- one.join
+          two     <- collect(session, Prompt("warm")).forkScoped
+          warm    <- first.nextRequest("session/prompt")
+          _       <- first.finished(warm.id)
+          _       <- two.join
+          _       <- TestClock.adjust(idleFor)
+          _       <- entered.await
+          cold    <- collect(session, Prompt("cold")).forkScoped
+          _       <- TestClock.adjust(0.seconds)
+          waiting <- second.requests.size
+          _       <- release.succeed(())
+          load    <- second.nextRequest("session/load")
+          _       <- second.text("discard old replay")
+          _       <- second.loaded(load.id)
+          fresh   <- second.nextRequest("session/prompt")
+          _       <- second.text("fresh response")
+          _       <- second.finished(fresh.id)
+          result  <- cold.join
+        yield assertTrue(
+          waiting == 0,
+          prompt.id == Json.Num(3),
+          warm.id == Json.Num(4),
+          fresh.id == Json.Num(3),
+          load.params.toString.contains(remoteId),
+          !load.params.toString.contains(publicId.value),
+          result == Chunk(Event.Assistant("fresh response"), completed),
+        )
+      }
+    },
+    test("a warm prompt can reject without retry; the next action attempts one load of the same session") {
+      ZIO.scoped {
+        val reason           = RpcRejection.bounded(-32603, "Path not found")
+        val rejection        = HarnessFailure.Protocol(ProtocolFault.Rejected(reason))
+        val restoreRejection = HarnessFailure.Protocol(ProtocolFault.RestoreRejected(reason))
+        for
+          first    <- peer
+          next     <- peer
+          harness  <- makeHarness(List(first, next))
+          session  <- open(harness, first)
+          initial  <- collect(session, Prompt("complete")).forkScoped
+          started  <- first.nextRequest("session/prompt")
+          _        <- first.finished(started.id)
+          _        <- initial.join
+          warm     <- collect(session, Prompt("warm")).forkScoped
+          rejected <- first.nextRequest("session/prompt")
+          _        <- first.replies.offer(Some(Wire.fail(rejected.id, -32603, "Path not found")))
+          outcome  <- warm.join
+          prior    <- first.requests.size
+          unopened <- next.requests.size
+          restore  <- collect(session, Prompt("explicit retry")).either.forkScoped
+          load     <- next.nextRequest("session/load")
+          _        <- next.replies.offer(Some(Wire.fail(load.id, -32603, "Path not found")))
+          failed   <- restore.join
+          pending  <- next.requests.size
+          retired  <- next.releases.get
+        yield assertTrue(
+          outcome == Chunk(Event.TurnFinished(TurnOutcome.Failed(rejection))),
+          failed == Left(restoreRejection),
+          prior == 0,
+          unopened == 0,
+          pending == 0,
+          retired == 1,
+          load.params.toString.contains(remoteId),
+        )
+      }
+    },
+    test("closing Terret waits for admitted and in-flight sessions, then rejects new admissions") {
       ZIO.scoped {
         for
           root    <- workspace
-          closing <- Promise.make[Nothing, Unit]
+          entered <- Promise.make[Nothing, Unit]
           release <- Promise.make[Nothing, Unit]
-          agent   <- peer(SessionId("retiring"), closing.succeed(()) *> release.await)
-          harness <- makeHarness(List(agent))
-          id      <- open(harness, root, agent)
-          _       <- harness.note(id, Event.Assistant("retired"))
+          first   <- peer
+          loading <- makePeer(beforeClose = entered.succeed(()) *> release.await)
+          harness <- makeHarness(List(first, loading))
+          service <- server(harness)
+          opening <- service.open(root).forkScoped
+          call    <- first.nextRequest("session/new")
+          _       <- first.opened(call.id)
+          _       <- opening.join
+          pending <- service.open(root).forkScoped
+          _       <- loading.nextRequest("session/new")
           _       <- ZIO.addFinalizer(release.succeed(()))
-          retired <- harness.retire(id).fork
-          _       <- closing.await
-          row = SessionRow(id, root, Ceiling.closed, None, SessionTools.Unset, Some(GrokHomeSpec.historyId))
-          attached <- harness.attach(row, PermissionPolicy.Closed).fork
-          _        <- TestClock.adjust(0.seconds)
-          waiting  <- attached.poll
-          _        <- release.succeed(())
-          _        <- retired.join
-          _        <- attached.join
-          _        <- harness.note(id, Event.Assistant("replacement"))
-          page     <- harness.page(id, None)
-        yield assertTrue(waiting.isEmpty, page.events.map(_.event) == Chunk(Event.Assistant("replacement")))
+          closing <- service.shutdown.forkScoped
+          _       <- entered.await
+          waiting <- closing.poll
+          refused <- service.open(root).either.ensuring(release.succeed(()))
+          _       <- closing.join
+          aborted <- pending.await
+          counts  <- ZIO.foreach(List(first, loading))(_.releases.get)
+        yield assertTrue(
+          waiting.isEmpty,
+          refused == Left(TerretError.Closed),
+          aborted.isInterrupted,
+          counts == List(1, 1),
+        )
       }
     },
-    test("a blocked cancellation write is bounded and late updates stay on the discarded generation") {
+    test("stop before run leaves its warm generation available and sends no stale prompt") {
       ZIO.scoped {
         for
-          root         <- workspace
-          agent        <- peer(SessionId("cancel-then-prompt"), onCancel = ZIO.never)
-          replacement  <- peer(agent.session)
-          harness      <- makeHarness(List(agent, replacement))
-          id           <- open(harness, root, agent)
-          first        <- harness.prompt(id, Prompt("cancel me")).runCollect.fork
-          firstCall    <- agent.nextCall("session/prompt")
-          _            <- harness.cancel(id)
-          notification <- agent.requests.take
-          _            <- agent.text("late update")
-          _            <- TestClock.adjust(1.second)
-          firstEvents  <- first.join
-          _            <- agent.closed.await
-          second       <- harness.prompt(id, Prompt("keep going")).runCollect.fork
-          load         <- replacement.nextCall("session/load")
-          _            <- replacement.loaded(load)
-          secondCall   <- replacement.nextCall("session/prompt")
-          _            <- replacement.finished(secondCall)
-          secondEvents <- second.join
-          releases     <- agent.releases.get
+          first    <- peer
+          harness  <- makeHarness(List(first))
+          session  <- open(harness, first)
+          prepared <- prepare(session, Prompt("stale"))
+          _        <- prepared.turn.stop
+          result   <- prepared.collect
+          pending  <- first.requests.size
+          next     <- collect(session, Prompt("successor")).forkScoped
+          call     <- first.nextRequest("session/prompt")
+          _        <- first.finished(call.id)
+          events   <- next.join
         yield assertTrue(
-          firstCall == Json.Num(3),
-          secondCall == Json.Num(3),
-          notification == Wire.Note("session/cancel", Json.Obj("sessionId" -> Json.Str(id.value))),
-          firstEvents == Chunk(cancelled),
-          secondEvents == Chunk(completed),
+          result == Chunk(cancelled),
+          pending == 0,
+          call.id == Json.Num(3),
+          call.params.toString.contains("successor"),
+          events == Chunk(completed),
+        )
+      }
+    },
+    test("cancel bounds a blocked write, discards late output, and the successor reloads") {
+      ZIO.scoped {
+        for
+          first    <- makePeer(onCancel = ZIO.never)
+          next     <- peer
+          harness  <- makeHarness(List(first, next))
+          session  <- open(harness, first)
+          prepared <- prepare(session, Prompt("cancel me"))
+          running  <- prepared.collect.forkScoped
+          _        <- first.nextRequest("session/prompt")
+          _        <- prepared.turn.stop
+          signal   <- first.requests.take
+          _        <- first.text("late update")
+          _        <- TestClock.adjust(1.second)
+          ended    <- running.join
+          _        <- first.closed.await
+          retry    <- collect(session, Prompt("keep going")).forkScoped
+          load     <- next.nextRequest("session/load")
+          _        <- next.loaded(load.id)
+          prompt   <- next.nextRequest("session/prompt")
+          _        <- next.finished(prompt.id)
+          resumed  <- retry.join
+          releases <- first.releases.get
+        yield assertTrue(
+          signal == Wire.Note("session/cancel", Json.Obj("sessionId" -> Json.Str(remoteId))),
+          ended == Chunk(cancelled),
+          resumed == Chunk(completed),
           releases == 1,
         )
       }
     },
-    test("a prompt cancelled while queued behind a replay never reaches the pipe") {
+    test("a rejected replay leaves Terret's cursor empty and a retry recovers the whole history") {
       ZIO.scoped {
         for
           root    <- workspace
-          agent   <- peer(SessionId("queued"))
-          harness <- makeHarness(List(agent))
-          id      <- open(harness, root, agent)
-          replay  <- harness.resume(id).runCollect.fork
-          load    <- agent.nextCall("session/load")
-          queued  <- harness.prompt(id, Prompt("do not send")).runCollect.fork
-          _       <- TestClock.adjust(0.seconds)
-          _       <- harness.cancel(id)
-          _       <- agent.loaded(load)
-          _       <- replay.join
-          events  <- queued.join
-          sent    <- agent.requests.size
-        yield assertTrue(events == Chunk(cancelled), sent == 0)
-      }
-    },
-    test("a rejected replay publishes no prefix and a retry can recover the whole history") {
-      ZIO.scoped {
-        for
-          root    <- workspace
-          agent   <- peer(SessionId("rejected-replay"))
-          next    <- peer(agent.session)
-          harness <- makeHarness(List(agent, next))
-          id      <- open(harness, root, agent)
-          replay  <- harness.resume(id).runCollect.either.fork
-          load    <- agent.nextCall("session/load")
-          _       <- agent.text("partial")
-          _       <- agent.replies.offer(Some(Wire.fail(load, -32000, "cannot load")))
+          first   <- peer
+          next    <- peer
+          harness <- makeHarness(List(first, next))
+          service <- server(harness)
+          opening <- service.open(root).forkScoped
+          call    <- first.nextRequest("session/new")
+          _       <- first.opened(call.id)
+          session <- opening.join
+          replay  <- service.resume(session.id).runCollect.either.forkScoped
+          load    <- first.nextRequest("session/load")
+          _       <- first.text("partial")
+          _       <- first.replies.offer(Some(Wire.fail(load.id, -32000, "cannot load")))
           failed  <- replay.join
-          empty   <- harness.page(id, None)
-          retry   <- harness.resume(id).runCollect.fork
-          reload  <- next.nextCall("session/load")
+          empty   <- service.page(session.id, None)
+          retry   <- service.resume(session.id).runCollect.forkScoped
+          reload  <- next.nextRequest("session/load")
           _       <- next.text("full history")
-          _       <- next.loaded(reload)
-          events  <- retry.join
+          _       <- next.loaded(reload.id)
+          result  <- retry.join
         yield assertTrue(
           failed == Left(
-            HarnessFailure.Protocol(ProtocolFault.Rejected(RpcRejection.bounded(-32000, "cannot load", None)))
+            TerretError.Harness(
+              HarnessFailure.Protocol(ProtocolFault.RestoreRejected(RpcRejection.bounded(-32000, "cannot load")))
+            )
           ),
           empty.events.isEmpty,
           empty.cursor.isEmpty,
-          events == Chunk(Event.Assistant("full history")),
+          result == Chunk(Event.Assistant("full history")),
         )
       }
     },
-  ) @@ TestAspect.timeout(20.seconds)
+  )
 
-  private def open(harness: GrokHarness, root: Workspace, agent: Peer): IO[HarnessFailure, SessionId] =
+  def spec = tests @@ TestAspect.timeout(20.seconds)
+
+  private def timeoutOpen(phase: SetupPhase, method: String) = test(s"silent $method retires before admission fails") {
+    ZIO.scoped {
+      for
+        root    <- workspace
+        first   <- makePeer(autoInitialize = phase != SetupPhase.Handshake)
+        harness <- makeHarness(List(first))
+        opening <- harness.open(publicId, local(root)).either.forkScoped
+        _       <- first.nextRequest(method)
+        _       <- TestClock.adjust(AcpTurn.setupBudget)
+        result  <- opening.join
+        closed  <- first.releases.get
+      yield assertTrue(result == Left(timeout(phase)), closed == 1)
+    }
+  }
+
+  private def open(
+      harness: GrokHarness,
+      agent: Peer,
+  ): ZIO[Scope, HarnessFailure | terret.workspace.WorkspaceError, harness.Session] =
     for
-      pending <- harness.open(root, Ceiling.closed, PermissionPolicy.Closed).fork
-      request <- agent.nextCall("session/new")
-      _       <- agent.opened(request)
-      id      <- pending.join
-    yield id
+      root    <- workspace
+      pending <- harness.open(publicId, local(root)).forkScoped
+      request <- agent.nextRequest("session/new")
+      _       <- agent.opened(request.id)
+      session <- pending.join
+    yield session
 
-  private def makeHarness(agents: List[Peer], milestones: MilestoneSink = MilestoneSink.discard) =
+  private def makeHarness(agents: List[Peer]) =
     for
       timeout <- ZIO.fromEither(GrokIdleTimeout.from(idleFor))
       pending <- Ref.make(agents)
@@ -391,7 +381,6 @@ object GrokIdleLifecycleSpec extends ZIOSpecDefault:
         GrokConfig.stdio.withIdleTimeout(timeout),
         unusedSpawner,
         acp,
-        milestones = milestones,
         sandbox = ShellSandbox.missing,
         homes = GrokHomeSpec.stub,
       )
@@ -401,85 +390,65 @@ object GrokIdleLifecycleSpec extends ZIOSpecDefault:
     def spawn(command: String, args: Chunk[String], cwd: Workspace, home: Path) =
       ZIO.fail(SpawnError.Launch(LaunchError.StartFailed))
 
-  private def holdCompletion(entered: Promise[Nothing, Unit], release: Promise[Nothing, Unit]): MilestoneSink = new:
-    def started(id: SessionId, cursor: Option[Long], epoch: Long): UIO[Unit] = ZIO.unit
-    def appended(id: SessionId, entry: Entry): UIO[Unit]                     =
-      (entered.succeed(()) *> release.await).when(entry.event == completed).unit
-    def failed(id: SessionId, failure: HarnessFailure, cursor: Option[Long], epoch: Long): UIO[Unit] = ZIO.unit
-
   private def timeout(phase: SetupPhase): HarnessFailure = HarnessFailure.Protocol(ProtocolFault.TimedOut(phase))
 
-  private enum Initialization:
-    case Reply, Park
-
   private final case class Peer(
-      session: SessionId,
       requests: Queue[Wire],
       replies: Queue[Option[Json]],
       releases: Ref[Int],
       closed: Promise[Nothing, Unit],
       beforeClose: UIO[Unit],
       onCancel: UIO[Unit],
-      initialize: Initialization,
+      autoInitialize: Boolean,
   ) extends RpcPipe:
-    def read: IO[HarnessFailure, Option[Json]] = replies.take
-
+    def read: IO[HarnessFailure, Option[Json]]      = replies.take
     def write(json: Json): IO[HarnessFailure, Unit] =
       ZIO.fromEither(Wire.parse(json)).mapError(HarnessFailure.Protocol(_)).flatMap {
-        case Wire.Call(id, "initialize", _) if initialize == Initialization.Reply =>
-          reply(id, Json.Obj("protocolVersion" -> Json.Num(1)))
-        case note @ Wire.Note("session/cancel", _) => requests.offer(note) *> onCancel
-        case request                               => requests.offer(request).unit
+        case Wire.Call(id, "initialize", _) if autoInitialize => reply(id, Json.Obj("protocolVersion" -> Json.Num(1)))
+        case note @ Wire.Note("session/cancel", _)            => requests.offer(note) *> onCancel
+        case request                                          => requests.offer(request).unit
       }
-
-    def close: UIO[Unit] = replies.offer(None).unit
-
+    def close: UIO[Unit]   = replies.offer(None).unit
     def release: UIO[Unit] = beforeClose *> close *> releases.update(_ + 1) *> closed.succeed(()).unit
-
-    def nextRequest(method: String): IO[HarnessFailure, Wire.Call] =
-      requests.take.flatMap {
-        case call @ Wire.Call(_, `method`, _) => ZIO.succeed(call)
-        case _                                => ZIO.fail(incomplete)
-      }
-
-    def nextCall(method: String): IO[HarnessFailure, Json] = nextRequest(method).map(_.id)
-
-    def loaded(id: Json): UIO[Unit] = reply(id, Json.Obj())
-
-    def text(value: String): UIO[Unit] = replies
-      .offer(
-        Some(
-          Wire.notify(
-            "session/update",
-            Json.Obj(
-              "sessionId" -> Json.Str(session.value),
-              "update"    -> Json.Obj(
-                "sessionUpdate" -> Json.Str("agent_message_chunk"),
-                "content"       -> Json.Obj("type" -> Json.Str("text"), "text" -> Json.Str(value)),
+    def nextRequest(method: String): IO[HarnessFailure, Wire.Call] = requests.take.flatMap {
+      case call @ Wire.Call(_, `method`, _) => ZIO.succeed(call)
+      case _                                => ZIO.fail(incomplete)
+    }
+    def loaded(id: Json): UIO[Unit]                            = reply(id, Json.Obj())
+    def text(value: String): UIO[Unit]                         = update("agent_message_chunk", value)
+    def thought(value: String): UIO[Unit]                      = update("agent_thought_chunk", value)
+    private def update(kind: String, value: String): UIO[Unit] =
+      replies
+        .offer(
+          Some(
+            Wire.notify(
+              "session/update",
+              Json.Obj(
+                "sessionId" -> Json.Str(remoteId),
+                "update"    -> Json.Obj(
+                  "sessionUpdate" -> Json.Str(kind),
+                  "content"       -> Json.Obj("type" -> Json.Str("text"), "text" -> Json.Str(value)),
+                ),
               ),
-            ),
+            )
           )
         )
-      )
-      .unit
-
-    def opened(id: Json): UIO[Unit] = reply(id, Json.Obj("sessionId" -> Json.Str(session.value)))
-
-    def finished(id: Json): UIO[Unit] = reply(id, Json.Obj("stopReason" -> Json.Str("end_turn")))
-
+        .unit
+    def opened(id: Json): UIO[Unit]                    = reply(id, Json.Obj("sessionId" -> Json.Str(remoteId)))
+    def finished(id: Json): UIO[Unit]                  = reply(id, Json.Obj("stopReason" -> Json.Str("end_turn")))
     private def reply(id: Json, body: Json): UIO[Unit] = replies.offer(Some(Wire.ok(id, body))).unit
-  end Peer
 
-  private def peer(
-      session: SessionId,
+  private def peer: UIO[Peer] = makePeer()
+
+  private def makePeer(
       beforeClose: UIO[Unit] = ZIO.unit,
       onCancel: UIO[Unit] = ZIO.unit,
-      initialize: Initialization = Initialization.Reply,
+      autoInitialize: Boolean = true,
   ): UIO[Peer] =
     for
       requests <- Queue.unbounded[Wire]
       replies  <- Queue.unbounded[Option[Json]]
       releases <- Ref.make(0)
       closed   <- Promise.make[Nothing, Unit]
-    yield Peer(session, requests, replies, releases, closed, beforeClose, onCancel, initialize)
+    yield Peer(requests, replies, releases, closed, beforeClose, onCancel, autoInitialize)
 end GrokIdleLifecycleSpec

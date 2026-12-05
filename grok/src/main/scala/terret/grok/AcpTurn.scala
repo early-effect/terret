@@ -57,7 +57,7 @@ object AcpTurn:
       scope,
       (requestId, method, params) => answer(pipe, requestId, method, params, scope),
       (result, cancelled) => AcpEvents.stop(result, cancelled).map(outcome => Chunk(Event.TurnFinished(outcome))),
-      failure => Right(Chunk(Event.TurnFinished(TurnOutcome.Failed(failure)))),
+      reason => Right(Chunk(Event.TurnFinished(TurnOutcome.Failed(rejection(reason))))),
     )
 
   def load(pipe: RpcPipe, expect: Json, scope: Scope): ZStream[Any, HarnessFailure, Event] =
@@ -67,7 +67,7 @@ object AcpTurn:
       scope,
       (requestId, method, params) => answer(pipe, requestId, method, params, scope),
       (_, _) => Right(Chunk.empty),
-      failure => Left(failure),
+      reason => Left(HarnessFailure.Protocol(ProtocolFault.RestoreRejected(reason))),
     )
 
   private def rejection(reason: RpcRejection): HarnessFailure =
@@ -145,7 +145,7 @@ object AcpTurn:
       scope: Scope,
       onCall: (Json, String, Json) => IO[HarnessFailure, Chunk[Event]],
       onOk: (Json, Boolean) => Either[ProtocolFault, Chunk[Event]],
-      onErr: HarnessFailure => Either[HarnessFailure, Chunk[Event]],
+      onErr: RpcRejection => Either[HarnessFailure, Chunk[Event]],
   ): ZStream[Any, HarnessFailure, Event] =
     ZStream.unwrap {
       Ref.make(false).map { done =>
@@ -168,7 +168,7 @@ object AcpTurn:
       scope: Scope,
       onCall: (Json, String, Json) => IO[HarnessFailure, Chunk[Event]],
       onOk: (Json, Boolean) => Either[ProtocolFault, Chunk[Event]],
-      onErr: HarnessFailure => Either[HarnessFailure, Chunk[Event]],
+      onErr: RpcRejection => Either[HarnessFailure, Chunk[Event]],
   ): IO[HarnessFailure, Step] =
     pipe.read.flatMap {
       case None       => ZIO.fail(HarnessFailure.Protocol(ProtocolFault.Incomplete))
@@ -193,7 +193,7 @@ object AcpTurn:
               ZIO.fromEither(onOk(result, cancelled)).mapBoth(HarnessFailure.Protocol(_), Step.Done(_))
             }
           case Wire.Err(got, reason) if Wire.sameId(got, expect) =>
-            ZIO.fromEither(onErr(rejection(reason))).map(Step.Done(_))
+            ZIO.fromEither(onErr(reason)).map(Step.Done(_))
           case Wire.Ok(_, _) | Wire.Err(_, _) => ZIO.succeed(Step.Emit(Chunk.empty))
         }
     }

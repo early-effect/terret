@@ -4,20 +4,26 @@ import terret.Terret
 import terret.config.TerretConfig
 import terret.error.TerretError
 import terret.event.{Event, TurnOutcome}
+import terret.harness.{HarnessFailure, ProtocolFault, RpcRejection, SavedContinuation}
 import terret.hooks.Hooks
-import terret.permission.{Ceiling, PermissionPolicy, SessionTools}
+import terret.permission.{PermissionPolicy, SessionTools}
 import terret.prompt.Prompt
-import terret.session.{SessionId, SessionIndex, SessionRow}
+import terret.session.{SessionId, SessionIndex, SessionIndexError, SessionState}
 import terret.workspace.Workspace
+import zio.json.*
+import zio.json.ast.Json
 import zio.test.*
 import zio.{Chunk, Queue, Ref, ZIO, durationInt}
 
 import java.nio.file.attribute.PosixFilePermissions
 import java.nio.file.{Files, Path}
+import java.util.UUID
 object ResumeSpawnSpec extends ZIOSpecDefault:
   def spec = suite("resume spawn")(
     restart(GrokTransport.Cli),
     restart(GrokTransport.AcpStdio),
+    restartBeforeDispatch(GrokTransport.Cli),
+    restartBeforeDispatch(GrokTransport.AcpStdio),
     test("idle ACP replay and run reopen disk history in fresh processes without moving old cursors") {
       ZIO.scoped {
         for
@@ -60,9 +66,124 @@ object ResumeSpawnSpec extends ZIOSpecDefault:
           failed  <- terret.open(fixture.workspace).either
           seen    <- fixture.calls.get
           gone    <- ZIO.attemptBlocking(seen.forall(call => !Files.exists(call.home))).orDie
-        yield assertTrue(failed.isLeft, seen.length == 1, gone)
+          backed  <- historyDirectories(fixture)
+        yield assertTrue(failed.isLeft, seen.length == 1, gone, backed.isEmpty)
       }
     },
+    test("index publication failure rolls back the live child and its uncommitted history") {
+      ZIO.scoped {
+        for
+          fixture <- setup
+          _       <- ZIO.attemptBlocking(Files.createDirectories(fixture.index)).orDie
+          terret  <- server(fixture, GrokTransport.AcpStdio)
+          result  <- terret.open(fixture.workspace).either
+          seen    <- fixture.calls.get
+          gone    <- ZIO.attemptBlocking(seen.forall(call => !Files.exists(call.home))).orDie
+          backing <- historyDirectories(fixture)
+          opened  <- terret.list
+        yield assertTrue(
+          result == Left(TerretError.Sessions(SessionIndexError.Unreadable)),
+          seen.size == 1,
+          gone,
+          backing.isEmpty,
+          opened.isEmpty,
+        )
+      }
+    },
+    test("an expired never-sent ACP session retries a failed checkpoint before sending the first prompt") {
+      ZIO.scoped {
+        for
+          fixture <- setup
+          _       <- ZIO.attemptBlocking(Files.writeString(fixture.agent, neverSentScript)).orDie
+          timeout <- ZIO.fromEither(GrokIdleTimeout.from(3.seconds))
+          terret  <- server(fixture, GrokTransport.AcpStdio, timeout)
+          session <- terret.open(fixture.workspace)
+          before  <- SessionIndex.file(fixture.index).flatMap(_.get(session.id))
+          _       <- fixture.released.take
+          backup = fixture.state.resolve("checkpoint-backup.json")
+          _ <- ZIO.attemptBlocking {
+            Files.move(fixture.index, backup)
+            Files.createDirectory(fixture.index)
+          }.orDie
+          refused <- terret.run(session.id, Prompt("must not reach provider")).runCollect.either
+          failed  <- terret.status(session.id)
+          _       <- ZIO.attemptBlocking {
+            Files.delete(fixture.index)
+            Files.move(backup, fixture.index)
+          }.orDie
+          events <- terret.run(session.id, Prompt("first after expiry")).runCollect
+          after  <- SessionIndex.file(fixture.index).flatMap(_.get(session.id))
+          seen   <- fixture.calls.get
+          stores <- historyDirectories(fixture)
+        yield assertTrue(
+          events == Chunk(Event.Assistant("checkpointed before prompt"), Event.TurnFinished(TurnOutcome.Completed)),
+          before.map(_.session).contains(session.id),
+          after.map(_.session).contains(session.id),
+          before.map(_.continuation) != after.map(_.continuation),
+          refused == Left(TerretError.Sessions(SessionIndexError.Unwritable)),
+          failed.state == SessionState.Ended(TurnOutcome.CheckpointFailed(SessionIndexError.Unwritable)),
+          seen.size == 2,
+          stores.size() == 1,
+        )
+      }
+    } @@ TestAspect.withLiveClock @@ TestAspect.timeout(15.seconds),
+    test("a delivered prompt cancelled before persistence reports the rejected load and keeps its transcript") {
+      ZIO.scoped {
+        val rejected =
+          HarnessFailure.Protocol(ProtocolFault.RestoreRejected(RpcRejection.bounded(-32603, "Path not found")))
+        for
+          fixture <- setup
+          terret  <- server(fixture, GrokTransport.AcpStdio)
+          session <- terret.open(fixture.workspace)
+          _       <- terret.start(session.id, Prompt("park without history"))
+          ready   <- terret.follow(session.id, None).map(_.event).collect { case plan: Event.Plan => plan }.runHead
+          _       <- terret.cancel(session.id)
+          before  <- terret.page(session.id, None)
+          opened  <- terret.open(fixture.workspace, resume = Some(session.id.value))
+          failed  <- terret.run(session.id, Prompt("continue")).runCollect.either
+          after   <- terret.page(session.id, None)
+          seen    <- fixture.calls.get
+          stores  <- historyDirectories(fixture)
+          absent  <- ZIO
+            .attemptBlocking(!stores.stream().anyMatch(path => Files.exists(path.resolve("%2Ffixture"))))
+            .orDie
+        yield assertTrue(
+          ready.nonEmpty,
+          before.events.map(_.event).contains(Event.TurnFinished(TurnOutcome.Cancelled)),
+          opened.id == session.id,
+          failed == Left(TerretError.Harness(rejected)),
+          after.events.take(before.events.size) == before.events,
+          seen.size == 2,
+          absent,
+        )
+      }
+    } @@ TestAspect.withLiveClock @@ TestAspect.timeout(15.seconds),
+    test("cancelling after ACP history lands reloads the same conversation and advances the original journal") {
+      ZIO.scoped {
+        for
+          fixture <- setup
+          terret  <- server(fixture, GrokTransport.AcpStdio)
+          session <- terret.open(fixture.workspace, tools = SessionTools.refused)
+          _       <- terret.start(session.id, Prompt("persist then park"))
+          ready   <- terret.follow(session.id, None).map(_.event).collect { case plan: Event.Plan => plan }.runHead
+          _       <- terret.cancel(session.id)
+          before  <- terret.page(session.id, None)
+          ended   <- terret.status(session.id)
+          resumed <- terret.run(session.id, Prompt("continue")).runCollect
+          after   <- terret.page(session.id, before.cursor)
+          calls   <- fixture.calls.get
+          stores  <- historyDirectories(fixture)
+        yield assertTrue(
+          ready.nonEmpty,
+          ended.state == SessionState.Ended(TurnOutcome.Cancelled),
+          before.events.map(_.event).contains(Event.TurnFinished(TurnOutcome.Cancelled)),
+          resumed == Chunk(Event.Assistant("memory from first turn"), Event.TurnFinished(TurnOutcome.Completed)),
+          after.events.map(_.event) == resumed,
+          calls.size == 2,
+          stores.size() == 1,
+        )
+      }
+    } @@ TestAspect.withLiveClock @@ TestAspect.timeout(15.seconds),
     test("shutdown kills a CLI child parked in stdout and removes its isolated home") {
       ZIO.scoped {
         for
@@ -77,7 +198,7 @@ object ResumeSpawnSpec extends ZIOSpecDefault:
             )
           }.orDie
           terret  <- server(fixture, GrokTransport.Cli)
-          session <- terret.open(fixture.workspace)
+          session <- terret.open(fixture.workspace, tools = SessionTools.refused)
           _       <- terret.start(session.id, Prompt("park"))
           ready   <- terret.follow(session.id, None).map(_.event).collect { case plan: Event.Plan => plan }.runHead
           _       <- terret.shutdown
@@ -90,9 +211,16 @@ object ResumeSpawnSpec extends ZIOSpecDefault:
       ZIO.scoped {
         for
           fixture <- setup
-          index   <- SessionIndex.file(fixture.index)
-          legacy = SessionRow(legacyId, fixture.workspace, Ceiling.closed, None, SessionTools.Unset)
-          _       <- index.save(legacy)
+          _       <- ZIO.attemptBlocking {
+            Files.createDirectories(fixture.state)
+            val legacy = Json.Obj(
+              "session"   -> Json.Str(legacyId.value),
+              "workspace" -> Json.Str(fixture.workspace.path.toString),
+              "allow"     -> Json.Arr(),
+              "tools"     -> Json.Obj("grants" -> Json.Arr(), "narrowed" -> Json.Bool(true)),
+            )
+            Files.writeString(fixture.index, Json.Obj("sessions" -> Json.Arr(legacy)).toJson)
+          }.orDie
           results <- ZIO.foreach(Chunk(GrokTransport.Cli, GrokTransport.AcpStdio)) { transport =>
             ZIO.scoped(
               server(fixture, transport).flatMap(_.open(fixture.workspace, resume = Some(legacyId.value))).either
@@ -100,10 +228,65 @@ object ResumeSpawnSpec extends ZIOSpecDefault:
           }
           seen <- fixture.calls.get
           old  <- ZIO.attemptBlocking(Files.readString(fixture.legacy)).orDie
-        yield assertTrue(results.forall(_ == Left(TerretError.BadResume)), seen.isEmpty, old == "untouched")
+        yield assertTrue(
+          results.forall(_ == Left(TerretError.Harness(HarnessFailure.BadResume))),
+          seen.isEmpty,
+          old == "untouched",
+        )
       }
     },
   )
+
+  private def restartBeforeDispatch(transport: GrokTransport) =
+    test(s"$transport preserves the first-delivery state across restart") {
+      ZIO.scoped {
+        for
+          fixture <- setup
+          _       <- ZIO
+            .attemptBlocking(Files.writeString(fixture.agent, neverSentScript))
+            .when(transport == GrokTransport.AcpStdio)
+          id <- ZIO.scoped {
+            server(fixture, transport).flatMap(_.open(fixture.workspace, tools = SessionTools.refused)).map(_.id)
+          }
+          callsBefore <- fixture.calls.get
+          config      <- ZIO.fromEither(GrokConfig.make(fixture.agent.toString, transport, GrokApproval.Ask, None))
+          before      <- persisted(fixture, id, config)
+          result      <- ZIO.scoped {
+            for
+              terret <- server(fixture, transport)
+              opened <- terret.open(fixture.workspace, resume = Some(id.value))
+              events <- terret.run(opened.id, Prompt("first after restart")).runCollect
+            yield (opened.id, events)
+          }
+          (opened, events) = result
+          after <- persisted(fixture, id, config)
+          calls <- fixture.calls.get
+          wire = transport match
+            case GrokTransport.Cli =>
+              calls.drop(callsBefore.size).exists(_.args.contains("-s")) && after.session == before.session
+            case GrokTransport.AcpStdio =>
+              events.contains(Event.Assistant("checkpointed before prompt")) && after.session != before.session
+            case GrokTransport.AcpWebSocket => false
+        yield assertTrue(
+          opened == id,
+          wire,
+          calls.size == callsBefore.size + 1,
+          events.contains(Event.TurnFinished(TurnOutcome.Completed)),
+          before.delivery == GrokContinuation.Delivery.Unsent,
+          after.delivery == GrokContinuation.Delivery.MayHaveSent,
+          before.history == after.history,
+        )
+      }
+    } @@ TestAspect.withLiveClock @@ TestAspect.timeout(15.seconds)
+
+  private def persisted(fixture: Fixture, id: SessionId, config: GrokConfig) =
+    SessionIndex.file(fixture.index).flatMap(_.get(id)).flatMap { row =>
+      ZIO
+        .fromOption(row.flatMap(_.continuation match
+          case SavedContinuation.Saved(ref) => GrokContinuation.decode(ref, config).toOption
+          case SavedContinuation.ProcessLocal | SavedContinuation.Pending => None))
+        .orElseFail(HarnessFailure.BadResume)
+    }
 
   private def restart(transport: GrokTransport) =
     test(s"$transport restores the isolated disk store across server restart") {
@@ -131,12 +314,22 @@ object ResumeSpawnSpec extends ZIOSpecDefault:
             yield (selected.id, attached, retained)
           }
           (selected, attached, resumed) = second
-          after <- fixture.calls.get
-          index <- SessionIndex.file(fixture.index)
-          row   <- index.get(id)
+          after  <- fixture.calls.get
+          index  <- SessionIndex.file(fixture.index)
+          row    <- index.get(id)
+          config <- ZIO.fromEither(GrokConfig.make(fixture.agent.toString, transport, GrokApproval.Ask, None))
+          remote <- ZIO
+            .fromOption(row.flatMap(_.continuation match
+              case SavedContinuation.Saved(ref) => GrokContinuation.decode(ref, config).toOption
+              case SavedContinuation.ProcessLocal | SavedContinuation.Pending => None))
+            .orElseFail(HarnessFailure.BadResume)
           proof <- ZIO.attemptBlocking {
-            val stores = row.flatMap(_.grokHistory).map { token =>
-              fixture.state.resolve("grok-history").resolve(token.toString).resolve("%2Ffixture").resolve(id.value)
+            val stores = remote.history.map { token =>
+              fixture.state
+                .resolve("grok-history")
+                .resolve(token.toString)
+                .resolve("%2Ffixture")
+                .resolve(remote.session.value)
             }
             (
               after.forall(call => !Files.exists(call.home)),
@@ -151,6 +344,7 @@ object ResumeSpawnSpec extends ZIOSpecDefault:
           (newGone, diskPresent, old, source) = proof
         yield assertTrue(
           id == selected,
+          id.value != remote.session.value,
           row.exists(_.tools == SessionTools.refused),
           created.contains(Event.TurnFinished(TurnOutcome.Completed)),
           resumed == Chunk(Event.Assistant("memory from first turn"), Event.TurnFinished(TurnOutcome.Completed)),
@@ -176,6 +370,15 @@ object ResumeSpawnSpec extends ZIOSpecDefault:
       released: Queue[Unit],
   ):
     def index: Path = state.resolve(SessionIndex.FileName)
+
+  private def historyDirectories(fixture: Fixture) = ZIO.attemptBlocking {
+    val history = fixture.state.resolve("grok-history")
+    if Files.isDirectory(history) then
+      val children = Files.list(history)
+      try children.toList
+      finally children.close()
+    else java.util.List.of[Path]()
+  }.orDie
 
   private val legacyId = SessionId("legacy")
 
@@ -214,7 +417,9 @@ object ResumeSpawnSpec extends ZIOSpecDefault:
     )
     val disk            = GrokHome.live(fixture.source, fixture.state)
     val homes: GrokHome = new:
-      def open(history: GrokHome.History) = ZIO.addFinalizer(fixture.released.offer(())) *> disk.open(history)
+      def reserve                = disk.reserve
+      def backing(history: UUID) = disk.backing(history)
+      def open(history: UUID)    = ZIO.addFinalizer(fixture.released.offer(())) *> disk.open(history)
     for
       config   <- ZIO.fromEither(GrokConfig.make(fixture.agent.toString, transport, GrokApproval.Ask, None, timeout))
       index    <- SessionIndex.file(fixture.index)
@@ -239,6 +444,26 @@ object ResumeSpawnSpec extends ZIOSpecDefault:
       )
     yield terret
 
+  private val neverSentScript =
+    """|#!/bin/sh
+       |set -eu
+       |id="provider-$$"
+       |while IFS= read -r line; do
+       |  case "$line" in
+       |    *'"method":"initialize"'*)
+       |      printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}' ;;
+       |    *'"method":"session/new"'*)
+       |      printf '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"%s"}}\n' "$id" ;;
+       |    *'"method":"session/load"'*)
+       |      printf '%s\n' '{"jsonrpc":"2.0","id":2,"error":{"code":-32603,"message":"Path not found"}}' ;;
+       |    *'"method":"session/prompt"'*"$id"*)
+       |      /usr/bin/grep -q "$id" "$GROK_HOME/../sessions.json"
+       |      printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"checkpointed before prompt"}}}}'
+       |      printf '%s\n' '{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}' ;;
+       |  esac
+       |done
+       |""".stripMargin
+
   private val script =
     """|#!/bin/sh
        |set -eu
@@ -254,8 +479,7 @@ object ResumeSpawnSpec extends ZIOSpecDefault:
        |  printf '%s\n' '{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"memory from first turn"}}}' > "$history/updates.jsonl"
        |}
        |read_memory() {
-       |  test -s "$history/summary.json"
-       |  /usr/bin/grep -q 'memory from first turn' "$history/updates.jsonl"
+       |  test -s "$history/summary.json" && /usr/bin/grep -q 'memory from first turn' "$history/updates.jsonl"
        |}
        |
        |if [ "$1" = '-p' ]; then
@@ -279,10 +503,18 @@ object ResumeSpawnSpec extends ZIOSpecDefault:
        |    *'"method":"session/new"'*)
        |      printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"disk-fixture"}}' ;;
        |    *'"method":"session/load"'*'"sessionId":"disk-fixture"'*)
-       |      read_memory
-       |      restored=yes
-       |      printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"disk-fixture","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"memory from first turn"}}}}'
-       |      printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{}}' ;;
+       |      if read_memory; then
+       |        restored=yes
+       |        printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"disk-fixture","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"memory from first turn"}}}}'
+       |        printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{}}'
+       |      else
+       |        printf '%s\n' '{"jsonrpc":"2.0","id":2,"error":{"code":-32603,"message":"Path not found"}}'
+       |      fi ;;
+       |    *'"method":"session/prompt"'*'park without history'*)
+       |      printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"disk-fixture","update":{"sessionUpdate":"plan","entries":[{"content":"prompt reached agent before persistence"}]}}}' ;;
+       |    *'"method":"session/prompt"'*'persist then park'*)
+       |      write_memory
+       |      printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"disk-fixture","update":{"sessionUpdate":"plan","entries":[{"content":"history persisted"}]}}}' ;;
        |    *'"method":"session/prompt"'*)
        |      if [ "${restored-}" != yes ]; then write_memory; fi
        |      printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"disk-fixture","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"memory from first turn"}}}}'

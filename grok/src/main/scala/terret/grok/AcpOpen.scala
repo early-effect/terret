@@ -19,6 +19,10 @@ trait AcpOpen:
   ): ZIO[Scope, HarnessFailure, RpcPipe]
 
 object AcpOpen:
+  private[grok] val noBinding =
+    ZIO.logWarning("Grok WebSocket transport has no configured binding") *>
+      ZIO.fail(HarnessFailure.Protocol(ProtocolFault.Incomplete))
+
   def live(config: GrokConfig, spawner: Spawner): AcpOpen = new:
     def open(
         workspace: Workspace,
@@ -40,7 +44,7 @@ object AcpOpen:
           yield pipe
         case GrokTransport.AcpWebSocket =>
           config.bind match
-            case None       => ZIO.fail(HarnessFailure.Protocol(ProtocolFault.BindMissing))
+            case None       => noBinding
             case Some(bind) => WsClient.connect(bind)
         case GrokTransport.Cli =>
           ZIO.fail(HarnessFailure.Protocol(ProtocolFault.Incomplete))

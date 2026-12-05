@@ -1,10 +1,10 @@
 package terret.grok
 
 import terret.event.{CallId, Event, ToolCall, ToolName, TurnOutcome}
-import terret.harness.{HarnessFailure, ProtocolFault}
+import terret.harness.{HarnessFailure, ProtocolFault, TurnFailure}
+import terret.grok.AdapterFixture.{collect, local, prepare, prior, provider, publicId, server}
 import terret.model.ModelKey
-import terret.permission.{Ceiling, PermissionPolicy, SessionTools}
-import terret.session.{SessionId, SessionRow}
+import terret.permission.{Ceiling, PermissionPolicy}
 import terret.prompt.Prompt
 import terret.workspace.Workspace
 import zio.json.ast.Json
@@ -38,13 +38,16 @@ object CliHarnessSpec extends ZIOSpecDefault:
             homes = GrokHomeSpec.stub,
           )
           root     <- workspace
-          id       <- harness.open(root, Ceiling.closed, PermissionPolicy.Closed)
-          streamed <- harness.prompt(id, Prompt("hello")).runCollect
-          exported <- harness.transcript(id)
-          replayed <- harness.resume(id).runCollect
+          service  <- server(harness)
+          session  <- service.open(root)
+          streamed <- service.run(session.id, Prompt("hello")).runCollect
+          exported <- service.transcript(session.id)
+          replayed <- service.resume(session.id).runCollect
           mid      <- calls.get
-          _        <- harness.prompt(id, Prompt("again")).runDrain
+          _        <- service.run(session.id, Prompt("again")).runDrain
           spawned  <- calls.get
+          remote   <- ZIO.fromOption(spawned.headOption.flatMap(_.argv.lift(4))).orElseFail(HarnessFailure.BadResume)
+          id       <- ZIO.fromEither(GrokSessionId.from(remote))
           first = Launch.cli(
             GrokConfig.cli,
             id,
@@ -70,9 +73,37 @@ object CliHarnessSpec extends ZIOSpecDefault:
           ),
           exported.events == streamed,
           replayed == streamed,
+          remote != session.id.value,
           mid.length == 1,
           mid.lift(0).exists(call => call.argv == first.rendered && call.cwd == root),
           spawned.lift(1).exists(_.argv == second.rendered),
+        )
+      }
+    },
+    test("a CLI turn stopped before launch leaves the first prompt in fresh mode") {
+      ZIO.scoped {
+        for
+          calls   <- Ref.make(Chunk.empty[SpawnCall])
+          harness <- GrokHarness.make(
+            GrokConfig.cli,
+            recording(ndjson, 0, calls),
+            dead,
+            sandbox = ShellSandbox.missing,
+            homes = GrokHomeSpec.stub,
+          )
+          root    <- workspace
+          session <- harness.open(publicId, local(root))
+          remote  <- provider(session, GrokConfig.cli)
+          pending <- prepare(session, Prompt("never send"))
+          _       <- pending.turn.stop
+          ended   <- pending.turn.run
+          before  <- calls.get
+          _       <- collect(session, Prompt("first delivered"))
+          after   <- calls.get
+        yield assertTrue(
+          ended == terret.harness.HarnessOutcome.Cancelled,
+          before.isEmpty,
+          after.map(_.argv.drop(1).take(4)) == Chunk(Chunk("-p", "first delivered", "-s", remote.session.value)),
         )
       }
     },
@@ -87,18 +118,14 @@ object CliHarnessSpec extends ZIOSpecDefault:
             sandbox = ShellSandbox.missing,
             homes = GrokHomeSpec.stub,
           )
-          root   <- workspace
-          id     <- harness.open(root, Ceiling.closed, PermissionPolicy.Closed)
-          events <- harness.prompt(id, Prompt("hello")).either.runCollect
+          root     <- workspace
+          session  <- harness.open(publicId, local(root))
+          prepared <- prepare(session, Prompt("hello"))
+          result   <- prepared.turn.run.either
+          events   <- prepared.output.get
         yield assertTrue(
-          events.exists {
-            case Right(Event.Assistant("partial")) => true
-            case _                                 => false
-          },
-          events.exists {
-            case Left(HarnessFailure.Exited(3)) => true
-            case _                              => false
-          },
+          events == Chunk(Event.Assistant("partial")),
+          result == Left(TurnFailure.Adapter(HarnessFailure.Exited(3))),
         )
       }
     },
@@ -113,9 +140,9 @@ object CliHarnessSpec extends ZIOSpecDefault:
             sandbox = ShellSandbox.missing,
             homes = GrokHomeSpec.stub,
           )
-          root   <- workspace
-          id     <- harness.open(root, Ceiling.closed, PermissionPolicy.Closed)
-          failed <- harness.prompt(id, Prompt("hello")).runCollect.flip
+          root    <- workspace
+          session <- harness.open(publicId, local(root))
+          failed  <- collect(session, Prompt("hello")).flip
         yield assertTrue(failed == HarnessFailure.Protocol(ProtocolFault.Incomplete))
       }
     },
@@ -139,9 +166,10 @@ object CliHarnessSpec extends ZIOSpecDefault:
             homes = GrokHomeSpec.stub,
           )
           root     <- workspace
-          id       <- harness.open(root, Ceiling.closed, PermissionPolicy.Closed)
-          streamed <- harness.prompt(id, Prompt("hello")).runCollect
-          exported <- harness.transcript(id)
+          service  <- server(harness)
+          session  <- service.open(root)
+          streamed <- service.run(session.id, Prompt("hello")).runCollect
+          exported <- service.transcript(session.id)
         yield assertTrue(
           streamed == Chunk(
             Event.Assistant("Look in"),
@@ -165,11 +193,12 @@ object CliHarnessSpec extends ZIOSpecDefault:
             homes = GrokHomeSpec.stub,
           )
           root            <- workspace
-          denied          <- harness.open(root, Ceiling.closed, PermissionPolicy.Closed)
-          stopped         <- harness.prompt(denied, Prompt("go")).runCollect
-          hosted          <- harness.open(root, Ceiling.closed, PermissionPolicy.Closed)
-          _               <- harness.cancel(hosted)
-          afterIdleCancel <- harness.prompt(hosted, Prompt("go")).runCollect
+          service         <- server(harness)
+          denied          <- service.open(root)
+          stopped         <- service.run(denied.id, Prompt("go")).runCollect
+          hosted          <- service.open(root)
+          _               <- service.cancel(hosted.id)
+          afterIdleCancel <- service.run(hosted.id, Prompt("go")).runCollect
         yield assertTrue(
           stopped == Chunk(
             Event.ToolStarted(
@@ -197,8 +226,10 @@ object CliHarnessSpec extends ZIOSpecDefault:
             homes = GrokHomeSpec.stub,
           )
           root    <- workspace
-          id      <- harness.open(root, Ceiling.closed, PermissionPolicy.Closed, Some(ModelKey("grok-4.7")))
-          _       <- harness.prompt(id, Prompt("hello")).runCollect
+          session <- harness.open(publicId, local(root, model = Some(ModelKey("grok-4.7"))))
+          remote  <- provider(session, GrokConfig.cli)
+          id = remote.session
+          _       <- collect(session, Prompt("hello"))
           spawned <- calls.get
           expected = Launch.cli(
             GrokConfig.cli,
@@ -212,8 +243,8 @@ object CliHarnessSpec extends ZIOSpecDefault:
         yield assertTrue(spawned.lift(0).exists(_.argv == expected.rendered))
       }
     },
-    test("an attached session resumes the grok id") {
-      val id = SessionId("33333333-3333-3333-3333-333333333333")
+    test("attach resumes the Grok ID and enforces its ceiling under inherited server policy") {
+      val remote = "33333333-3333-3333-3333-333333333333"
       ZIO.scoped {
         for
           calls   <- Ref.make(Chunk.empty[SpawnCall])
@@ -224,12 +255,11 @@ object CliHarnessSpec extends ZIOSpecDefault:
             sandbox = ShellSandbox.missing,
             homes = GrokHomeSpec.stub,
           )
-          root <- workspace
-          _    <- harness.attach(
-            SessionRow(id, root, Ceiling.closed, None, SessionTools.Unset, Some(GrokHomeSpec.historyId)),
-            PermissionPolicy.Closed,
-          )
-          _       <- harness.prompt(id, Prompt("next")).runDrain
+          root    <- workspace
+          ref     <- prior(remote)
+          session <- harness.attach(publicId, local(root, policy = PermissionPolicy.Inherit), ref)
+          id      <- ZIO.fromEither(GrokSessionId.from(remote))
+          _       <- collect(session, Prompt("next"))
           spawned <- calls.get
           expected = Launch.cli(
             GrokConfig.cli,
@@ -253,9 +283,9 @@ object CliHarnessSpec extends ZIOSpecDefault:
             sandbox = ShellSandbox.missing,
             homes = GrokHomeSpec.stub,
           )
-          root   <- workspace
-          id     <- harness.open(root, Ceiling.closed, PermissionPolicy.Closed)
-          failed <- harness.prompt(id, Prompt("hello")).runCollect.flip
+          root    <- workspace
+          session <- harness.open(publicId, local(root))
+          failed  <- collect(session, Prompt("hello")).flip
         yield assertTrue(failed == HarnessFailure.Protocol(ProtocolFault.Malformed))
       }
     },

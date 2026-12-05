@@ -150,7 +150,7 @@ object SpawnerSpec extends ZIOSpecDefault:
 
   private def child(workspace: Workspace): ZIO[Scope, HarnessFailure, (Int, Map[String, String])] =
     for
-      spawned <- ZIO.acquireRelease(Spawner.jdk.spawn("/usr/bin/env", Chunk("-0"), workspace))(_.destroy)
+      spawned <- Spawner.jdk.spawn("/usr/bin/env", Chunk("-0"), workspace)
       code    <- spawned.exit
       text    <- ZIO.attemptBlocking(new String(spawned.stdout.readAllBytes(), StandardCharsets.UTF_8)).orDie
     yield (code, entries(text))

@@ -274,6 +274,8 @@ object WatchRoutes:
       case SteerError.Mcp(_)         => WatchSecurity.notice("bad mcp", Status.BadRequest)
       case SteerError.Model(_, _)    => WatchSecurity.notice("unknown model", Status.BadRequest)
       case SteerError.Models         => WatchSecurity.notice("bad model", Status.BadGateway)
+      case SteerError.Sessions(_)    => WatchSecurity.notice("session storage unavailable", Status.ServiceUnavailable)
+      case SteerError.Closed         => WatchSecurity.notice("service closing", Status.ServiceUnavailable)
       case SteerError.Harness(_)     => WatchSecurity.notice("bad request", Status.BadRequest)
 
   private def back(id: Option[String], keys: Keys): Response =

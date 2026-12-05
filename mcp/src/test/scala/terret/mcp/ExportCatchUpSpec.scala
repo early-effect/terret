@@ -6,6 +6,7 @@ import heddle.mcp.protocol.{ClientRequest, Message, RequestId, ToolName}
 import slayer.*
 import terret.Terret
 import terret.config.TerretConfig
+import terret.error.TerretError
 import terret.event.{CallId, Event, PlanStep, ToolCall, ToolName as EventTool, TurnOutcome}
 import terret.harness.{HarnessFailure, ProtocolFault, RpcRejection}
 import terret.hooks.Hooks
@@ -13,12 +14,13 @@ import terret.memory.{InMemory, Script}
 import terret.milestone.{Milestones, Notice}
 import terret.permission.{Ceiling, Permission}
 import terret.prompt.Prompt
-import terret.workspace.Workspace
+import terret.session.SessionId
+import terret.workspace.{Workspace, WorkspaceError}
 import zio.json.*
 import zio.json.ast.Json
 import zio.stream.ZStream
 import zio.test.*
-import zio.{Chunk, ZIO, ZLayer}
+import zio.{Chunk, Ref, UIO, ZIO, ZLayer}
 
 object ExportCatchUpSpec extends ZIOSpecDefault:
   private type Env = Milestones & Events.Env & heddle.mcp.approval.StepUp.Env
@@ -64,6 +66,50 @@ object ExportCatchUpSpec extends ZIOSpecDefault:
         )
       }
     },
+    test("latest classifies newest first and stops at the requested matches or the exclusive cursor") {
+      val prefix     = Chunk.fromIterable(0 until 3000).map(n => Event.Assistant(s"retained $n"))
+      val discarded  = Event.Pushed("main", "older")
+      val older      = Event.Pushed("main", "first")
+      val newer      = Event.Pushed("main", "second")
+      val between    = Event.Thought("between milestones")
+      val tail       = Event.Thought("past the last milestone")
+      val suffix     = Chunk(older, between, newer, tail)
+      val after      = Some((full.length + prefix.length).toLong)
+      val cursor     = Some((full.length + prefix.length + suffix.length).toLong)
+      val milestones = Chunk(WireEvent.Pushed("main", "first"), WireEvent.Pushed("main", "second"))
+      val newest     = Chunk(WireEvent.Pushed("main", "second"), WireEvent.Thought("past the last milestone"))
+      for
+        seen   <- Ref.make(Chunk.empty[Event])
+        result <- served(recording(seen)) { (terret, mcp) =>
+          for
+            session <- runSession(terret)
+            _       <- ZIO.foreachDiscard(prefix ++ Chunk(discarded) ++ suffix)(terret.note(session, _))
+            id = session.value
+            latest     <- call(mcp, "export", ExportJob(id, milestones = Some(true), latest = Some(2)), 1)
+            latestSeen <- seen.getAndSet(Chunk.empty)
+            limited    <- call(mcp, "export", ExportJob(id, after, Some(true), Some(3)), 2)
+            limitSeen  <- seen.getAndSet(Chunk.empty)
+            forward    <- call(mcp, "export", ExportJob(id, after, Some(true)), 3)
+            directSeen <- seen.getAndSet(Chunk.empty)
+            plain      <- call(mcp, "export", ExportJob(id, latest = Some(2)), 4)
+            plainSeen  <- seen.getAndSet(Chunk.empty)
+            past       <- call(mcp, "export", ExportJob(id, Some(Long.MaxValue), Some(true), Some(2)), 5)
+            pastSeen   <- seen.get
+          yield assertTrue(
+            log(latest) == Right(Log(id, milestones, cursor, ended)),
+            latestSeen == suffix.reverse,
+            log(limited) == Right(Log(id, milestones, cursor, ended)),
+            limitSeen == suffix.reverse,
+            log(forward) == Right(Log(id, milestones, cursor, ended)),
+            directSeen == suffix,
+            log(plain) == Right(Log(id, newest, cursor, ended)),
+            plainSeen.isEmpty,
+            log(past) == Right(Log(id, Chunk.empty, cursor, ended)),
+            pastSeen.isEmpty,
+          )
+        }
+      yield result
+    },
     test("status and milestone export carry the ACP rejection code, message, and JSON data") {
       val data    = Json.Obj("detail" -> Json.Str("model is unavailable"), "retry" -> Json.Bool(false))
       val message = "Cannot run the prompt"
@@ -108,8 +154,14 @@ object ExportCatchUpSpec extends ZIOSpecDefault:
     finished,
   )
 
-  private def served[R <: Milestones](layer: ZLayer[Any, Nothing, R], source: Script = script)(
-      use: (Terret, Mcp[Env]) => ZIO[R & Env, String, TestResult]
+  private def recording(seen: Ref[Chunk[Event]]): ZLayer[Any, Nothing, Milestones] =
+    ZLayer.succeed(new Milestones:
+      def classify(event: Event): UIO[Chunk[Notice]]   = seen.update(_ :+ event).as(Milestones.classify(event))
+      def turnStarted: UIO[Notice]                     = ZIO.succeed(Milestones.turnStarted)
+      def failed(failure: HarnessFailure): UIO[Notice] = ZIO.succeed(Milestones.failed(failure)))
+
+  private def served[R <: Milestones, E](layer: ZLayer[Any, Nothing, R], source: Script = script)(
+      use: (Terret, Mcp[Env]) => ZIO[R & Env, E, TestResult]
   ) =
     ZIO.scoped {
       for
@@ -122,12 +174,15 @@ object ExportCatchUpSpec extends ZIOSpecDefault:
       yield result
     }
 
-  private def run(terret: Terret): ZIO[Any, String, String] =
+  private def run(terret: Terret): ZIO[Any, WorkspaceError | TerretError, String] =
+    runSession(terret).map(_.value)
+
+  private def runSession(terret: Terret): ZIO[Any, WorkspaceError | TerretError, SessionId] =
     for
-      root    <- ZIO.fromEither(Workspace.from("/work")).mapError(_.toString)
-      session <- terret.open(root, Ceiling(Set(Permission.ReadWorkspace))).mapError(_.toString)
-      _       <- terret.run(session.id, Prompt("go")).runDrain.mapError(_.toString)
-    yield session.id.value
+      root    <- ZIO.fromEither(Workspace.from("/work"))
+      session <- terret.open(root, Ceiling(Set(Permission.ReadWorkspace)))
+      _       <- terret.run(session.id, Prompt("go")).runDrain
+    yield session.id
 
   private def call[A: JsonEncoder](mcp: Mcp[Env], name: String, args: A, id: Long): ZIO[Env, String, Json.Obj] =
     for

@@ -206,8 +206,8 @@ object MilestoneSpec extends ZIOSpecDefault:
         Milestones.failed(HarnessFailure.Exited(3)) == Notice(MilestoneKind.Error, "exited 3", "error"),
         Milestones.failed(HarnessFailure.Protocol(ProtocolFault.Malformed)) ==
           Notice(MilestoneKind.Error, "malformed", "error"),
-        Milestones.failed(HarnessFailure.Protocol(ProtocolFault.BindMissing)) ==
-          Notice(MilestoneKind.Error, "bind missing", "error"),
+        Milestones.failed(HarnessFailure.Protocol(ProtocolFault.RestoreRejected(RpcRejection.bounded(9, "gone")))) ==
+          Notice(MilestoneKind.Error, "session restore rejected 9: gone", "error"),
         Milestones.failed(HarnessFailure.Protocol(ProtocolFault.Rejected(RpcRejection.bounded(9, "")))) ==
           Notice(MilestoneKind.Error, "rejected 9", "error"),
         Milestones.failed(HarnessFailure.Protocol(ProtocolFault.Incomplete)) ==
@@ -265,10 +265,9 @@ object MilestoneSpec extends ZIOSpecDefault:
     test("append offers each entry in index order") {
       for
         seen    <- Ref.make(Chunk.empty[Mark])
-        journal <- Journal.make(recording(seen))
-        _       <- journal.open(id)
-        _       <- journal.append(id, Event.Assistant("a"))
-        _       <- journal.append(id, Event.Thought("b"))
+        journal <- Journal.make(id, recording(seen))
+        _       <- journal.append(Event.Assistant("a"))
+        _       <- journal.append(Event.Thought("b"))
         got     <- seen.get
       yield assertTrue(got == Chunk(Mark.Appended(id.value, 0), Mark.Appended(id.value, 1)))
     },
@@ -286,7 +285,7 @@ object MilestoneSpec extends ZIOSpecDefault:
         )
       )
     },
-    test("a stream failure is offered once and is not a journal row") {
+    test("a stream failure has one journal row and one milestone offer") {
       val script = Script((_, _) => ZStream.fail(HarnessFailure.Exited(7)))
       for
         seen              <- Ref.make(Chunk.empty[Mark])
@@ -298,9 +297,9 @@ object MilestoneSpec extends ZIOSpecDefault:
         result == Left(TerretError.Harness(HarnessFailure.Exited(7))),
         got == Chunk(
           Mark.Started(session.id.value, 1, None),
-          Mark.Failed(session.id.value, 1, HarnessFailure.Exited(7), None),
+          Mark.Appended(session.id.value, 0),
         ),
-        page.events.isEmpty,
+        page.events.map(_.event) == Chunk(Event.TurnFinished(TurnOutcome.Failed(HarnessFailure.Exited(7)))),
       )
     },
     test("a push milestone names the branch and the sha") {
@@ -354,7 +353,7 @@ object MilestoneSpec extends ZIOSpecDefault:
 
   private def opened(script: Script, sink: MilestoneSink) =
     for
-      memory  <- InMemory.make(script, sink)
+      memory  <- InMemory.make(script)
       terret  <- Terret.make(memory, TerretConfig.closed, Hooks.identity, sink)
       root    <- ZIO.fromEither(Workspace.from("/work")).mapError(TerretError.WorkspaceInvalid(_))
       session <- terret.open(root)

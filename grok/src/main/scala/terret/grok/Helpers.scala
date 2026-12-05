@@ -13,6 +13,8 @@ private[grok] final class Helpers private (running: Ref[Map[String, Helpers.Live
   def seat(callId: String): UIO[Option[Confinement]] =
     running.get.map(_.get(callId).map(_.seat))
 
+  def clear: UIO[Unit] = running.set(Map.empty)
+
   def cancel: UIO[Unit] =
     running.modify(rows => (rows, Map.empty)).flatMap { rows =>
       ZIO.foreachDiscard(rows) { (callId, live) =>

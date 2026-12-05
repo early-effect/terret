@@ -12,7 +12,7 @@ import heddle.server.Port
 import terret.Terret
 import terret.config.TerretConfig
 import terret.session.SessionIndex
-import terret.harness.Harness
+import terret.harness.{ContinuationSupport, Harness}
 import terret.grok.GrokStepUpModel
 import terret.hooks.Hooks
 import terret.model.{ModelCatalog, ModelKey}
@@ -44,7 +44,9 @@ import terret.mcp.{
   TerretMcp,
 }
 import terret.milestone.{MilestoneGate, Milestones}
-import zio.{Chunk, Scope, UIO, ULayer, ZIO, ZLayer}
+import zio.{Chunk, ExecutionStrategy, Exit, Scope, UIO, ULayer, ZEnvironment, ZIO, ZLayer}
+
+import java.nio.file.Path
 
 object Process:
   def listen(
@@ -58,27 +60,13 @@ object Process:
       harness: Harness,
       gate: MilestoneGate,
   ): ZIO[ModelCatalog & Scope, ProcessError, Unit] =
-    assemble(config, harness, gate).flatMap { prepared =>
-      val body = config.listen match
-        case Listen.Stdio =>
-          prepared.served.mcp.stdio().mapError(ProcessError.Stdio(_))
-        case Listen.Http(host, port) =>
-          prepared.key match
-            case None      => ZIO.fail(ProcessError.KeyMissing)
-            case Some(key) =>
-              http(
-                prepared.served,
-                prepared.terret,
-                host,
-                port,
-                config,
-                key,
-                prepared.approvals,
-              ) *> ZIO.never
-      // Join the turn while this scope is still open. Joining a fiber forked into the
-      // scope from that scope's finalizer waits forever.
-      armed(prepared.served, prepared.terret, gate, config)(body)
-        .ensuring(prepared.terret.shutdown)
+    ZIO.scoped {
+      prepared(config, harness, gate).flatMap { prepared =>
+        val ingress = config.listen match
+          case Listen.Stdio            => prepared.app.served.mcp.stdio().mapError(ProcessError.Stdio(_))
+          case Listen.Http(host, port) => endpoint(prepared.app, config, host, port) *> ZIO.never
+        withIngress(prepared)(ingress)
+      }
     }
 
   /** Bind HTTP and leave the socket open until the scope closes. */
@@ -89,34 +77,61 @@ object Process:
     config.listen match
       case Listen.Stdio            => ZIO.fail(ProcessError.Listen("stdio"))
       case Listen.Http(host, port) =>
-        for
-          gate     <- MilestoneGate.make
-          prepared <- assemble(config, harness, gate)
-          key      <- ZIO.fromEither(prepared.key.toRight(ProcessError.KeyMissing))
-          server   <- armed(prepared.served, prepared.terret, gate, config)(
-            http(prepared.served, prepared.terret, host, port, config, key, prepared.approvals)
-          )
-        yield server
+        ZIO.uninterruptibleMask { restore =>
+          ZIO.scopeWith(_.forkWith(ExecutionStrategy.Sequential)).flatMap { owner =>
+            restore(owner.extend {
+              for
+                gate   <- MilestoneGate.make
+                ready  <- prepared(config, harness, gate)
+                server <- withIngress(ready)(endpoint(ready.app, config, host, port))
+              yield server
+            }).onExit {
+              case Exit.Success(_)           => ZIO.unit
+              case failure @ Exit.Failure(_) => owner.close(failure)
+            }
+          }
+        }
 
-  private def http(
-      served: Served,
-      terret: Terret,
+  private def prepared(
+      config: ProcessConfig,
+      harness: Harness,
+      gate: MilestoneGate,
+  ): ZIO[ModelCatalog & Scope, ProcessError, Running] =
+    for
+      publisher <- ZIO.scopeWith(_.forkWith(ExecutionStrategy.Sequential))
+      app       <- assemble(config, harness, gate)
+      env       <- publisher.extend(publish(app.served, app.terret, gate, config))
+    yield Running(app, env)
+
+  private def withIngress[A](app: Running)(ingress: ZIO[Gate & Scope, ProcessError, A]): ZIO[Scope, ProcessError, A] =
+    ZIO.environment[Scope].flatMap(scope => ingress.provideEnvironment(app.env ++ scope))
+
+  private def endpoint(
+      app: Prepared,
+      config: ProcessConfig,
       host: String,
       port: Int,
+  ): ZIO[Gate & Scope, ProcessError, Server] =
+    ZIO.fromEither(app.key.toRight(ProcessError.KeyMissing)).flatMap { key =>
+      http(app, config, host, port, key)
+    }
+
+  private def http(
+      app: Prepared,
       config: ProcessConfig,
+      host: String,
+      port: Int,
       key: EventsKey,
-      approvals: Option[McpApprovalQueue],
   ): ZIO[Gate & Scope, ProcessError, Server] =
     for
-      local <- bind(Ingress.local(served.routes, key), host, port)
-      _     <- ZIO.foreachDiscard(config.watchAuth.listener(config.access)) { watchPort =>
+      tunnel <- ZIO.foreach(config.watchAuth.listener(config.access)) { watchPort =>
         for
           streams    <- WatchStreams.make
           csrf       <- CsrfTokens.make
-          steer      <- Steer.make(terret, Chunk.from(config.root))
+          steer      <- Steer.make(app.terret, Chunk.from(config.root))
           enrollment <- ZIO.service[PasskeyEnrollment]
           browser    <- browserLogin(config.watchAuth, enrollment)
-          decisions  <- ZIO.foreach(approvals) { queue =>
+          decisions  <- ZIO.foreach(app.approvals) { queue =>
             ZIO
               .service[WatchApprovals]
               .provide(
@@ -130,25 +145,23 @@ object Process:
           (login, setup) = browser
           auth           = WatchAuth(config.access.nonEmpty, login, csrf, enrollment.policy.origins)
           routes         = HttpStepUp.watch(
-            WatchRoutes.routes(terret, streams, steer, csrf, enrollment.state, approvals),
+            WatchRoutes.routes(app.terret, streams, steer, csrf, enrollment.state, app.approvals),
             enrollment.policy,
           ) ++ WatchEnrollment.routes(enrollment, csrf)
           watch = decisions.fold(routes)(controls => routes ++ controls.routes(streams, csrf))
-          _ <- bind(
-            Ingress.tunnel(served.routes, watch, WatchRoutes.assets, key, auth),
-            AccessConfig.TunnelHost,
-            watchPort,
-          )
-          _ <- ZIO.foreachDiscard(setup) { (origin, code) =>
-            ZIO
-              .consoleWith(
-                _.printLineError(
-                  s"Watch first passkey setup: open $origin/watch/login and enter this one-time code: $code"
-                )
+        yield (Ingress.tunnel(app.served.routes, watch, WatchRoutes.assets, key, auth), watchPort, setup)
+      }
+      local <- bind(Ingress.local(app.served.routes, key), host, port)
+      _     <- ZIO.foreachDiscard(tunnel) { (routes, watchPort, setup) =>
+        bind(routes, AccessConfig.TunnelHost, watchPort) *> ZIO.foreachDiscard(setup) { (origin, code) =>
+          ZIO
+            .consoleWith(
+              _.printLineError(
+                s"Watch first passkey setup: open $origin/watch/login and enter this one-time code: $code"
               )
-              .ignore
-          }
-        yield ()
+            )
+            .ignore
+        }
       }
     yield local
 
@@ -187,10 +200,11 @@ object Process:
         .mapError(ProcessError.Server(_))
     yield server
 
-  private def sessionsOf(config: ProcessConfig): UIO[SessionIndex] =
-    (config.harness, config.state) match
-      case (ProcessHarness.Grok(_), Some(dir)) => SessionIndex.file(SessionFiles.file(dir))
-      case _                                   => ZIO.succeed(SessionIndex.empty)
+  private def sessionsOf(support: ContinuationSupport, state: Option[Path]): UIO[SessionIndex] =
+    (support, state) match
+      case (ContinuationSupport.Durable, Some(dir)) => SessionIndex.file(SessionFiles.file(dir))
+      case (ContinuationSupport.ProcessLocal, _) | (ContinuationSupport.Durable, None) =>
+        ZIO.succeed(SessionIndex.empty)
 
   private def assemble(
       config: ProcessConfig,
@@ -200,7 +214,7 @@ object Process:
     for
       key     <- loadKey(config)
       catalog <- ZIO.service[ModelCatalog]
-      index   <- sessionsOf(config)
+      index   <- sessionsOf(harness.capabilities.continuation, config.state)
       terret  <- Terret.make(
         harness,
         TerretConfig(config.policy, config.root, worktreeRoot = config.worktreeRoot),
@@ -210,6 +224,7 @@ object Process:
         config.budget.stall,
         config.budget.progress,
         index,
+        config.journal,
       )
       surface <- ToolRuntime.make(config)
       gh      <- ZIO.service[Gh].provide(Gh.live(config.root.map(_.path), Some(config.worktreeRoot.path)))
@@ -284,13 +299,12 @@ object Process:
       case Some(source) => SecretStore.load(source).mapBoth(ProcessError.Key(_), Some(_)).provide(Keychain.live)
     }
 
-  /** The caller's scope owns the ring, the subscription file, the worker, and the accept loop. */
-  private def armed[A](
+  private def publish(
       served: Served,
       terret: Terret,
       gate: MilestoneGate,
       config: ProcessConfig,
-  )(body: ZIO[Gate & Scope, ProcessError, A]): ZIO[Scope, ProcessError, A] =
+  ): ZIO[Scope, ProcessError, ZEnvironment[Gate]] =
     val layers =
       served.mcp.eventsLayer(
         SubscriptionStore.file(
@@ -318,18 +332,12 @@ object Process:
         case error: StoreError        => ProcessError.Subscriptions(error)
         case error: PasskeyStoreError => ProcessError.PasskeyStore(error)
       }
-      scope <- ZIO.environment[Scope]
-      value <-
-        val open =
-          for
-            _ <- MilestoneEvents.attach(gate)
-            _ <- served.publishCards.forkScoped
-            _ <- Events.maintained
-            _ <- EventKeep.renewed(config.events.default, EventKeep.pace(config.events.floor))
-            a <- body
-          yield a
-        open.provideEnvironment(env ++ scope)
-    yield value
+      _ <- (MilestoneEvents.attach(gate) *>
+        served.publishCards.forkScoped *>
+        Events.maintained *>
+        EventKeep.renewed(config.events.default, EventKeep.pace(config.events.floor)))
+        .provideSomeEnvironment[Scope](scope => env ++ scope)
+    yield env
 
   private type Gate = Milestones & Events.Env & StepUp.Env & PasskeyEnrollment & AccessGate & AuthLog
 
@@ -360,4 +368,6 @@ object Process:
       key: Option[EventsKey],
       approvals: Option[McpApprovalQueue],
   )
+
+  private final case class Running(app: Prepared, env: ZEnvironment[Gate])
 end Process

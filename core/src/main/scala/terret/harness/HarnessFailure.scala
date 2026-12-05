@@ -1,7 +1,7 @@
 package terret.harness
 
 import terret.redact.Redact
-import terret.session.{SessionId, SessionIndexError}
+import terret.session.SessionId
 import zio.json.*
 import zio.json.ast.Json
 
@@ -13,12 +13,12 @@ enum HarnessFailure:
   case Exited(code: Int)
   case Protocol(fault: ProtocolFault)
   case BadResume
-  case Sessions(error: SessionIndexError)
+  case Unsupported(feature: HarnessFeature)
 
 enum ProtocolFault:
   case Malformed
-  case BindMissing
   case Rejected(reason: RpcRejection)
+  case RestoreRejected(reason: RpcRejection)
   case Incomplete
   case Refused
   case PermissionDenied

@@ -74,10 +74,11 @@ object HostSessionSpec extends ZIOSpecDefault:
         sandbox = ShellSandbox.missing,
         homes = GrokHomeSpec.stub,
       )
-      root   <- ZIO.fromEither(Workspace.from("/work")).orDieWith(_ => new IllegalArgumentException("workspace"))
-      id     <- harness.open(root, Ceiling.closed, PermissionPolicy.Closed)
-      passed <- seen.get
-    yield assertTrue(id.value == "sess-1", passed == granted)
+      root    <- ZIO.fromEither(Workspace.from("/work")).orDieWith(_ => new IllegalArgumentException("workspace"))
+      session <- harness.open(AdapterFixture.publicId, AdapterFixture.local(root))
+      remote  <- AdapterFixture.provider(session, GrokConfig.stdio)
+      passed  <- seen.get
+    yield assertTrue(remote.session.value == "sess-1", passed == granted)
 
   private def pull(pending: Ref[Chunk[Json]]): ZIO[Any, HarnessFailure, Option[Json]] =
     pending.modify { waiting =>

@@ -2,7 +2,6 @@ package terret.grok
 
 import terret.event.{Event, PlanStep, ToolName, TurnOutcome}
 import terret.harness.ProtocolFault
-import terret.session.SessionId
 import zio.json.ast.Json
 import zio.Chunk
 
@@ -19,11 +18,11 @@ object AcpEvents:
       case obj: Json.Obj => fromUpdate(JsonFields.field(obj, "update").getOrElse(params), seen, refusals)
       case _             => Left(ProtocolFault.Malformed)
 
-  def sessionId(result: Json): Either[ProtocolFault, SessionId] =
+  def sessionId(result: Json): Either[ProtocolFault, GrokSessionId] =
     result match
       case obj: Json.Obj =>
         JsonFields.str(obj, "sessionId") match
-          case Some(raw) => SessionId.from(raw).left.map(_ => ProtocolFault.Incomplete)
+          case Some(raw) => GrokSessionId.from(raw)
           case None      => Left(ProtocolFault.Incomplete)
       case _ => Left(ProtocolFault.Malformed)
 
