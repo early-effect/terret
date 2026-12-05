@@ -35,16 +35,18 @@ object MachLookupSpec extends ZIOSpecDefault:
         allow >= 0,
         denies.nonEmpty,
         denies.forall(_ > allow),
-        ports.forall(port => hosts.forall(host => lines.contains(deny(host, port)))),
+        ports.forall(port => lines.contains(deny(port))),
+        !opened.contains("127.0.0.1"),
+        !opened.contains("[::1]"),
         lines.forall(line => !line.startsWith("(allow") || ports.forall(port => !line.contains(port.toString))),
         !closed.contains("(allow network*)"),
-        ports.forall(port => hosts.forall(host => closed.contains(deny(host, port)))),
+        ports.forall(port => closed.contains(deny(port))),
+        !closed.contains("127.0.0.1"),
+        !closed.contains("[::1]"),
       )
     },
   )
 
-  private val hosts: Chunk[String] = Chunk("127.0.0.1", "localhost", "[::1]")
-
-  private def deny(host: String, port: Int): String =
-    s"""(deny network-outbound (remote tcp "$host:$port"))"""
+  private def deny(port: Int): String =
+    s"""(deny network-outbound (remote ip "localhost:$port"))"""
 end MachLookupSpec

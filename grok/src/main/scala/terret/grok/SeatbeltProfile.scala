@@ -131,13 +131,12 @@ object SeatbeltProfile:
       "(allow file-read* (literal \"/\"))",
     )
 
-  /** Loopback only. These lines follow `(allow network*)`, so a network grant does not reopen them. */
+  /** Loopback only. The compiler accepts `*` or `localhost` as the host, and `localhost` matches `127.0.0.1` and `::1`.
+    * `remote ip` is the form in `application.sb`. These lines follow `(allow network*)`, so a network grant does not
+    * reopen them.
+    */
   private def closed(ports: Chunk[Int]): Chunk[String] =
-    ports.distinct.filter(port => port >= 1 && port <= 65535).flatMap { port =>
-      Chunk(
-        s"""(deny network-outbound (remote tcp "127.0.0.1:$port"))""",
-        s"""(deny network-outbound (remote tcp "localhost:$port"))""",
-        s"""(deny network-outbound (remote tcp "[::1]:$port"))""",
-      )
+    ports.distinct.filter(port => port >= 1 && port <= 65535).map { port =>
+      s"""(deny network-outbound (remote ip "localhost:$port"))"""
     }
 end SeatbeltProfile

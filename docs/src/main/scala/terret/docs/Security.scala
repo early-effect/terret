@@ -297,8 +297,9 @@ bare repository. Hooks and `core.sshCommand` in the workspace are not used for t
 - A session's GitHub tools use a same-pipe ACP transport when the agent advertises one. Otherwise
   they use streamable HTTP on `127.0.0.1` and `terret.sessionGh.port`, with the bearer only in that
   session's `session/new` and `session/load`. The bearer is revoked when the session ends.
-- The command sandbox denies outbound TCP to the main listen port and to that session port, on
-  `127.0.0.1`, `localhost`, and `[::1]`. Mach lookups are an allowlist. Security and keychain
+- The command sandbox denies outbound traffic to the main listen port and to that session port with
+  `(remote ip "localhost:<port>")`. That is the loopback filter the profile compiler accepts, and it
+  matches `127.0.0.1`, `localhost`, and `::1`. Mach lookups are an allowlist. Security and keychain
   services are not on it.
 - Gh children set `GIT_CONFIG_GLOBAL` and `GIT_CONFIG_SYSTEM` to `/dev/null`.
 

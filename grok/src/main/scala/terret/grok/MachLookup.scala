@@ -29,15 +29,11 @@ object MachLookup:
     "com.apple.trustd.agent",
   )
 
-  /** `application.sb` mach-lookup list. Distributed notifications and Launch Services are what the macOS JVM port uses.
-    * `ocspd` is the OCSP check git, the JVM, and coursier hit on HTTPS.
-    */
-  private val launchAndTrust: Chunk[String] = Chunk(
+  /** `application.sb` mach-lookup list: CoreServices and the distributed notification center. */
+  private val applicationAgents: Chunk[String] = Chunk(
     "com.apple.CoreServices.coreservicesd",
-    "com.apple.coreservices.launchservicesd",
     "com.apple.distributed_notifications@1v3",
     "com.apple.distributed_notifications@Uv3",
-    "com.apple.ocspd",
   )
 
   /** `system.sb` `(system-network)`, the agents CFNetwork and libcurl look up. Not the network-extension helpers.
@@ -49,7 +45,7 @@ object MachLookup:
     "com.apple.networkd",
   )
 
-  val services: Chunk[String] = standardAgents ++ launchAndTrust ++ networkAgents
+  val services: Chunk[String] = standardAgents ++ applicationAgents ++ networkAgents
 
   val rules: Chunk[String] =
     Chunk("(allow mach-lookup") ++
