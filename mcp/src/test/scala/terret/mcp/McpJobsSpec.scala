@@ -116,7 +116,7 @@ object McpJobsSpec extends ZIOSpecDefault:
         }
       yield out
     },
-    test("a second run is busy until cancel, then another run starts") {
+    test("a second run is busy while the turn runs, and a run after it ends is refused") {
       for
         started <- Ref.make(0)
         hold    <- Promise.make[Nothing, Unit]
@@ -129,17 +129,18 @@ object McpJobsSpec extends ZIOSpecDefault:
             busy    <- host.call("run", RunJob(opened.session, "no"))
             _       <- host.call("cancel", SessionJob(opened.session))
             _       <- memory.cancelled.repeatUntil(_.nonEmpty)
-            again   <- host.call("run", RunJob(opened.session, "next"))
-            _       <- untilCount(started, 2)
             _       <- hold.succeed(())
             ended   <- host.untilEnded(opened.session)
+            again   <- host.call("run", RunJob(opened.session, "next"))
             stopped <- memory.cancelled
+            count   <- started.get
           yield assertTrue(
             accepted(ran) == Right(RunAccepted(opened.session, WireState.Running)),
             failure(busy) == Right(JobFailure.Busy(opened.session)),
-            accepted(again) == Right(RunAccepted(opened.session, WireState.Running)),
-            ended.state == WireState.Ended(WireOutcome.Completed),
+            ended.state == WireState.Ended(WireOutcome.Cancelled),
+            failure(again) == Right(JobFailure.Ended(opened.session)),
             stopped.length == 1,
+            count == 1,
           )
         }
       yield out
@@ -691,13 +692,6 @@ object McpJobsSpec extends ZIOSpecDefault:
   private val finished: WireEvent = WireEvent.TurnFinished(WireOutcome.Completed)
 
   private val done: WireState = WireState.Ended(WireOutcome.Completed)
-
-  /** Yields between reads. `repeatUntil` on the live clock does not, so it starves the forked turn. */
-  private def untilCount(started: Ref[Int], n: Int): UIO[Unit] =
-    started.get.flatMap {
-      case got if got == n => ZIO.unit
-      case _               => ZIO.yieldNow *> untilCount(started, n)
-    }
 
   private val readCall =
     terret.event.ToolCall(terret.event.CallId("c1"), terret.event.ToolName("read"), Json.Str("body"))
