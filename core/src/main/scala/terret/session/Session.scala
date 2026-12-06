@@ -17,6 +17,7 @@ final case class Session(
     closure: Option[SessionClosure] = None,
     createdAt: Instant = Instant.EPOCH,
     activeAt: Instant = Instant.EPOCH,
+    runningSince: Option[Long] = None,
 ):
   private[terret] def sameAdmission(other: Session): Boolean =
     id == other.id && workspace == other.workspace && effective == other.effective && tools == other.tools &&

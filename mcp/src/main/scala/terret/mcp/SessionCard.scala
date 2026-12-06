@@ -6,8 +6,9 @@ import heddle.mcp.{Mcp, ResourceAccessError, ServedResource, SessionOwner}
 import heddle.mcp.apps.{AppOrigin, Grant, Network, Shed, UiDocument, UiPolicy, UiUri, Visibility}
 import heddle.mcp.protocol.{Resource, ResourceContents}
 import terret.Terret
-import terret.card.{SessionStates, SessionStatus}
-import terret.session.Session
+import terret.card.{CardClosure, SessionStates, SessionStatus}
+import terret.event.TurnOutcome
+import terret.session.{Session, SessionClosure, SessionState}
 import zio.{Chunk, IO, UIO, ZIO}
 import zio.json.*
 
@@ -56,7 +57,20 @@ object SessionCard:
 
   private def snapshot(sessions: Chunk[Session]): SessionStates =
     SessionStates(sessions.map { session =>
-      SessionStatus(session.id.value, SessionReading.phase(session.state))
+      val reason = session.state match
+        case SessionState.Settled(outcome)                                   => TurnOutcome.detail(outcome)
+        case SessionState.Opening | SessionState.Open | SessionState.Running => None
+      SessionStatus(
+        session.id.value,
+        SessionReading.phase(session.state),
+        reason,
+        session.closure.map {
+          case SessionClosure.Shutdown => CardClosure.Shutdown
+          case SessionClosure.Retired  => CardClosure.Retired
+          case SessionClosure.Revoked  => CardClosure.Revoked
+        },
+        session.runningSince,
+      )
     })
 
   /** No network origins, no browser permissions, and a fresh origin per mount. */

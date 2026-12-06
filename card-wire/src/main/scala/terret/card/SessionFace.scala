@@ -39,6 +39,16 @@ object SessionFace:
 
   def absent: SessionFace = SessionFace.Ended(SessionEnd.NotFound)
 
+  def of(status: SessionStatus): SessionFace =
+    read(
+      status.phase,
+      status.closure.map {
+        case CardClosure.Shutdown => SessionEnd.Shutdown
+        case CardClosure.Retired  => SessionEnd.Retired
+        case CardClosure.Revoked  => SessionEnd.Revoked
+      },
+    )
+
   def label(face: SessionFace): SessionLabel =
     face match
       case SessionFace.Opening       => SessionLabel("Opening", "opening", None, false)

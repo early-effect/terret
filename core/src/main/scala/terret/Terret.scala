@@ -302,6 +302,7 @@ final class Terret private (
           done     <- Promise.make[TerretError, Unit]
           ended    <- Promise.make[Nothing, Unit]
           events   <- Queue.unbounded[Option[Event]]
+          now      <- Clock.instant
           turn     <- sessions
             .modify { rows =>
               rows.get(id) match
@@ -313,7 +314,10 @@ final class Terret private (
                       val ref    = TurnRef(id, current.epoch + 1L)
                       val handle = Turn(ref, current.session, phase, stop, accepted, done, ended, events, delivery)
                       val next   = current.copy(
-                        session = current.session.copy(state = SessionState.Running),
+                        session = current.session.copy(
+                          state = SessionState.Running,
+                          runningSince = Some(now.toEpochMilli),
+                        ),
                         epoch = ref.epoch,
                         active = Some(handle),
                       )
@@ -475,7 +479,12 @@ final class Terret private (
           case Some(Resident.Ready(current)) if current.active.exists(_.ref == turn.ref) =>
             rows.updated(
               turn.ref.session,
-              Resident.Ready(current.copy(session = current.session.copy(state = state, activeAt = now), active = None)),
+              Resident.Ready(
+                current.copy(
+                  session = current.session.copy(state = state, activeAt = now, runningSince = None),
+                  active = None,
+                )
+              ),
             )
           case _ => rows
       }

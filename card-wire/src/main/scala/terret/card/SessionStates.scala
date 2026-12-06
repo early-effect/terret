@@ -6,7 +6,16 @@ import zio.json.JsonCodec
 enum SessionPhase derives JsonCodec:
   case Opening, Open, Running, Completed, Cancelled, Failed
 
-final case class SessionStatus(session: String, phase: SessionPhase) derives JsonCodec
+enum CardClosure derives JsonCodec:
+  case Shutdown, Retired, Revoked
+
+final case class SessionStatus(
+    session: String,
+    phase: SessionPhase,
+    reason: Option[String] = None,
+    closure: Option[CardClosure] = None,
+    runningSince: Option[Long] = None,
+) derives JsonCodec
 
 final case class SessionStates(sessions: Chunk[SessionStatus]) derives JsonCodec
 

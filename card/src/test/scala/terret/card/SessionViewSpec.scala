@@ -4,6 +4,7 @@ import ascent.dom.*
 import heddle.mcp.apps.ui.*
 import heddle.mcp.protocol.{
   CallToolResult,
+  ContentBlock,
   Implementation,
   Message,
   Methods,
@@ -101,6 +102,158 @@ object SessionViewSpec extends ZIOSpecDefault:
         )
       }
     },
+    test("connecting holds until the first decisive result") {
+      framed(Offer.Unsupported) { (root, peer) =>
+        ZIO.scoped {
+          for
+            _    <- SessionView.mount(peer.view, root)
+            _    <- painted(root, "session-state", "Connecting")
+            args <- obj(CardLaunch("/work", Chunk(CardPermission.ReadWorkspace), Some("grok")))
+            _    <- peer.host.send(HostNotification.ToolInput(args).message)
+            _    <- painted(root, "session-state", "Connecting")
+            card <- ZIO.succeed(text(root, "session"))
+          yield assertTrue(!card.exists(_.contains("/work")))
+        }
+      }
+    },
+    test("a delivered open failure shows the failed card and the reason") {
+      framed(Offer.Unsupported) { (root, peer) =>
+        ZIO.scoped {
+          for
+            _      <- SessionView.mount(peer.view, root)
+            _      <- failOpen(peer.host, "upstream 502")
+            _      <- painted(root, "session-reason", "upstream 502")
+            state  <- ZIO.succeed(text(root, "session-state"))
+            reason <- ZIO.succeed(text(root, "session-reason"))
+          yield assertTrue(state.contains("Failed"), reason.contains("upstream 502"))
+        }
+      }
+    },
+    test("a cancelled open shows the reason") {
+      framed(Offer.Unsupported) { (root, peer) =>
+        ZIO.scoped {
+          for
+            _     <- SessionView.mount(peer.view, root)
+            args  <- obj(CardLaunch("/work", Chunk(CardPermission.ReadWorkspace)))
+            _     <- peer.host.send(HostNotification.ToolInput(args).message)
+            _     <- peer.host.send(HostNotification.ToolCancelled(Some("stopped")).message)
+            _     <- painted(root, "session-reason", "stopped")
+            state <- ZIO.succeed(text(root, "session-state"))
+          yield assertTrue(state.contains("Cancelled"))
+        }
+      }
+    },
+    test("a snapshot opening pill is Opening") {
+      framed(Offer.Live) { (root, peer) =>
+        ZIO.scoped {
+          for
+            _     <- SessionView.mount(peer.view, root)
+            _     <- launch(peer.host)
+            first <- peer.reads.take
+            _     <- replyStatus(peer.host, first, SessionStatus(opened.session, SessionPhase.Opening))
+            _     <- painted(root, "session-state", "Opening")
+          yield assertTrue(true)
+        }
+      }
+    },
+    test("a running snapshot shows Running and the elapsed time") {
+      framed(Offer.Live) { (root, peer) =>
+        ZIO.scoped {
+          for
+            _     <- SessionView.mount(peer.view, root)
+            _     <- launch(peer.host)
+            first <- peer.reads.take
+            _     <- replyStatus(
+              peer.host,
+              first,
+              SessionStatus(opened.session, SessionPhase.Running, runningSince = Some(1L)),
+            )
+            _   <- shown(root, "now", "Running ")
+            now <- ZIO.succeed(text(root, "now"))
+          yield assertTrue(now.exists(_.matches("Running (\\d+h )?(\\d+m )?\\d+s")))
+        }
+      }
+    },
+    test("a settled turn keeps its outcome and says another run is accepted") {
+      framed(Offer.Live) { (root, peer) =>
+        ZIO.scoped {
+          for
+            _     <- SessionView.mount(peer.view, root)
+            _     <- launch(peer.host)
+            first <- peer.reads.take
+            _     <- replyStatus(peer.host, first, SessionStatus(opened.session, SessionPhase.Completed))
+            _     <- painted(root, "session-note", SessionFace.again)
+            state <- ZIO.succeed(text(root, "session-state"))
+          yield assertTrue(state.contains("Completed"))
+        }
+      }
+    },
+    test("a read that omits the session is ended, not found") {
+      framed(Offer.Live) { (root, peer) =>
+        ZIO.scoped {
+          for
+            _     <- SessionView.mount(peer.view, root)
+            _     <- launch(peer.host)
+            first <- peer.reads.take
+            _     <- replyStatus(peer.host, first, SessionStatus("other", SessionPhase.Open))
+            _     <- painted(root, "session-state", "Ended")
+            note  <- ZIO.succeed(text(root, "session-note"))
+          yield assertTrue(note.contains("This process does not have this session."))
+        }
+      }
+    },
+    test("a closed session is ended") {
+      framed(Offer.Live) { (root, peer) =>
+        ZIO.scoped {
+          for
+            _     <- SessionView.mount(peer.view, root)
+            _     <- launch(peer.host)
+            first <- peer.reads.take
+            _     <- replyStatus(
+              peer.host,
+              first,
+              SessionStatus(opened.session, SessionPhase.Completed, closure = Some(CardClosure.Shutdown)),
+            )
+            _    <- painted(root, "session-note", "Closed.")
+            pill <- ZIO.succeed(text(root, "session-state"))
+          yield assertTrue(pill.contains("Ended"))
+        }
+      }
+    },
+    test("a retired session is ended") {
+      framed(Offer.Live) { (root, peer) =>
+        ZIO.scoped {
+          for
+            _     <- SessionView.mount(peer.view, root)
+            _     <- launch(peer.host)
+            first <- peer.reads.take
+            _     <- replyStatus(
+              peer.host,
+              first,
+              SessionStatus(opened.session, SessionPhase.Open, closure = Some(CardClosure.Retired)),
+            )
+            _ <- painted(root, "session-note", "Retired.")
+          yield assertTrue(true)
+        }
+      }
+    },
+    test("the host theme is copied onto the card root") {
+      val context = HostContext(
+        theme = Some(Theme.Dark),
+        styles = Some(HostStyles(Map(HostVar.ColorBackgroundPrimary -> "#111111"))),
+      )
+      framed(Offer.Unsupported, context) { (root, peer) =>
+        ZIO.scoped {
+          for
+            _ <- SessionView.mount(peer.view, root)
+            _ <- painted(root, "session-state", "Connecting")
+          yield assertTrue(
+            root.getAttribute("data-theme").contains("dark"),
+            root.getAttribute("style").exists(_.contains("--color-background-primary:#111111")),
+          )
+        }
+      }
+    },
   )
 
   private enum Offer:
@@ -108,7 +261,10 @@ object SessionViewSpec extends ZIOSpecDefault:
 
   private final case class Peer(view: ViewPort, host: ViewPort, methods: Ref[Chunk[String]], reads: Queue[RequestId])
 
-  private def framed[E](offer: Offer)(use: (Element, Peer) => ZIO[Scope, E, TestResult]): ZIO[Any, E, TestResult] =
+  private def framed[E](
+      offer: Offer,
+      context: HostContext = HostContext.empty,
+  )(use: (Element, Peer) => ZIO[Scope, E, TestResult]): ZIO[Any, E, TestResult] =
     ZIO.scoped {
       for
         root <- parent
@@ -117,7 +273,7 @@ object SessionViewSpec extends ZIOSpecDefault:
         methods <- Ref.make(Chunk.empty[String])
         reads   <- Queue.unbounded[RequestId]
         peer = Peer(view, host, methods, reads)
-        _      <- answer(peer, offer).forkScoped
+        _      <- answer(peer, offer, context).forkScoped
         result <- use(root, peer)
       yield result
     }
@@ -130,11 +286,19 @@ object SessionViewSpec extends ZIOSpecDefault:
       _          <- host.send(HostNotification.ToolResult(CallToolResult(Chunk.empty, Some(structured))).message)
     yield ()
 
-  private def answer(peer: Peer, offer: Offer) =
+  private def failOpen(host: ViewPort, message: String) =
+    for
+      args <- obj(CardLaunch("/work", Chunk(CardPermission.ReadWorkspace), Some("grok")))
+      _    <- host.send(HostNotification.ToolInput(args).message)
+      failed = CallToolResult(Chunk(ContentBlock.Text(message)), isError = Some(true))
+      _ <- host.send(HostNotification.ToolResult(failed).message)
+    yield ()
+
+  private def answer(peer: Peer, offer: Offer, context: HostContext) =
     peer.host.receive.foreach {
       case Message.Request(id, method, params) =>
         val response = method match
-          case "ui/initialize" => initBody(offer).flatMap(body => peer.host.send(Message.Result(id, body)))
+          case "ui/initialize" => initBody(offer, context).flatMap(body => peer.host.send(Message.Result(id, body)))
           case Methods.SubscribeResource if offer == Offer.Refused =>
             peer.host.send(Message.Error(Some(id), RpcError.methodNotFound(method)))
           case Methods.SubscribeResource | Methods.UnsubscribeResource
@@ -148,7 +312,10 @@ object SessionViewSpec extends ZIOSpecDefault:
     }
 
   private def reply(host: ViewPort, id: RequestId, phase: SessionPhase) =
-    val body = SessionStates(Chunk(SessionStatus("other", SessionPhase.Failed), SessionStatus(opened.session, phase)))
+    replyStatus(host, id, SessionStatus(opened.session, phase), SessionStatus("other", SessionPhase.Failed))
+
+  private def replyStatus(host: ViewPort, id: RequestId, rows: SessionStatus*) =
+    val body     = SessionStates(Chunk.from(rows))
     val resource = ResourceContents.Text(SessionStates.uri, Some(SessionStates.mimeType), body.toJson, None)
     obj(ReadResourceResult(Chunk(resource))).flatMap(json => host.send(Message.Result(id, json)))
 
@@ -157,6 +324,9 @@ object SessionViewSpec extends ZIOSpecDefault:
 
   private def painted(root: Element, id: String, expected: String): UIO[Unit] =
     (ZIO.yieldNow *> ZIO.succeed(text(root, id))).repeatUntil(_.contains(expected)).unit
+
+  private def shown(root: Element, id: String, prefix: String): UIO[Unit] =
+    (ZIO.yieldNow *> ZIO.succeed(text(root, id))).repeatUntil(_.exists(_.startsWith(prefix))).unit
 
   private def parent: ZIO[Scope, Nothing, Element] =
     ZIO.acquireRelease(ZIO.succeed {
@@ -180,7 +350,7 @@ object SessionViewSpec extends ZIOSpecDefault:
       case _              => ZIO.fail(JsonError.Message("expected a JSON object"))
     }
 
-  private def initBody(offer: Offer): IO[JsonError, Json.Obj] =
+  private def initBody(offer: Offer, context: HostContext): IO[JsonError, Json.Obj] =
     val experimental = Option.unless(offer == Offer.Unsupported)(
       Json.Obj("serverResources" -> Json.Obj("subscribe" -> Json.Bool(true)))
     )
@@ -189,7 +359,7 @@ object SessionViewSpec extends ZIOSpecDefault:
         UiProtocol.Version,
         Implementation("host", "1"),
         HostCapabilities(experimental = experimental),
-        HostContext.empty,
+        context,
       )
     )
 end SessionViewSpec

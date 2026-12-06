@@ -4,8 +4,9 @@ import ascent.dom.*
 import heddle.Endpoint
 import heddle.mcp.apps.ui.*
 import heddle.mcp.apps.{Grant, Shed, UiUri, Visibility}
-import heddle.mcp.client.McpError
+import heddle.mcp.client.{McpCallFailure, McpError}
 import heddle.mcp.protocol.{Implementation, Message, Notifications, ResourceContents}
+import scala.scalajs.js
 import zio.*
 import zio.json.*
 import zio.json.ast.Json
@@ -38,7 +39,7 @@ object SessionView extends ZIOAppDefault:
     for
       stopped <- Promise.make[Nothing, Unit]
       offline <- Promise.make[Nothing, Unit]
-      opened  <- Promise.make[Nothing, (String, Element)]
+      opened  <- Promise.make[Nothing, CardOpened]
       updates <- ZIO.acquireRelease(Queue.sliding[Unit](1))(_.shutdown)
       _       <- ZIO.addFinalizer(clear)
       // Buffer invalidations before subscribing, including any arriving during the first read.
@@ -63,17 +64,26 @@ object SessionView extends ZIOAppDefault:
         val node = document.createElement(HtmlTag.p)
         node.setAttribute("id", "liveness")
         node.textContent = Option.unless(bridge.offersResourceSubscribe)(NotLive)
-        val _ = root.appendChild(node)
         node
       }
+      _ <- ZIO.succeed {
+        val style = document.createElement(HtmlTag.style)
+        style.textContent = Some(css)
+        val _ = root.appendChild(style)
+        val _ = root.appendChild(liveness)
+        applyHost(root, bridge.host.hostContext)
+      }
+      _ <- bridge.context.foreach(context => ZIO.succeed(applyHost(root, context))).forkScoped
       _ <- bridge.run
         .interruptWhen(stopped)
         .foreach { run =>
-          ZIO.succeed(paint(root, liveness, run)).flatMap(result => ZIO.foreachDiscard(result)(opened.succeed(_)))
+          ZIO.succeed(paint(root, liveness, bodyOf(run))).flatMap { result =>
+            ZIO.foreachDiscard(result)(opened.succeed(_))
+          }
         }
         .forkScoped
       _ <- ZIO.when(bridge.offersResourceSubscribe) {
-        val follow = opened.await.flatMap { (session, state) =>
+        val follow = opened.await.flatMap { launched =>
           ZIO
             .scoped {
               ZIO.acquireReleaseInterruptible(bridge.subscribeResource(SessionStates.uri))(
@@ -81,8 +91,8 @@ object SessionView extends ZIOAppDefault:
               ) *> {
                 val refresh = bridge.readResource(SessionStates.uri).flatMap(decode).flatMap { snapshot =>
                   ZIO.succeed {
-                    state.textContent =
-                      Some(snapshot.sessions.find(_.session == session).fold("unavailable")(_.phase.toString))
+                    val found = snapshot.sessions.find(_.session == launched.session)
+                    val _     = paint(root, liveness, (afterRead(launched, found), None))
                     liveness.textContent = Some("live")
                   }
                 }
@@ -103,38 +113,71 @@ object SessionView extends ZIOAppDefault:
       .fromEither(body.toRight("session states content missing").flatMap(_.fromJson[SessionStates]))
       .mapError(McpError.Protocol(_))
 
-  private def paint(
-      root: Element,
-      liveness: Element,
-      run: Run[CardLaunch, Nothing, CardOpened],
-  ): Option[(String, Element)] =
-    val card = document.createElement(HtmlTag.dl)
+  private enum CardBody:
+    case Connecting
+    case CallFailed(pill: String, reason: String)
+    case Shown(
+        opened: CardOpened,
+        face: SessionFace,
+        reason: Option[String],
+        runningSince: Option[Long],
+    )
+
+  private def bodyOf(run: Run[CardLaunch, Nothing, CardOpened]): (CardBody, Option[CardOpened]) =
+    run match
+      case Run.Pending(_) | Run.Called(_) => (CardBody.Connecting, None)
+      case Run.Returned(_, launched)      => (shown(launched), Some(launched))
+      case Run.Failed(_, failure)         => (CardBody.CallFailed("Failed", callReason(failure)), None)
+      case Run.Unreadable(detail)         => (CardBody.CallFailed("Failed", detail), None)
+      case Run.Cancelled(reason)          =>
+        (CardBody.CallFailed("Cancelled", reason.getOrElse("The open was cancelled.")), None)
+
+  private def shown(launched: CardOpened): CardBody =
+    CardBody.Shown(launched, SessionFace.read(phase(launched.state), None), None, None)
+
+  /** A completed read that omits the launch session is absence. It is not the launch result again. */
+  private def afterRead(launched: CardOpened, status: Option[SessionStatus]): CardBody =
+    status match
+      case None =>
+        CardBody.Shown(launched, SessionFace.absent, None, None)
+      case Some(found) =>
+        CardBody.Shown(launched, SessionFace.of(found), found.reason, found.runningSince)
+
+  private def paint(root: Element, liveness: Element, painted: (CardBody, Option[CardOpened])): Option[CardOpened] =
+    val (body, launched) = painted
+    root.querySelector("#session").foreach { node =>
+      node.parentNode.foreach { parent =>
+        val _ = parent.removeChild(node)
+      }
+    }
+    val card = document.createElement(HtmlTag.article)
     card.setAttribute("id", "session")
-    val result = run match
-      case Run.Returned(_, opened) =>
-        row(card, "session", opened.session)
-        val state = row(card, "state", phase(opened.state).toString)
-        state.setAttribute("id", "session-state")
-        row(card, "model", opened.model.getOrElse(""))
-        row(card, "workspace", opened.workspace.getOrElse(""))
-        row(card, "effective", names(opened.effective))
-        row(card, "dropped", names(opened.dropped))
-        Some(opened.session -> state)
-      case Run.Failed(_, failure) =>
-        row(card, "result", failure.toString)
-        None
-      case Run.Unreadable(detail) =>
-        row(card, "result", detail)
-        None
-      case Run.Cancelled(reason) =>
-        row(card, "result", reason.getOrElse("cancelled"))
-        None
-      case Run.Pending(_) | Run.Called(_) => None
-    if card.childNodes.length > 0 then
-      root.textContent = None
-      val _ = root.appendChild(card)
+    body match
+      case CardBody.Connecting =>
+        card.setAttribute("data-state", "connecting")
+        pill(card, "connecting", "Connecting")
+      case CardBody.CallFailed(name, reason) =>
+        card.setAttribute("data-state", name.toLowerCase)
+        pill(card, name.toLowerCase, name)
+        line(card, "session-reason", reason)
+      case CardBody.Shown(launchedCard, face, reason, since) =>
+        val words = SessionFace.label(face)
+        card.setAttribute("data-state", words.key)
+        pill(card, words.key, words.pill)
+        words.note.foreach(text => line(card, "session-note", text))
+        reason.foreach(text => line(card, "session-reason", text))
+        facts(card, launchedCard)
+        chips(card, "grants", launchedCard.effective)
+        chips(card, "dropped", launchedCard.dropped)
+        if face == SessionFace.Running then
+          val row = document.createElement(HtmlTag.p)
+          row.setAttribute("id", "now")
+          row.textContent = Some(since.fold("Running")(at => s"Running ${elapsed(at)}"))
+          val _ = card.appendChild(row)
+    val _ = root.appendChild(card)
+    if liveness.parentNode.isEmpty then
       val _ = root.appendChild(liveness)
-    result
+    launched
 
   private def phase(state: CardState): SessionPhase = state match
     case CardState.Open                           => SessionPhase.Open
@@ -143,15 +186,78 @@ object SessionView extends ZIOAppDefault:
     case CardState.Settled(CardOutcome.Cancelled) => SessionPhase.Cancelled
     case CardState.Settled(CardOutcome.Failed(_)) => SessionPhase.Failed
 
-  private def names(values: Chunk[CardPermission]): String =
-    values.map(_.toString).mkString(", ")
+  private def callReason(failure: McpCallFailure[Nothing]): String =
+    failure match
+      case McpCallFailure.Domain(error)       => error
+      case McpCallFailure.Failed(message)     => message
+      case McpCallFailure.Session(error)      => error.message
+      case McpCallFailure.Undecodable(_)      => "The open result could not be read."
+      case McpCallFailure.NoStructuredContent => "The open result had no structured content."
+      case McpCallFailure.BadToolName(_)      => "The open tool name is not valid."
+      case McpCallFailure.NoArguments(_)      => "The open call had no arguments."
 
-  private def row(card: Element, label: String, value: String): Element =
+  private def elapsed(since: Long): String =
+    val whole   = math.max(0L, js.Date.now().toLong - since) / 1000L
+    val hours   = whole / 3600L
+    val minutes = (whole % 3600L) / 60L
+    val seconds = whole  % 60L
+    if hours > 0L then s"${hours}h ${minutes}m ${seconds}s"
+    else if minutes > 0L then s"${minutes}m ${seconds}s"
+    else s"${seconds}s"
+
+  private def applyHost(root: Element, context: HostContext): Unit =
+    context.theme.foreach(theme => root.setAttribute("data-theme", theme.wire))
+    val css = context.styles.fold("") { styles =>
+      styles.variables.map { (variable, value) => s"${variable.wire}:$value" }.mkString(";")
+    }
+    if css.nonEmpty then root.setAttribute("style", css)
+
+  private def pill(card: Element, key: String, text: String): Unit =
+    val node = document.createElement(HtmlTag.p)
+    node.setAttribute("id", "session-state")
+    node.setAttribute("data-pill", key)
+    node.textContent = Some(text)
+    val _ = card.appendChild(node)
+
+  private def line(card: Element, id: String, text: String): Unit =
+    val node = document.createElement(HtmlTag.p)
+    node.setAttribute("id", id)
+    node.textContent = Some(text)
+    val _ = card.appendChild(node)
+
+  private def facts(card: Element, opened: CardOpened): Unit =
+    val list = document.createElement(HtmlTag.dl)
+    field(list, "session", opened.session)
+    field(list, "model", opened.model.getOrElse(""))
+    field(list, "workspace", opened.workspace.getOrElse(""))
+    val _ = card.appendChild(list)
+
+  private def field(list: Element, name: String, value: String): Unit =
     val term = document.createElement(HtmlTag.dt)
     val data = document.createElement(HtmlTag.dd)
-    term.textContent = Some(label)
+    term.textContent = Some(name)
     data.textContent = Some(value)
-    val _ = card.appendChild(term)
-    val _ = card.appendChild(data)
-    data
+    data.setAttribute("data-field", name)
+    val _ = list.appendChild(term)
+    val _ = list.appendChild(data)
+
+  private def chips(card: Element, name: String, values: Chunk[CardPermission]): Unit =
+    val row = document.createElement(HtmlTag.ul)
+    row.setAttribute("data-chip-row", name)
+    values.foreach { permission =>
+      val chip = document.createElement(HtmlTag.li)
+      chip.setAttribute("data-chip", name)
+      chip.textContent = Some(permission.toString)
+      val _ = row.appendChild(chip)
+    }
+    val _ = card.appendChild(row)
+
+  private val css =
+    """#session{display:grid;gap:8px;padding:16px;color:var(--color-text-primary,inherit);background:var(--color-background-primary,transparent);font-family:var(--font-sans,sans-serif)}
+      |#session [data-pill]{font-weight:600}
+      |#session dl{display:grid;grid-template-columns:8rem 1fr;margin:0}
+      |#session [data-chip-row]{display:flex;gap:6px;flex-wrap:wrap;list-style:none;margin:0;padding:0}
+      |#session [data-chip]{border:1px solid var(--color-border-primary,currentColor);border-radius:999px;padding:2px 8px}
+      |#session [data-chip-row="dropped"] [data-chip]{color:var(--color-text-warning,inherit)}
+      |""".stripMargin
 end SessionView

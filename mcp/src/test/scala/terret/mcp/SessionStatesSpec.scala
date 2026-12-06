@@ -8,7 +8,7 @@ import heddle.mcp.protocol.*
 import heddle.mcp.transport.Http
 import heddle.sse.SseCodec
 import terret.Terret
-import terret.card.{SessionPhase, SessionStates, SessionStatus}
+import terret.card.{SessionPhase, SessionStates}
 import terret.config.TerretConfig
 import terret.event.{Event, TurnOutcome}
 import terret.hooks.Hooks
@@ -166,8 +166,10 @@ object SessionStatesSpec extends ZIOSpecDefault:
       refused.status == Status.Forbidden,
       member.isInstanceOf[Message.Result],
       List(initial, running, ended, updated).forall(_ == Notifications.ResourceUpdated),
-      active == SessionStates(Chunk(SessionStatus(session.id.value, SessionPhase.Running))),
-      complete == SessionStates(Chunk(SessionStatus(session.id.value, SessionPhase.Completed))),
+      active.sessions.map(row => (row.session, row.phase, row.runningSince.nonEmpty, row.closure)) ==
+        Chunk((session.id.value, SessionPhase.Running, true, None)),
+      complete.sessions.map(row => (row.session, row.phase, row.runningSince, row.closure, row.reason)) ==
+        Chunk((session.id.value, SessionPhase.Completed, None, None, None)),
       remaining == 0,
       sentinel == Notifications.ToolsListChanged,
       renewed.isInstanceOf[Message.Result],
