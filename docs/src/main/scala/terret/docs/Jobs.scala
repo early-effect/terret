@@ -159,7 +159,9 @@ period. A closed, retired, or revoked session refuses `run`, resume, and gh. `st
 and `follow` stay readable. It is not a command environment, a file, or a session-home value.
 Legacy SSE without streamable HTTP fails the open and is not a third server. The session sees a
 tool only where `open.allow` (`GitHubRead` or `GitHubWrite`) and `terret.gh` both allow it.
-`write` still does not include `read`. Host jobs stay gated only by `terret.gh` and still take a
+A permission request for `terret-github` is decided by those same two grants. `terret.mcp` does
+not apply, and a workspace `.mcp.json` must not define that server. `write` still does not
+include `read`. Host jobs stay gated only by `terret.gh` and still take a
 session id. `gh` runs on terret's side. dsh does not declare this server.
 
 `list_sessions` lists the sessions this process holds, with turn state, workspace, git origin when

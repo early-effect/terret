@@ -2,6 +2,7 @@ package terret.grok
 
 import terret.config.CommandBudget
 import terret.permission.{Ceiling, Permission, PermissionPolicy}
+import terret.session.{SessionGhPort, SessionGhSide, SessionGhTool}
 import terret.workspace.Workspace
 import zio.json.ast.Json
 import zio.{Chunk, UIO, ZIO}
@@ -30,6 +31,7 @@ object PermissionChoice:
       home: Path = FileRoots.home,
       sandbox: ShellSandbox,
       budget: CommandBudget = CommandBudget.default,
+      gh: Set[SessionGhSide] = Set.empty,
   ): UIO[PermissionAnswer] =
     val tool = toolOf(params)
     val kind = JsonFields.str(tool, "kind").getOrElse("")
@@ -47,6 +49,7 @@ object PermissionChoice:
       home,
       sandbox,
       budget,
+      gh,
     ).map { decision =>
       pick(options(params), decision, callId(tool))
     }
@@ -90,6 +93,7 @@ object PermissionChoice:
       home: Path,
       sandbox: ShellSandbox,
       budget: CommandBudget,
+      gh: Set[SessionGhSide],
   ): UIO[Decision] =
     if HelperSeat.isSpawn(tool, kind) then
       spawn(policy, ceiling, workspace, readRoots, writeRoots, tool, hosts, sandbox, "spawn_subagent", home)
@@ -99,7 +103,7 @@ object PermissionChoice:
       policy match
         case PermissionPolicy.Inherit =>
           call match
-            case Some(found) => ZIO.succeed(mcpDecision(access, found))
+            case Some(found) => ZIO.succeed(mcpDecision(policy, ceiling, access, gh, found))
             case None        =>
               route(
                 policy,
@@ -117,7 +121,7 @@ object PermissionChoice:
               )
         case _ =>
           call match
-            case Some(found) => ZIO.succeed(mcpDecision(access, found))
+            case Some(found) => ZIO.succeed(mcpDecision(policy, ceiling, access, gh, found))
             case None        =>
               route(
                 policy,
@@ -504,11 +508,20 @@ object PermissionChoice:
       case Some(Json.Bool(value)) => value
       case _                      => false
 
-  private def mcpDecision(access: McpAccess, call: McpCall): Decision =
+  /** `terret-github` is this process's session server. `terret.mcp` and `.mcp.json` do not apply. */
+  private def mcpDecision(
+      policy: PermissionPolicy,
+      ceiling: Ceiling,
+      access: McpAccess,
+      gh: Set[SessionGhSide],
+      call: McpCall,
+  ): Decision =
     call match
       case McpCall.Search =>
         if access.policy.grants.isEmpty then Decision.Deny("search_tool needs an MCP grant in terret.mcp")
         else Decision.Allow
+      case McpCall.Named(server, tool) if server == SessionGhPort.serverName =>
+        sessionGithub(policy, ceiling, gh, tool)
       case McpCall.Named(server, tool) =>
         access.policy.grant(server) match
           case None                               => Decision.Deny(s"$server needs an MCP grant in terret.mcp")
@@ -517,6 +530,20 @@ object PermissionChoice:
           case Some(_) if !access.defined.contains(server) =>
             Decision.Deny(s"$server is granted but .mcp.json does not define it")
           case Some(_) => Decision.Allow
+
+  private def sessionGithub(
+      policy: PermissionPolicy,
+      ceiling: Ceiling,
+      gh: Set[SessionGhSide],
+      tool: String,
+  ): Decision =
+    SessionGhTool.fromWire(tool) match
+      case None        => Decision.Deny(s"$tool is not a ${SessionGhPort.serverName} tool")
+      case Some(known) =>
+        val side = known.side
+        if !ceiling.allow.contains(side.permission) then Decision.Deny(missing(policy, side.permission, known.wire))
+        else if !gh.contains(side) then Decision.Deny(s"${known.wire} needs a gh ${side.name} grant in terret.gh")
+        else Decision.Allow
 
   private def mcpCall(tool: Json.Obj): Option[McpCall] =
     val own = Chunk(

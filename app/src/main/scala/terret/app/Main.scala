@@ -3,7 +3,7 @@ package terret.app
 import terret.dsh.DshHarness
 import terret.grok.{GrokHarness, GrokHome, GrokModels, SandboxError, Spawner, SystemPerlProcessGroup}
 import terret.harness.{Harness, ModelSelection}
-import terret.mcp.SessionGh
+import terret.mcp.{SessionGh, SessionGhGrants}
 import terret.milestone.MilestoneGate
 import terret.model.ModelCatalog
 import terret.session.SessionGhPort
@@ -93,6 +93,7 @@ object Main extends ZIOAppDefault:
             worktreeRoot = Some(config.worktreeRoot.path),
             sessionGhUrl = config.sessionGhUrl,
             closedPorts = config.closedPorts,
+            gh = SessionGhGrants.sides(config.gh),
           )
         (adapter ++ github) >+> ZLayer.fromFunction((harness: Harness) =>
           harness.capabilities.model match
