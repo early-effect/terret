@@ -4,6 +4,7 @@ import terret.config.CommandBudget
 import terret.event.{Event, ToolName, TurnOutcome}
 import terret.harness.{HarnessFailure, ProtocolFault, RpcRejection, SetupPhase}
 import terret.permission.{Ceiling, PermissionPolicy}
+import terret.session.SessionGhSide
 import terret.workspace.Workspace
 import zio.json.ast.Json
 import zio.stream.ZStream
@@ -34,6 +35,7 @@ object AcpTurn:
       helpers: Helpers,
       note: Event => UIO[Unit],
       reverse: (Json, String, Json) => IO[HarnessFailure, AcpMcp.Dispatch] = skip,
+      gh: Set[SessionGhSide] = Set.empty,
   )
 
   private val skip: (Json, String, Json) => IO[HarnessFailure, AcpMcp.Dispatch] =
@@ -136,6 +138,7 @@ object AcpTurn:
           scope.network,
           sandbox = scope.sandbox,
           budget = scope.budget,
+          gh = scope.gh,
         )
         .flatMap { decision =>
           remember(scope, decision) *>

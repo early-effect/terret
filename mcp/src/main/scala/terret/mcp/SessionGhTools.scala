@@ -1,32 +1,21 @@
 package terret.mcp
 
 import terret.github.*
+import terret.session.SessionGhTool
+import terret.session.SessionGhTool.*
 import zio.json.ast.Json
 
-/** One session-scoped GitHub tool. The schema has no `session` field. */
-private[mcp] enum SessionTool:
-  case PrList, PrView, PrChecks, IssueList, IssueView, RunView
-  case PrCreate, PrComment, PrMerge, IssueCreate, IssueComment, Push
+/** Schema and decoding for a session GitHub tool. The wire name and the grant are `SessionGhTool`. */
+private[mcp] object SessionGhTools:
+  private val readNote =
+    "Needs GitHubRead on this session and a gh read grant. The repository is this session's origin."
+  private val writeNote =
+    "Needs GitHubWrite on this session and a gh write grant. The repository is this session's origin. write does not include read."
 
-  def wire: String = this match
-    case PrList       => "gh_pr_list"
-    case PrView       => "gh_pr_view"
-    case PrChecks     => "gh_pr_checks"
-    case IssueList    => "gh_issue_list"
-    case IssueView    => "gh_issue_view"
-    case RunView      => "gh_run_view"
-    case PrCreate     => "gh_pr_create"
-    case PrComment    => "gh_pr_comment"
-    case PrMerge      => "gh_pr_merge"
-    case IssueCreate  => "gh_issue_create"
-    case IssueComment => "gh_issue_comment"
-    case Push         => "gh_push"
+  def grant(tool: SessionGhTool): GhGrant =
+    SessionGhGrants.grantOf(tool.side)
 
-  def grant: GhGrant = this match
-    case PrList | PrView | PrChecks | IssueList | IssueView | RunView       => GhGrant.Read
-    case PrCreate | PrComment | PrMerge | IssueCreate | IssueComment | Push => GhGrant.Write
-
-  def action: McpStepUpAction = this match
+  def action(tool: SessionGhTool): McpStepUpAction = tool match
     case PrList       => McpStepUpAction.GhPrList
     case PrView       => McpStepUpAction.GhPrView
     case PrChecks     => McpStepUpAction.GhPrChecks
@@ -40,7 +29,7 @@ private[mcp] enum SessionTool:
     case IssueComment => McpStepUpAction.GhIssueComment
     case Push         => McpStepUpAction.GhPush
 
-  def summary: String = this match
+  def summary(tool: SessionGhTool): String = tool match
     case PrList    => s"List pull requests. $readNote"
     case PrView    => s"View one pull request. $readNote"
     case PrChecks  => s"View the checks on one pull request. $readNote"
@@ -56,7 +45,7 @@ private[mcp] enum SessionTool:
     case Push         =>
       s"Push the current branch to the same branch on this session's origin. $writeNote Refuses detached HEAD, main, the default branch, a protected branch, and a non-fast-forward update."
 
-  def schema: Json = this match
+  def schema(tool: SessionGhTool): Json = tool match
     case PrList =>
       SessionGhJson.obj("limit" -> SessionGhJson.integer, "state" -> SessionGhJson.prState)("limit", "state")
     case PrView    => SessionGhJson.obj("number" -> SessionGhJson.integer)("number")
@@ -86,7 +75,7 @@ private[mcp] enum SessionTool:
       SessionGhJson.obj("number" -> SessionGhJson.integer, "body" -> SessionGhJson.string)("number", "body")
     case Push => SessionGhJson.obj()()
 
-  def decode(args: Json): Either[SessionArg, SessionCall] = this match
+  def decode(tool: SessionGhTool, args: Json): Either[SessionArg, SessionCall] = tool match
     case PrList =>
       for
         map   <- SessionGhJson.fields(args, Set("limit", "state"))
@@ -162,12 +151,7 @@ private[mcp] enum SessionTool:
       yield SessionCall.Op(GhOp.IssueComment(number, body))
     case Push =>
       SessionGhJson.fields(args, Set.empty).map(_ => SessionCall.Push)
-
-  private val readNote =
-    "Needs GitHubRead on this session and a gh read grant. The repository is this session's origin."
-  private val writeNote =
-    "Needs GitHubWrite on this session and a gh write grant. The repository is this session's origin. write does not include read."
-end SessionTool
+end SessionGhTools
 
 private[mcp] enum SessionCall:
   case Op(op: GhOp)

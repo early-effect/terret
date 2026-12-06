@@ -12,19 +12,30 @@ import terret.session.{
   SessionGhId,
   SessionGhOutcome,
   SessionGhPort,
+  SessionGhSide,
+  SessionGhTool,
   SessionId,
 }
 import zio.json.ast.Json
 import zio.{IO, Ref, UIO, ZIO}
 
 /** The process grant is the ceiling. The session allow is whether this session may use it. */
-private[mcp] object SessionGhGrants:
-  def intersect(allow: Set[Permission], process: GhAccess): GhAccess =
-    val grants = List(
-      Option.when(allow.contains(Permission.GitHubRead) && process.allows(GhGrant.Read))(GhGrant.Read),
-      Option.when(allow.contains(Permission.GitHubWrite) && process.allows(GhGrant.Write))(GhGrant.Write),
+object SessionGhGrants:
+  def sides(process: GhAccess): Set[SessionGhSide] =
+    val found = List(
+      Option.when(process.allows(GhGrant.Read))(SessionGhSide.Read),
+      Option.when(process.allows(GhGrant.Write))(SessionGhSide.Write),
     ).flatten
-    GhAccess(grants.toSet)
+    found.toSet
+
+  def grantOf(side: SessionGhSide): GhGrant = side match
+    case SessionGhSide.Read  => GhGrant.Read
+    case SessionGhSide.Write => GhGrant.Write
+
+  def intersect(allow: Set[Permission], process: GhAccess): GhAccess =
+    val grants = sides(process).filter(side => allow.contains(side.permission)).map(side => grantOf(side))
+    GhAccess(grants)
+end SessionGhGrants
 
 /** Binds one unguessable server id to one terret session. Host jobs do not use this. */
 trait SessionGh extends SessionGhPort:
@@ -207,8 +218,8 @@ object SessionGh:
             }
       }
 
-    private def run(live: Installed, bound: Bound)(tool: SessionTool, args: Json): IO[SessionFailure, String] =
-      tool.decode(args) match
+    private def run(live: Installed, bound: Bound)(tool: SessionGhTool, args: Json): IO[SessionFailure, String] =
+      SessionGhTools.decode(tool, args) match
         case Left(error)             => ZIO.fail(SessionFailure.Argument(error))
         case Right(SessionCall.Push) =>
           GhJobs
@@ -216,7 +227,7 @@ object SessionGh:
             .mapBoth(SessionFailure.Job(_), _.text)
         case Right(SessionCall.Op(op)) =>
           GhJobs
-            .execute(live.terret, live.gh, bound.grants, tool.action, bound.session.value, op)
+            .execute(live.terret, live.gh, bound.grants, SessionGhTools.action(tool), bound.session.value, op)
             .mapBoth(SessionFailure.Job(_), _.text)
   end Live
 end SessionGh

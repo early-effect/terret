@@ -12,6 +12,7 @@ import terret.session.{
   ManagedDirs,
   SessionGhConnection,
   SessionGhPort,
+  SessionGhSide,
   SessionId,
   TurnRef,
 }
@@ -712,6 +713,7 @@ final class GrokHarness private (
               case Some(bound) => AcpMcp.answer(github, bound, method, params)
               case None        => ZIO.succeed(AcpMcp.Dispatch.Skip)
             },
+          gh = settings.gh,
         )
       }
   end Session
@@ -806,6 +808,7 @@ object GrokHarness:
       readRoots: Chunk[Workspace],
       files: FileRoots,
       budget: CommandBudget,
+      gh: Set[SessionGhSide],
   )
 
   def make(
@@ -824,6 +827,7 @@ object GrokHarness:
       homes: GrokHome,
       github: SessionGhPort = SessionGhPort.closed,
       sessionGhUrl: Option[String] = None,
+      gh: Set[SessionGhSide] = Set.empty,
   ): UIO[GrokHarness] =
     build(
       config,
@@ -840,6 +844,7 @@ object GrokHarness:
       homes,
       github,
       sessionGhUrl,
+      gh,
     )
 
   private[grok] def build(
@@ -857,13 +862,14 @@ object GrokHarness:
       homes: GrokHome,
       github: SessionGhPort = SessionGhPort.closed,
       sessionGhUrl: Option[String] = None,
+      gh: Set[SessionGhSide] = Set.empty,
   ): UIO[GrokHarness] =
     ManagedDirs.make.map { dirs =>
       GrokHarness(
         config,
         spawner,
         acp,
-        Settings(writeRoots, mcp, catalog, hosts, readRoots, files, budget),
+        Settings(writeRoots, mcp, catalog, hosts, readRoots, files, budget, gh),
         sandboxes,
         homes,
         github,
@@ -884,6 +890,7 @@ object GrokHarness:
       worktreeRoot: Option[Path] = None,
       sessionGhUrl: Option[String] = None,
       closedPorts: Chunk[Int] = Chunk.empty,
+      gh: Set[SessionGhSide] = Set.empty,
   ): ZLayer[Scope & GrokHome & Spawner & SessionGhPort, SandboxError, Harness] =
     val services = ZLayer.succeed(config) ++ ZLayer.service[Spawner]
     (services ++ (services >>> AcpOpen.layer) ++ ZLayer.service[GrokHome]) >>> ZLayer.scoped {
@@ -914,6 +921,7 @@ object GrokHarness:
           homes = homes,
           github = github,
           sessionGhUrl = sessionGhUrl,
+          gh = gh,
         )
       yield harness: Harness
     }

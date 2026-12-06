@@ -1,7 +1,7 @@
 package terret.mcp
 
 import terret.github.GhGrant
-import terret.session.SessionGhPort
+import terret.session.{SessionGhPort, SessionGhTool}
 import zio.json.ast.Json
 import zio.{Chunk, IO, UIO, ZIO}
 
@@ -17,7 +17,7 @@ private[mcp] object SessionGhRpc:
   def answer(
       message: Json,
       granted: Set[GhGrant],
-      call: (SessionTool, Json) => IO[SessionFailure, String],
+      call: (SessionGhTool, Json) => IO[SessionFailure, String],
   ): UIO[Option[Json]] =
     message match
       case obj: Json.Obj =>
@@ -39,35 +39,38 @@ private[mcp] object SessionGhRpc:
       id: Option[Json],
       params: Json,
       granted: Set[GhGrant],
-      call: (SessionTool, Json) => IO[SessionFailure, String],
+      call: (SessionGhTool, Json) => IO[SessionFailure, String],
   ): UIO[Json] =
     params match
       case obj: Json.Obj =>
         field(obj, "name").collect { case Json.Str(name) if name.nonEmpty => name } match
           case None       => ZIO.succeed(fail(id, -32602, "tools/call needs a name"))
           case Some(name) =>
-            SessionTool.values.find(_.wire == name) match
-              case None => ZIO.succeed(toolResult(id, s"unknown tool $name", failed = true))
-              case Some(tool) if !granted.contains(tool.grant) =>
-                ZIO.succeed(
-                  toolResult(id, s"${tool.wire} needs GitHub ${tool.grant.name} on this session", failed = true)
-                )
+            SessionGhTool.values.find(_.wire == name) match
+              case None       => ZIO.succeed(toolResult(id, s"unknown tool $name", failed = true))
               case Some(tool) =>
-                val args = field(obj, "arguments").getOrElse(Json.Obj())
-                call(tool, args).fold(
-                  failure => toolResult(id, describe(failure), failed = true),
-                  text => toolResult(id, text, failed = false),
-                )
+                val grant = SessionGhTools.grant(tool)
+                if !granted.contains(grant) then
+                  ZIO.succeed(toolResult(id, s"${tool.wire} needs GitHub ${grant.name} on this session", failed = true))
+                else
+                  val args = field(obj, "arguments").getOrElse(Json.Obj())
+                  call(tool, args).fold(
+                    failure => toolResult(id, describe(failure), failed = true),
+                    text => toolResult(id, text, failed = false),
+                  )
       case _ => ZIO.succeed(fail(id, -32602, "tools/call parameters must be an object"))
 
   private def listed(granted: Set[GhGrant]): Json =
-    val tools = Chunk.fromIterable(SessionTool.values).filter(tool => granted.contains(tool.grant)).map { tool =>
-      Json.Obj(
-        "name"        -> Json.Str(tool.wire),
-        "description" -> Json.Str(tool.summary),
-        "inputSchema" -> tool.schema,
-      )
-    }
+    val tools = Chunk
+      .fromIterable(SessionGhTool.values)
+      .filter(tool => granted.contains(SessionGhTools.grant(tool)))
+      .map { tool =>
+        Json.Obj(
+          "name"        -> Json.Str(tool.wire),
+          "description" -> Json.Str(SessionGhTools.summary(tool)),
+          "inputSchema" -> SessionGhTools.schema(tool),
+        )
+      }
     Json.Obj("tools" -> Json.Arr(tools*))
 
   private def initialized: Json =

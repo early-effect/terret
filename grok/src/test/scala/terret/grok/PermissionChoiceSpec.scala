@@ -2,6 +2,7 @@ package terret.grok
 
 import terret.config.CommandBudget
 import terret.permission.{Ceiling, Permission, PermissionPolicy}
+import terret.session.{SessionGhPort, SessionGhSide, SessionGhTool}
 import terret.workspace.Workspace
 import zio.json.ast.Json
 import zio.test.*
@@ -339,6 +340,64 @@ object PermissionChoiceSpec extends ZIOSpecDefault:
         ),
       )
     },
+    test("a session GitHub tool uses the session grant and terret.gh") {
+      val writing = Ceiling(Set(Permission.ReadWorkspace, Permission.GitHubWrite))
+      val plain   = Ceiling(Set(Permission.ReadWorkspace))
+      val granted = Set(SessionGhSide.Read, SessionGhSide.Write)
+      val trap    = McpAccess(
+        McpPolicy(Chunk(McpGrant(SessionGhPort.serverName, None))),
+        Set(SessionGhPort.serverName),
+      )
+      val push = sessionTool(SessionGhTool.Push)
+      val list = sessionTool(SessionGhTool.PrList)
+      for
+        allowed  <- checked(PermissionPolicy.Inherit, Ceiling.all, push, gh = granted)
+        prefixed <- checked(
+          PermissionPolicy.Inherit,
+          Ceiling.all,
+          sessionTool(SessionGhTool.Push, "mcp__"),
+          gh = granted,
+        )
+        read    <- checked(PermissionPolicy.Clamp(writing), writing, list, gh = granted)
+        session <- checked(PermissionPolicy.Clamp(plain), plain, push, access = trap, gh = granted)
+        process <- checked(PermissionPolicy.Inherit, Ceiling.all, push, access = trap)
+        unknown <- checked(
+          PermissionPolicy.Inherit,
+          Ceiling.all,
+          hosted(s"${SessionGhPort.serverName}__gh_force"),
+          gh = granted,
+        )
+        other <- checked(PermissionPolicy.Inherit, Ceiling.all, hosted("metals__graph"), access = trap, gh = granted)
+      yield assertTrue(
+        allowed == PermissionAnswer.Selected("allow-once"),
+        prefixed == PermissionAnswer.Selected("allow-once"),
+        read == PermissionAnswer.Refused(
+          "reject-once",
+          "call_1",
+          s"${SessionGhTool.PrList.wire} needs GitHubRead, clamped by server policy",
+        ),
+        session == PermissionAnswer.Refused(
+          "reject-once",
+          "call_1",
+          s"${SessionGhTool.Push.wire} needs GitHubWrite, clamped by server policy",
+        ),
+        process == PermissionAnswer.Refused(
+          "reject-once",
+          "call_1",
+          s"${SessionGhTool.Push.wire} needs a gh ${SessionGhSide.Write.name} grant in terret.gh",
+        ),
+        unknown == PermissionAnswer.Refused(
+          "reject-once",
+          "call_1",
+          s"gh_force is not a ${SessionGhPort.serverName} tool",
+        ),
+        other == PermissionAnswer.Refused(
+          "reject-once",
+          "call_1",
+          "metals needs an MCP grant in terret.mcp",
+        ),
+      )
+    },
     test("a host must be granted, and a missing Network still names Network") {
       val open    = Ceiling(Set(Permission.ReadWorkspace, Permission.WriteWorkspace, Permission.RunCommands))
       val example = NetworkPolicy(Set("example.com"))
@@ -555,6 +614,9 @@ object PermissionChoiceSpec extends ZIOSpecDefault:
       "options" -> options,
     )
 
+  private def sessionTool(tool: SessionGhTool, prefix: String = ""): Json =
+    hosted(s"$prefix${SessionGhPort.serverName}__${tool.wire}")
+
   private def hosted(tool: String): Json =
     Json.Obj(
       "toolCall" -> Json.Obj(
@@ -603,6 +665,7 @@ object PermissionChoiceSpec extends ZIOSpecDefault:
       access: McpAccess = McpAccess.closed,
       hosts: NetworkPolicy = NetworkPolicy.empty,
       sandbox: ShellSandbox = ShellSandbox.ready,
+      gh: Set[SessionGhSide] = Set.empty,
   ) =
     ZIO
       .fromEither(Workspace.from("/work"))
@@ -618,6 +681,7 @@ object PermissionChoiceSpec extends ZIOSpecDefault:
           access,
           hosts,
           sandbox = sandbox,
+          gh = gh,
         )
       }
       .orDieWith(_ => new IllegalArgumentException("workspace"))
