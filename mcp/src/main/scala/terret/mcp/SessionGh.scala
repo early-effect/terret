@@ -1,5 +1,6 @@
 package terret.mcp
 
+import heddle.mcp.protocol.ProtocolVersion
 import terret.Terret
 import terret.error.TerretError
 import terret.github.{Gh, GhAccess, GhGrant}
@@ -41,10 +42,17 @@ end SessionGhGrants
 trait SessionGh extends SessionGhPort:
   def install(terret: Terret, gh: Gh, access: GhAccess): UIO[Unit]
 
+  /** The revision `initialize` echoed for this server, if it has. */
+  def agreed(id: SessionGhId): UIO[Option[ProtocolVersion]]
+end SessionGh
+
 object SessionGh:
   val inactive: SessionGh = new:
     def install(terret: Terret, gh: Gh, access: GhAccess): UIO[Unit] =
       ZIO.unit
+
+    def agreed(id: SessionGhId): UIO[Option[ProtocolVersion]] =
+      ZIO.none
 
     def bind(session: SessionId, allow: Set[Permission], connection: SessionGhConnection): UIO[Option[SessionGhId]] =
       ZIO.none
@@ -77,6 +85,7 @@ object SessionGh:
       connection: SessionGhConnection,
       grants: GhAccess,
       credential: Option[SessionGhCredential],
+      protocol: Option[ProtocolVersion] = None,
   )
 
   private final case class Table(
@@ -133,6 +142,9 @@ object SessionGh:
                   )
         }
       }
+
+    def agreed(id: SessionGhId): UIO[Option[ProtocolVersion]] =
+      table.get.map(_.byId.get(id).flatMap(_.protocol))
 
     def admit(credential: SessionGhCredential): UIO[SessionGhAdmission] =
       table.get.flatMap { current =>
@@ -211,9 +223,21 @@ object SessionGh:
               case None =>
                 ZIO.succeed(SessionGhOutcome.Refused("GitHub tools are not available on this process"))
               case Some(live) =>
-                SessionGhRpc.answer(message, bound.grants.grants, run(live, bound)).map {
-                  case Some(json) => SessionGhOutcome.Reply(json)
-                  case None       => SessionGhOutcome.Noted
+                SessionGhRpc.answer(message, bound.grants.grants, run(live, bound)).flatMap { reply =>
+                  val remembered = reply.negotiated match
+                    case None          => ZIO.unit
+                    case Some(version) =>
+                      table.update { current =>
+                        current.byId.get(id) match
+                          case Some(latest) if latest.connection == connection =>
+                            current.copy(byId = current.byId.updated(id, latest.copy(protocol = Some(version))))
+                          case _ => current
+                      }
+                  remembered.as {
+                    reply.message match
+                      case Some(json) => SessionGhOutcome.Reply(json)
+                      case None       => SessionGhOutcome.Noted
+                  }
                 }
             }
       }

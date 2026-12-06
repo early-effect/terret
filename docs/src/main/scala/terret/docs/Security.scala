@@ -300,7 +300,9 @@ bare repository. Hooks and `core.sshCommand` in the workspace are not used for t
   the process that held it, and the next process mints a new one. `close` and
   `terret.sessions.retireAfter` revoke it and refuse new work. The endpoint is a pre-shared token,
   not an OAuth resource server: an anonymous probe is 400 or 202, and a bad bearer is 403 with no
-  `WWW-Authenticate`.
+  `WWW-Authenticate`. `initialize` echoes `2025-06-18` or `2025-11-25`. A later
+  `MCP-Protocol-Version` other than that revision is 400. `server/discover` is JSON-RPC
+  method not found.
 - The command sandbox denies outbound traffic to the main listen port and to that session port with
   `(remote ip "localhost:<port>")`. That deny is on the seatbelt profile for sandboxed commands. It
   does not wrap the Grok process. The loopback filter matches `127.0.0.1`, `localhost`, and `::1`.
