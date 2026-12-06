@@ -16,6 +16,9 @@ import zio.{UIO, ZIO}
   * so an anonymous probe never sees 401 or 403 and never sees `WWW-Authenticate`. A real request with a missing,
   * unknown, or revoked bearer is 403 with an empty body.
   *
+  * The body is read with `Body.utf8`. A socket POST arrives as a stream, and `Body.text` does not see those bytes. A
+  * failed read is the same 400 as a body that is not JSON-RPC.
+  *
   * `initialize` echoes `2025-06-18` or `2025-11-25`. Any other method this server implements must then send
   * `MCP-Protocol-Version` equal to that revision, or the response is 400. `server/discover` is a JSON-RPC method error
   * on 200, including when the header names `2026-07-28`, so the client falls back to `initialize`. GET and DELETE are
@@ -42,14 +45,18 @@ object SessionGhHttp:
     )
 
   def answer(listen: SessionGhListen, github: SessionGh, request: Request): UIO[Response] =
-    answer(
-      github,
-      listen.port,
-      request.method,
-      request.header(Origin),
-      request.header(ProtocolHeader),
-      request.header(Authorization),
-      request.body.text.getOrElse(""),
+    request.body.utf8.foldZIO(
+      _ => ZIO.succeed(badRequest),
+      body =>
+        answer(
+          github,
+          listen.port,
+          request.method,
+          request.header(Origin),
+          request.header(ProtocolHeader),
+          request.header(Authorization),
+          body,
+        ),
     )
 
   def answer(
