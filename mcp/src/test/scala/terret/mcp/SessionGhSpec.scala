@@ -19,11 +19,14 @@ import terret.session.{
   SessionState,
 }
 import terret.workspace.Workspace
-import heddle.http.{Method, Status}
+import heddle.http.{Body, Method, Request, Status}
 import zio.json.*
 import zio.json.ast.Json
+import zio.stream.ZStream
 import zio.test.*
 import zio.{Chunk, Ref, ZIO}
+
+import java.nio.charset.StandardCharsets
 
 object SessionGhSpec extends ZIOSpecDefault:
   private val both  = GhAccess(Set(GhGrant.Read, GhGrant.Write))
@@ -329,6 +332,43 @@ object SessionGhSpec extends ZIOSpecDefault:
         )
       }
     },
+    test(
+      "a streamed body is the JSON-RPC message: initialize echoes the revision, and a bad or unreadable stream is 400"
+    ) {
+      ZIO.scoped {
+        for
+          memory <- InMemory.make(Script.echo)
+          terret <- Terret.make(memory, TerretConfig(PermissionPolicy.Inherit, None), Hooks.identity)
+          port   <- SessionGh.make
+          _      <- port.install(terret, Gh.closed, both)
+          root   <- workspace("/work")
+          opened <- terret.open(root, read)
+          conn   <- SessionGhConnection.mint
+          id     <- port.bind(opened.id, opened.effective.allow, conn)
+          minted <- port.issue(must(id))
+          token  = bearer(minted)
+          auth   = s"Bearer $token"
+          listen = SessionGhListen(8091)
+          posted <- SessionGhHttp.answer(listen, port, streamed(initialize(SessionGhProtocol.June.value), Some(auth)))
+          listed <- SessionGhHttp.answer(
+            listen,
+            port,
+            streamed(rpc("tools/list").toJson, Some(auth), Some(SessionGhProtocol.June.value)),
+          )
+          garbage <- SessionGhHttp.answer(listen, port, streamed("not-json", Some(auth)))
+          failed  <- SessionGhHttp.answer(listen, port, unreadable(auth))
+        yield assertTrue(
+          posted.status == Status.Ok,
+          echoed(posted) == Some(SessionGhProtocol.June.value),
+          listed.status == Status.Ok,
+          httpNames(listed).contains("gh_pr_list"),
+          garbage.status == Status.BadRequest,
+          textOf(garbage) == "GitHub request is not a JSON-RPC request",
+          failed.status == Status.BadRequest,
+          textOf(failed) == "GitHub request is not a JSON-RPC request",
+        )
+      }
+    },
   )
 
   private def recording(seen: Ref[Chunk[String]]): Gh = new:
@@ -382,6 +422,19 @@ object SessionGhSpec extends ZIOSpecDefault:
 
   private def initialize(version: String): String =
     rpc("initialize", Json.Obj("protocolVersion" -> Json.Str(version))).toJson
+
+  private def streamed(body: String, authorization: Option[String], protocol: Option[String] = None): Request =
+    val bytes  = Chunk.fromArray(body.getBytes(StandardCharsets.UTF_8))
+    val posted = Request
+      .post("/mcp", Body.stream(ZStream.fromChunk(bytes), None, Some(bytes.length.toLong)))
+      .withHeader("Content-Length", bytes.length.toString)
+    val authed = authorization.fold(posted)(posted.withHeader(SessionGhHttp.Authorization, _))
+    protocol.fold(authed)(authed.withHeader(SessionGhHttp.ProtocolHeader, _))
+
+  private def unreadable(authorization: String): Request =
+    Request
+      .post("/mcp", Body.stream(ZStream.fail(new java.io.IOException("closed"))))
+      .withHeader(SessionGhHttp.Authorization, authorization)
 
   private def http(
       github: SessionGh,
