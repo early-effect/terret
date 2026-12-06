@@ -214,15 +214,20 @@ object SessionGhSpec extends ZIOSpecDefault:
           localOrigin   <- http(port, Some(s"Bearer $token"), body, origin = Some("http://127.0.0.1:8091"))
           omitted       <- http(port, Some(s"Bearer $token"), body, protocol = None)
           version       <- http(port, Some(s"Bearer $token"), body, protocol = Some("2024-11-05"))
-          current       <- http(port, Some(s"Bearer $token"), body, protocol = Some(SessionGhHttp.Protocol))
-          started       <- http(port, Some(s"Bearer $token"), rpc("initialize").toJson, protocol = None)
-          _             <- terret.start(opened.id, Prompt("hi"))
-          _             <- untilEnded(terret, opened.id)
-          settled       <- http(port, Some(s"Bearer $token"), body)
-          _             <- port.revoke(must(id))
-          gone          <- http(port, Some(s"Bearer $token"), body)
-          absent        <- SessionGhCredential.mint
-          missing       <- http(SessionGh.inactive, Some(s"Bearer ${absent.value}"), body)
+          current       <- http(port, Some(s"Bearer $token"), body, protocol = Some(SessionGhProtocol.June.value))
+          started       <- http(
+            port,
+            Some(s"Bearer $token"),
+            rpc("initialize", Json.Obj("protocolVersion" -> Json.Str(SessionGhProtocol.June.value))).toJson,
+            protocol = None,
+          )
+          _       <- terret.start(opened.id, Prompt("hi"))
+          _       <- untilEnded(terret, opened.id)
+          settled <- http(port, Some(s"Bearer $token"), body)
+          _       <- port.revoke(must(id))
+          gone    <- http(port, Some(s"Bearer $token"), body)
+          absent  <- SessionGhCredential.mint
+          missing <- http(SessionGh.inactive, Some(s"Bearer ${absent.value}"), body)
         yield assertTrue(
           listed.status == Status.Ok,
           !textOf(listed).contains(token),
@@ -248,7 +253,7 @@ object SessionGhSpec extends ZIOSpecDefault:
           version.status == Status.BadRequest,
           current.status == Status.Ok,
           started.status == Status.Ok,
-          textOf(started).contains(SessionGhHttp.Protocol),
+          echoed(started) == Some(SessionGhProtocol.June.value),
           settled.status == Status.Ok,
           gone.status == Status.Forbidden,
           textOf(gone).isEmpty,
@@ -256,6 +261,71 @@ object SessionGhSpec extends ZIOSpecDefault:
           !textOf(gone).contains(token),
           missing.status == Status.ServiceUnavailable,
           !textOf(missing).contains(absent.value),
+        )
+      }
+    },
+    test("initialize echoes a supported revision, a later header must match, and discover is method not found") {
+      ZIO.scoped {
+        for
+          memory <- InMemory.make(Script.echo)
+          terret <- Terret.make(memory, TerretConfig(PermissionPolicy.Inherit, None), Hooks.identity)
+          port   <- SessionGh.make
+          _      <- port.install(terret, Gh.closed, both)
+          root   <- workspace("/work")
+          opened <- terret.open(root, read)
+          conn   <- SessionGhConnection.mint
+          id     <- port.bind(opened.id, opened.effective.allow, conn)
+          minted <- port.issue(must(id))
+          token = bearer(minted)
+          auth  = Some(s"Bearer $token")
+          june     <- http(port, auth, initialize(SessionGhProtocol.June.value), protocol = None)
+          listed   <- http(port, auth, rpc("tools/list").toJson, protocol = Some(SessionGhProtocol.June.value))
+          november <- http(port, auth, initialize(SessionGhProtocol.November.value), protocol = None)
+          again    <- http(port, auth, rpc("tools/list").toJson, protocol = Some(SessionGhProtocol.November.value))
+          drifted  <- http(port, auth, rpc("tools/list").toJson, protocol = Some(SessionGhProtocol.June.value))
+          ancient  <- http(port, auth, rpc("tools/list").toJson, protocol = Some("2024-11-05"))
+          omitted  <- http(port, auth, rpc("tools/list").toJson, protocol = None)
+          offered  <- http(port, auth, initialize("2024-11-05"), protocol = None)
+          discover <- http(port, auth, rpc("server/discover").toJson, protocol = Some("2026-07-28"))
+          after    <- http(port, auth, rpc("tools/list").toJson, protocol = Some(SessionGhProtocol.November.value))
+          noInit   <- http(port, None, initialize(SessionGhProtocol.November.value), protocol = None)
+          noDisc   <- http(port, None, rpc("server/discover").toJson, protocol = Some("2026-07-28"))
+          badInit  <- http(port, Some("Bearer nope"), initialize(SessionGhProtocol.June.value), protocol = None)
+          probe    <- http(port, None, "{}")
+        yield assertTrue(
+          june.status == Status.Ok,
+          echoed(june) == Some(SessionGhProtocol.June.value),
+          challenge(june).isEmpty,
+          listed.status == Status.Ok,
+          httpNames(listed).contains("gh_pr_list"),
+          november.status == Status.Ok,
+          echoed(november) == Some(SessionGhProtocol.November.value),
+          challenge(november).isEmpty,
+          again.status == Status.Ok,
+          httpNames(again).contains("gh_pr_list"),
+          drifted.status == Status.BadRequest,
+          !textOf(drifted).contains("GitHub request is not a JSON-RPC request"),
+          challenge(drifted).isEmpty,
+          ancient.status == Status.BadRequest,
+          challenge(ancient).isEmpty,
+          omitted.status == Status.BadRequest,
+          challenge(omitted).isEmpty,
+          offered.status == Status.Ok,
+          echoed(offered) == Some(SessionGhProtocol.November.value),
+          discover.status == Status.Ok,
+          rpcCode(discover) == Some(-32601),
+          challenge(discover).isEmpty,
+          after.status == Status.Ok,
+          noInit.status == Status.Forbidden,
+          textOf(noInit).isEmpty,
+          challenge(noInit).isEmpty,
+          noDisc.status == Status.Forbidden,
+          textOf(noDisc).isEmpty,
+          challenge(noDisc).isEmpty,
+          badInit.status == Status.Forbidden,
+          textOf(badInit).isEmpty,
+          challenge(badInit).isEmpty,
+          probe.status == Status.BadRequest,
         )
       }
     },
@@ -310,13 +380,16 @@ object SessionGhSpec extends ZIOSpecDefault:
   private def bearer(credential: Option[SessionGhCredential]): String =
     credential.fold("")(_.value)
 
+  private def initialize(version: String): String =
+    rpc("initialize", Json.Obj("protocolVersion" -> Json.Str(version))).toJson
+
   private def http(
-      github: terret.session.SessionGhPort,
+      github: SessionGh,
       authorization: Option[String],
       body: String,
       method: Method = Method.POST,
       origin: Option[String] = None,
-      protocol: Option[String] = Some(SessionGhHttp.Protocol),
+      protocol: Option[String] = Some(SessionGhProtocol.June.value),
       listenPort: Int = 8091,
   ) =
     SessionGhHttp.answer(github, listenPort, method, origin, protocol, authorization, body)
@@ -326,6 +399,28 @@ object SessionGhSpec extends ZIOSpecDefault:
 
   private def textOf(response: heddle.http.Response): String =
     response.body.text.getOrElse("")
+
+  private def echoed(response: heddle.http.Response): Option[String] =
+    textOf(response).fromJson[Json] match
+      case Right(json) => field(json, "result").flatMap(field(_, "protocolVersion")).collect { case Json.Str(v) => v }
+      case Left(_)     => None
+
+  private def rpcCode(response: heddle.http.Response): Option[Int] =
+    textOf(response).fromJson[Json] match
+      case Right(json) =>
+        field(json, "error").flatMap(field(_, "code")) match
+          case Some(Json.Num(code)) => scala.util.Try(code.intValueExact).toOption
+          case _                    => None
+      case Left(_) => None
+
+  private def httpNames(response: heddle.http.Response): Set[String] =
+    textOf(response).fromJson[Json] match
+      case Right(json) =>
+        field(json, "result").flatMap(field(_, "tools")) match
+          case Some(Json.Arr(items)) =>
+            items.flatMap(item => field(item, "name").collect { case Json.Str(name) => name }).toSet
+          case _ => Set.empty
+      case Left(_) => Set.empty
 
   private def refused(outcome: SessionGhOutcome): Option[String] = outcome match
     case SessionGhOutcome.Refused(detail) => Some(detail)

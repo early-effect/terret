@@ -2,8 +2,10 @@ package terret.mcp
 
 import heddle.http.{Method, Request, Response, Status}
 import heddle.http.header.HeaderName
+import heddle.mcp.protocol.{Message, Methods, ProtocolVersion, RpcError}
+import heddle.mcp.transport.Http
 import heddle.route.{Handler, PathDsl, Routes}
-import terret.session.{SessionGhAdmission, SessionGhCredential, SessionGhOutcome, SessionGhPort}
+import terret.session.{SessionGhAdmission, SessionGhConnection, SessionGhCredential, SessionGhId, SessionGhOutcome}
 import zio.json.*
 import zio.json.ast.Json
 import zio.{UIO, ZIO}
@@ -14,16 +16,22 @@ import zio.{UIO, ZIO}
   * so an anonymous probe never sees 401 or 403 and never sees `WWW-Authenticate`. A real request with a missing,
   * unknown, or revoked bearer is 403 with an empty body.
   *
-  * The only negotiated protocol version is `2025-06-18`. `initialize` may omit it. Any other request must send it. GET
-  * and DELETE are not served.
+  * `initialize` echoes `2025-06-18` or `2025-11-25`. Any other method this server implements must then send
+  * `MCP-Protocol-Version` equal to that revision, or the response is 400. `server/discover` is a JSON-RPC method error
+  * on 200, including when the header names `2026-07-28`, so the client falls back to `initialize`. GET and DELETE are
+  * not served.
+  *
+  * Hedle's streamable HTTP transport speaks `2026-07-28` and implements `server/discover`, so this endpoint does not
+  * use it. The header name, the version type, and the JSON-RPC errors come from heddle.
   */
 object SessionGhHttp:
   val Authorization: String  = "Authorization"
-  val ProtocolHeader: String = "MCP-Protocol-Version"
+  val ProtocolHeader: String = Http.ProtocolHeader
   val Origin: String         = "Origin"
-  val Protocol: String       = SessionGhRpc.Protocol
 
-  def routes(listen: SessionGhListen, github: SessionGhPort): Routes[Any, Nothing] =
+  private val headerGated: Set[String] = Set(Methods.Ping, Methods.ListTools, Methods.CallTool)
+
+  def routes(listen: SessionGhListen, github: SessionGh): Routes[Any, Nothing] =
     import PathDsl.*
     val post   = Handler.fromFunctionZIO(request => answer(listen, github, request))
     val absent = Handler.fromFunctionZIO((_: Request) => ZIO.succeed(methodNotAllowed))
@@ -33,7 +41,7 @@ object SessionGhHttp:
       (Method.DELETE / "mcp") -> absent,
     )
 
-  def answer(listen: SessionGhListen, github: SessionGhPort, request: Request): UIO[Response] =
+  def answer(listen: SessionGhListen, github: SessionGh, request: Request): UIO[Response] =
     answer(
       github,
       listen.port,
@@ -45,7 +53,7 @@ object SessionGhHttp:
     )
 
   def answer(
-      github: SessionGhPort,
+      github: SessionGh,
       listenPort: Int,
       method: Method,
       origin: Option[String],
@@ -59,29 +67,46 @@ object SessionGhHttp:
         case MessageKind.Invalid | MessageKind.Empty => ZIO.succeed(badRequest)
         case MessageKind.Notification                => ZIO.succeed(accepted)
         case MessageKind.Request(name)               =>
-          if name != "initialize" && !protocol.contains(Protocol) then ZIO.succeed(badRequest)
-          else if !originAllowed(origin, listenPort) then ZIO.succeed(forbidden)
+          if !originAllowed(origin, listenPort) then ZIO.succeed(forbidden)
           else
             SessionGhBearer.parse(authorization) match
               case None             => ZIO.succeed(forbidden)
-              case Some(credential) => admitted(github, credential, body)
+              case Some(credential) => admitted(github, credential, name, protocol, body)
 
-  private def admitted(github: SessionGhPort, credential: SessionGhCredential, body: String): UIO[Response] =
+  private def admitted(
+      github: SessionGh,
+      credential: SessionGhCredential,
+      name: String,
+      protocol: Option[String],
+      body: String,
+  ): UIO[Response] =
     github.admit(credential).flatMap {
       case SessionGhAdmission.Foreign | SessionGhAdmission.Revoked | SessionGhAdmission.Closed(_) |
           SessionGhAdmission.Unknown =>
         ZIO.succeed(forbidden)
       case SessionGhAdmission.Unavailable             => ZIO.succeed(unavailable)
       case SessionGhAdmission.Live(id, connection, _) =>
-        body.fromJson[Json] match
-          case Left(_)        => ZIO.succeed(badRequest)
-          case Right(message) =>
-            github.handle(id, connection, message).map {
-              case SessionGhOutcome.Reply(json)     => Response.json(json.toJson)
-              case SessionGhOutcome.Noted           => accepted
-              case SessionGhOutcome.Refused(detail) => Response.text(detail, Status.Forbidden)
-            }
+        if headerGated(name) then
+          github.agreed(id).flatMap { agreed =>
+            if SessionGhProtocol.allows(protocol, agreed) then reply(github, id, connection, body)
+            else ZIO.succeed(unsupported(protocol, agreed))
+          }
+        else reply(github, id, connection, body)
     }
+
+  private def reply(github: SessionGh, id: SessionGhId, connection: SessionGhConnection, body: String): UIO[Response] =
+    body.fromJson[Json] match
+      case Left(_)        => ZIO.succeed(badRequest)
+      case Right(message) =>
+        github.handle(id, connection, message).map {
+          case SessionGhOutcome.Reply(json)     => Response.json(json.toJson)
+          case SessionGhOutcome.Noted           => accepted
+          case SessionGhOutcome.Refused(detail) => Response.text(detail, Status.Forbidden)
+        }
+
+  private def unsupported(header: Option[String], agreed: Option[ProtocolVersion]): Response =
+    val error = RpcError.UnsupportedVersion(header.getOrElse(""), SessionGhProtocol.offered(agreed))
+    Response.json(Message.Error(None, error).json.toJson, Status.BadRequest)
 
   private def originAllowed(origin: Option[String], port: Int): Boolean =
     origin.forall(_ == s"http://127.0.0.1:$port")
