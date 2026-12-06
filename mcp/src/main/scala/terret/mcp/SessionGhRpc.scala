@@ -1,9 +1,19 @@
 package terret.mcp
 
+import heddle.mcp.protocol.{ClientRequest, Message, Methods, ProtocolVersion, RequestId, RpcError}
 import terret.github.GhGrant
 import terret.session.{SessionGhPort, SessionGhTool}
 import zio.json.ast.Json
 import zio.{Chunk, IO, UIO, ZIO}
+
+/** What `SessionGhRpc` answered. `negotiated` is set only when `initialize` echoed a revision. */
+private[mcp] final case class RpcReply(message: Option[Json], negotiated: Option[ProtocolVersion])
+
+private[mcp] object RpcReply:
+  val noted: RpcReply = RpcReply(None, None)
+
+  def only(json: Json): RpcReply = RpcReply(Some(json), None)
+end RpcReply
 
 /** A session tool failed before it could return text. Rendered only by `SessionGhRpc`. */
 private[mcp] enum SessionFailure:
@@ -12,28 +22,43 @@ private[mcp] enum SessionFailure:
 
 /** MCP JSON-RPC for the session GitHub server. Tool failures are results with `isError`. */
 private[mcp] object SessionGhRpc:
-  val Protocol = "2025-06-18"
-
   def answer(
       message: Json,
       granted: Set[GhGrant],
       call: (SessionGhTool, Json) => IO[SessionFailure, String],
-  ): UIO[Option[Json]] =
+  ): UIO[RpcReply] =
     message match
       case obj: Json.Obj =>
         val id     = field(obj, "id").filter(_ != Json.Null)
         val method = field(obj, "method").collect { case Json.Str(name) if name.nonEmpty => name }
         val params = field(obj, "params").getOrElse(Json.Obj())
         method match
-          case Some(name) if name.startsWith("notifications/") => ZIO.none
-          case _ if id.isEmpty                                 => ZIO.none
-          case None               => ZIO.succeed(Some(fail(id, -32600, "request has no method")))
-          case Some("initialize") => ZIO.succeed(Some(ok(id, initialized)))
-          case Some("ping")       => ZIO.succeed(Some(ok(id, Json.Obj())))
-          case Some("tools/list") => ZIO.succeed(Some(ok(id, listed(granted))))
-          case Some("tools/call") => invoked(id, params, granted, call).map(Some(_))
-          case Some(name)         => ZIO.succeed(Some(fail(id, -32601, s"unknown method $name")))
-      case _ => ZIO.none
+          case Some(name) if name.startsWith("notifications/") => ZIO.succeed(RpcReply.noted)
+          case _ if id.isEmpty                                 => ZIO.succeed(RpcReply.noted)
+          case None                     => ZIO.succeed(RpcReply.only(fail(id, -32600, "request has no method")))
+          case Some(Methods.Initialize) => ZIO.succeed(initialize(id, params))
+          case Some(Methods.Ping)       => ZIO.succeed(RpcReply.only(ok(id, Json.Obj())))
+          case Some(Methods.ListTools)  => ZIO.succeed(RpcReply.only(ok(id, listed(granted))))
+          case Some(Methods.CallTool)   => invoked(id, params, granted, call).map(RpcReply.only)
+          case Some(name)               => ZIO.succeed(RpcReply.only(jsonError(id, RpcError.methodNotFound(name))))
+      case _ => ZIO.succeed(RpcReply.noted)
+
+  private def initialize(id: Option[Json], params: Json): RpcReply =
+    val decoded = params match
+      case obj: Json.Obj => ClientRequest.decode(Methods.Initialize, obj)
+      case _             => Left(RpcError.InvalidParams("initialize parameters must be an object"))
+    decoded match
+      case Left(error)                                    => RpcReply.only(jsonError(id, error))
+      case Right(ClientRequest.Initialize(version, _, _)) =>
+        id.flatMap(RequestId.fromJson) match
+          case None => RpcReply.only(jsonError(id, RpcError.InvalidRequest("id must be a number or a string")))
+          case Some(requestId) =>
+            val echoed = SessionGhProtocol.select(version)
+            RpcReply(Some(Message.Result(requestId, initialized(echoed)).json), Some(echoed))
+      case Right(_) => RpcReply.only(jsonError(id, RpcError.InvalidRequest("initialize was not decoded")))
+
+  private def jsonError(id: Option[Json], error: RpcError): Json =
+    Message.Error(id.flatMap(RequestId.fromJson), error).json
 
   private def invoked(
       id: Option[Json],
@@ -73,9 +98,9 @@ private[mcp] object SessionGhRpc:
       }
     Json.Obj("tools" -> Json.Arr(tools*))
 
-  private def initialized: Json =
+  private def initialized(version: ProtocolVersion): Json.Obj =
     Json.Obj(
-      "protocolVersion" -> Json.Str(Protocol),
+      "protocolVersion" -> Json.Str(version.value),
       "capabilities"    -> Json.Obj("tools" -> Json.Obj("listChanged" -> Json.Bool(false))),
       "serverInfo"      -> Json.Obj(
         "name"    -> Json.Str(SessionGhPort.serverName),
