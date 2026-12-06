@@ -4,7 +4,7 @@ import zio.Chunk
 import zio.json.JsonCodec
 
 enum SessionPhase derives JsonCodec:
-  case Open, Running, Completed, Cancelled, Failed
+  case Opening, Open, Running, Completed, Cancelled, Failed
 
 final case class SessionStatus(session: String, phase: SessionPhase) derives JsonCodec
 

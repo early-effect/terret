@@ -58,6 +58,7 @@ object SessionCard:
   private def snapshot(sessions: Chunk[Session]): SessionStates =
     SessionStates(sessions.map { session =>
       val phase = session.state match
+        case SessionState.Opening                                                          => SessionPhase.Opening
         case SessionState.Open                                                             => SessionPhase.Open
         case SessionState.Running                                                          => SessionPhase.Running
         case SessionState.Settled(TurnOutcome.Completed)                                   => SessionPhase.Completed

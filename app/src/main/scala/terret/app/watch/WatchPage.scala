@@ -36,14 +36,14 @@ object WatchPage:
       row.session.state match
         case SessionState.Settled(_) =>
           query.inactive == Inactive.Show && !query.gone.contains(row.session.id.value)
-        case SessionState.Running | SessionState.Open => true
+        case SessionState.Opening | SessionState.Running | SessionState.Open => true
     }
 
   def endedIds(rows: Chunk[Listed]): Set[String] =
     rows.flatMap { row =>
       row.session.state match
-        case SessionState.Settled(_)                  => Chunk(row.session.id.value)
-        case SessionState.Running | SessionState.Open => Chunk.empty
+        case SessionState.Settled(_)                                         => Chunk(row.session.id.value)
+        case SessionState.Opening | SessionState.Running | SessionState.Open => Chunk.empty
     }.toSet
 
   def document(body: String, nonce: String, query: WatchQuery): String =
@@ -516,6 +516,7 @@ object WatchPage:
 
   private def stateKey(found: SessionState): String =
     found match
+      case SessionState.Opening    => "opening"
       case SessionState.Open       => "open"
       case SessionState.Running    => "running"
       case SessionState.Settled(_) => "ended"
@@ -584,15 +585,17 @@ object WatchPage:
 
   private def state(found: SessionState): String =
     found match
+      case SessionState.Opening          => "Opening"
       case SessionState.Open             => "Open"
       case SessionState.Running          => "Running"
       case SessionState.Settled(outcome) => s"Ended:${outcome.productPrefix}"
 
   private def rank(state: SessionState): Int =
     state match
-      case SessionState.Running    => 0
-      case SessionState.Open       => 1
-      case SessionState.Settled(_) => 2
+      case SessionState.Opening    => 0
+      case SessionState.Running    => 1
+      case SessionState.Open       => 2
+      case SessionState.Settled(_) => 3
 
   private def option(value: String, selected: Boolean, label: String): UI[Any] =
     val attrs =

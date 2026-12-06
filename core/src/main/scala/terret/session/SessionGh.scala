@@ -48,7 +48,9 @@ object SessionGhCredential:
   extension (credential: SessionGhCredential) def value: String = credential
 end SessionGhCredential
 
-/** What a presented bearer is allowed to do. A settled turn stays `Live`. Closure and a revoked bearer do not. */
+/** What a presented bearer is allowed to do. An opening session and a settled turn stay `Live` when the session's
+  * grants cover the binding. Closure and a revoked bearer do not.
+  */
 enum SessionGhAdmission:
   case Live(id: SessionGhId, connection: SessionGhConnection, session: SessionId)
   case Foreign

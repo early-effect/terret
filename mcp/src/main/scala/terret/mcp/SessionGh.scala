@@ -6,6 +6,7 @@ import terret.error.TerretError
 import terret.github.{Gh, GhAccess, GhGrant}
 import terret.permission.Permission
 import terret.session.{
+  Session,
   SessionClosure,
   SessionGhAdmission,
   SessionGhConnection,
@@ -16,6 +17,7 @@ import terret.session.{
   SessionGhSide,
   SessionGhTool,
   SessionId,
+  SessionState,
 }
 import zio.json.ast.Json
 import zio.{IO, Ref, UIO, ZIO}
@@ -165,8 +167,10 @@ object SessionGh:
                             case Some(SessionClosure.Revoked)                           => SessionGhAdmission.Revoked
                             case Some(SessionClosure.Shutdown | SessionClosure.Retired) =>
                               SessionGhAdmission.Closed(bound.session)
-                            case None =>
+                            case None if present(session.state) && covered(session, bound) =>
                               SessionGhAdmission.Live(id, bound.connection, bound.session)
+                            case None =>
+                              SessionGhAdmission.Unknown
                         case Left(error) =>
                           error match
                             case TerretError.UnknownSession(_) => SessionGhAdmission.Unknown
@@ -240,6 +244,21 @@ object SessionGh:
                   }
                 }
             }
+      }
+
+    /** A failed open is not a state. It is the absence of the row. Every remaining state can hold a turn or is still
+      * opening.
+      */
+    private def present(state: SessionState): Boolean =
+      state match
+        case SessionState.Opening | SessionState.Open | SessionState.Running | SessionState.Settled(_) => true
+
+    /** The session's grants have to cover the binding. Write tools are refused later, one grant at a time. */
+    private def covered(session: Session, bound: Bound): Boolean =
+      val allow = session.effective.allow
+      bound.grants.grants.nonEmpty && bound.grants.grants.forall {
+        case GhGrant.Read  => allow.contains(Permission.GitHubRead)
+        case GhGrant.Write => allow.contains(Permission.GitHubWrite)
       }
 
     private def run(live: Installed, bound: Bound)(tool: SessionGhTool, args: Json): IO[SessionFailure, String] =
