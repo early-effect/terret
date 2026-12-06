@@ -53,6 +53,28 @@ object MilestoneEventsSpec extends ZIOSpecDefault:
         MilestoneEvents.accept(MilestoneFilter(Some("s"), Chunk.empty), sample),
       )
     },
+    test("two turns each publish a start and a finish") {
+      val script = Script((_, _) => ZStream(Event.Assistant("hello"), Event.TurnFinished(TurnOutcome.Completed)))
+      drive(script, Milestones.live) { (terret, publisher) =>
+        for
+          _       <- TestClock.setTime(when)
+          session <- turn(terret)
+          _       <- publisher.settled
+          _       <- terret.run(session.id, Prompt("again")).runDrain
+          _       <- publisher.settled
+          polled  <- poll(MilestoneFilter(None, Chunk.empty), Some("0"))
+          found   <- ZIO.fromEither(polled)
+        yield assertTrue(
+          found.map(row => (row.kind, row.summary)) == Chunk(
+            (MilestoneKind.TurnStarted, "started"),
+            (MilestoneKind.TurnFinished, "completed"),
+            (MilestoneKind.TurnStarted, "started"),
+            (MilestoneKind.TurnFinished, "completed"),
+          ),
+          found.forall(_.session == session.id.value),
+        )
+      }
+    },
     test("the ring carries the test clock and skips streamed updates") {
       val script = Script((_, _) =>
         ZStream(

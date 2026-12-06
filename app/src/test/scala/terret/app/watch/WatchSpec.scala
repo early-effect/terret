@@ -261,6 +261,25 @@ object WatchSpec extends ZIOSpecDefault:
         )
       }
     } @@ TestAspect.timeout(20.seconds),
+    test("a settled session shows its outcome, and close is what marks it ended") {
+      ZIO.scoped {
+        for
+          terret  <- started(scripted)
+          session <- only(terret)
+          _       <- awaitEnded(terret, session)
+          settled <- html(terret, "/watch")
+          _       <- terret.close(session).mapError(_.toString)
+          ended   <- html(terret, "/watch")
+        yield assertTrue(
+          settled.contains("data-state=\"settled\""),
+          settled.contains("Completed"),
+          settled.contains("Another run is accepted."),
+          !settled.contains("data-state=\"ended\""),
+          ended.contains("data-state=\"ended\""),
+          ended.contains("Closed."),
+        )
+      }
+    },
     test("clearing inactive sessions does not drop the journal") {
       ZIO.scoped {
         for
@@ -270,6 +289,7 @@ object WatchSpec extends ZIOSpecDefault:
           session <- terret.open(space).mapError(_.toString)
           _       <- terret.start(session.id, Prompt("go")).mapError(_.toString)
           _       <- awaitEnded(terret, session.id)
+          _       <- terret.close(session.id).mapError(_.toString)
           before  <- terret.page(session.id, None).mapError(_.toString)
           page    <- ask(terret, Request.get(s"/watch?gone=${session.id.value}&inactive=show"))
           after   <- terret.page(session.id, None).mapError(_.toString)

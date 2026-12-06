@@ -718,6 +718,136 @@ object TerretSpec extends ZIOSpecDefault:
         )
       }
     },
+    test("open runs to settled") {
+      ZIO.scoped {
+        for
+          entered              <- Promise.make[Nothing, Unit]
+          release              <- Promise.make[Nothing, Unit]
+          (_, terret, session) <- opened(holding(entered, release))
+          open                 <- terret.status(session.id)
+          _                    <- terret.start(session.id, Prompt("stay"))
+          _                    <- entered.await
+          running              <- terret.status(session.id)
+          _                    <- release.succeed(())
+          settled              <- awaitEnded(terret, session.id)
+        yield assertTrue(
+          open.state == SessionState.Open,
+          running.state == SessionState.Running,
+          running.id == session.id,
+          settled.state == SessionState.Settled(TurnOutcome.Completed),
+        )
+      }
+    },
+    test("a settled session runs again on the same id, epoch, and grants") {
+      ZIO.scoped {
+        for
+          (_, terret, session) <- opened(Script.echo, hooks = Hooks.identity)
+          grants = session.effective
+          tools  = session.tools
+          _       <- terret.run(session.id, Prompt("one")).runDrain
+          first   <- terret.status(session.id)
+          running <- terret.start(session.id, Prompt("two"))
+          second  <- awaitEnded(terret, session.id)
+          page    <- terret.page(session.id, None)
+        yield assertTrue(
+          first.state == SessionState.Settled(TurnOutcome.Completed),
+          first.effective == grants,
+          first.tools == tools,
+          running.id == session.id,
+          running.state == SessionState.Running,
+          running.effective == grants,
+          second.id == session.id,
+          second.effective == grants,
+          second.tools == tools,
+          second.state == SessionState.Settled(TurnOutcome.Completed),
+          page.events.map(_.turn) == Chunk(1L, 1L, 2L, 2L),
+        )
+      }
+    },
+    test("retireAfter counts from the last settle, and a later run is retired") {
+      ZIO.scoped {
+        for
+          entered <- Promise.make[Nothing, Unit]
+          release <- Promise.make[Nothing, Unit]
+          memory  <- InMemory.make(settleOrHold(entered, release))
+          terret  <- Terret.make(memory, idleConfig, Hooks.identity)
+          root    <- workspace("/work")
+          idle    <- terret.open(root)
+          running <- terret.open(root)
+          _       <- terret.armRetirement
+          _       <- TestClock.adjust(1.minute)
+          _       <- terret.run(idle.id, Prompt("done")).runDrain
+          settled <- terret.status(idle.id)
+          _       <- terret.start(running.id, Prompt("stay"))
+          _       <- entered.await
+          _       <- TestClock.adjust(1.minute)
+          spared  <- terret.status(idle.id)
+          still   <- terret.status(running.id)
+          _       <- TestClock.adjust(1.minute)
+          retired <- terret.status(idle.id)
+          refused <- terret.run(idle.id, Prompt("again")).runDrain.either
+          live    <- terret.status(running.id)
+          _       <- release.succeed(())
+        yield assertTrue(
+          settled.state == SessionState.Settled(TurnOutcome.Completed),
+          settled.closure.isEmpty,
+          spared.closure.isEmpty,
+          still.state == SessionState.Running,
+          still.closure.isEmpty,
+          retired.closure.contains(SessionClosure.Retired),
+          refused == Left(TerretError.SessionClosed(idle.id, SessionClosure.Retired)),
+          live.closure.isEmpty,
+        )
+      }
+    },
+    test("a restart runs a settled session, and resume reopens that id") {
+      val tools = SessionTools.Chosen(Chunk(ToolGrant("histos", Some(Set("version")))))
+      ZIO.scoped {
+        for
+          dir       <- scratch
+          index     <- SessionIndex.file(dir.resolve(SessionIndex.FileName))
+          memory    <- InMemory.make(Script.echo)
+          terret    <- Terret.make(memory, TerretConfig.closed, Hooks.identity, index = index)
+          root      <- workspace("/work")
+          session   <- terret.open(root, Ceiling.all, tools = tools)
+          _         <- terret.run(session.id, Prompt("first")).runDrain
+          settled   <- terret.status(session.id)
+          again     <- InMemory.make(Script.echo)
+          restarted <- Terret.make(again, TerretConfig.closed, Hooks.identity, index = index)
+          quiet     <- restarted.status(session.id)
+          ran       <- restarted.start(session.id, Prompt("continue"))
+          reopened  <- restarted.open(root, resume = Some(session.id.value))
+        yield assertTrue(
+          settled.state == SessionState.Settled(TurnOutcome.Completed),
+          quiet.id == session.id,
+          quiet.state == SessionState.Open,
+          quiet.effective == session.effective,
+          quiet.tools == tools,
+          ran.id == session.id,
+          reopened.id == session.id,
+        )
+      }
+    },
+    test("run, settle, run, settle, then close") {
+      ZIO.scoped {
+        for
+          (_, terret, session) <- opened(Script.echo)
+          _                    <- terret.run(session.id, Prompt("one")).runDrain
+          first                <- terret.status(session.id)
+          _                    <- terret.run(session.id, Prompt("two")).runDrain
+          second               <- terret.status(session.id)
+          (closed, reason)     <- terret.close(session.id)
+          refused              <- terret.run(session.id, Prompt("three")).runDrain.either
+        yield assertTrue(
+          first.state == SessionState.Settled(TurnOutcome.Completed),
+          second.state == SessionState.Settled(TurnOutcome.Completed),
+          second.id == session.id,
+          reason == SessionClosure.Shutdown,
+          closed.closure.contains(SessionClosure.Shutdown),
+          refused == Left(TerretError.SessionClosed(session.id, SessionClosure.Shutdown)),
+        )
+      }
+    },
     test("resume refreshes the idle clock") {
       ZIO.scoped {
         for
@@ -817,6 +947,15 @@ object TerretSpec extends ZIOSpecDefault:
           Event.ToolStarted(readCall),
           Event.TurnFinished(TurnOutcome.Completed),
         )
+    }
+
+  private def settleOrHold(entered: Promise[Nothing, Unit], release: Promise[Nothing, Unit]): Script =
+    Script { (_, prompt) =>
+      if prompt.text == "stay" then
+        ZStream.fromZIO(entered.succeed(())).drain ++
+          ZStream.fromZIO(release.await).drain ++
+          ZStream.succeed(Event.TurnFinished(TurnOutcome.Completed))
+      else ZStream(Event.Assistant(prompt.text), Event.TurnFinished(TurnOutcome.Completed))
     }
 
   private def holding(entered: Promise[Nothing, Unit], release: Promise[Nothing, Unit]): Script =

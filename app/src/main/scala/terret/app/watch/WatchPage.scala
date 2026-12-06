@@ -4,7 +4,10 @@ import ascent.ast.{Attr, UI}
 import ascent.domtypes.AttrValue
 import ascent.html.Html
 import terret.Terret
+import terret.card.SessionFace
+import terret.event.TurnOutcome
 import terret.mcp.McpApprovalQueue.Pending
+import terret.mcp.SessionReading
 import terret.permission.Permission
 import terret.session.{Session, SessionState}
 import zio.{Chunk, UIO, ZIO}
@@ -29,21 +32,19 @@ object WatchPage:
       .map(sort)
 
   def sort(rows: Chunk[Listed]): Chunk[Listed] =
-    rows.sortBy(row => (rank(row.session.state), -row.at.getEpochSecond, row.session.id.value))
+    rows.sortBy(row => (rank(row.session), -row.at.getEpochSecond, row.session.id.value))
 
   def visible(rows: Chunk[Listed], query: WatchQuery): Chunk[Listed] =
     rows.filter { row =>
-      row.session.state match
-        case SessionState.Settled(_) =>
-          query.inactive == Inactive.Show && !query.gone.contains(row.session.id.value)
-        case SessionState.Opening | SessionState.Running | SessionState.Open => true
+      val ended = SessionFace.label(SessionReading.face(row.session)).ended
+      if ended then query.inactive == Inactive.Show && !query.gone.contains(row.session.id.value)
+      else true
     }
 
   def endedIds(rows: Chunk[Listed]): Set[String] =
     rows.flatMap { row =>
-      row.session.state match
-        case SessionState.Settled(_)                                         => Chunk(row.session.id.value)
-        case SessionState.Opening | SessionState.Running | SessionState.Open => Chunk.empty
+      if SessionFace.label(SessionReading.face(row.session)).ended then Chunk(row.session.id.value)
+      else Chunk.empty
     }.toSet
 
   def document(body: String, nonce: String, query: WatchQuery): String =
@@ -145,17 +146,24 @@ object WatchPage:
       val id      = row.session.id.value
       val session = row.session
       val model   = session.model.fold("default")(_.value)
+      val face    = SessionReading.face(session)
+      val words   = SessionFace.label(face)
+      val reason  = session.state match
+        case SessionState.Settled(outcome) if !words.ended => TurnOutcome.detail(outcome)
+        case _                                             => None
       el("div", "data-session-card" -> id)(
         el(
           "a",
           "href"          -> WatchQuery.path(Some(id), query),
           "data-session"  -> id,
           "data-selected" -> (if selected.contains(id) then "true" else "false"),
-          "data-state"    -> stateKey(session.state),
+          "data-state"    -> words.key,
         )(
-          el("span", "data-session-state" -> stateKey(session.state))(t(state(session.state))),
+          el("span", "data-session-state" -> words.key)(t(words.pill)),
           el("span", "data-session-id" -> id)(t(id)),
           el("span", "data-session-meta" -> "path")(t(session.workspace.path.toString)),
+          words.note.fold(frag())(note => el("span", "data-session-note" -> id)(t(note))),
+          reason.fold(frag())(text => el("span", "data-session-reason" -> id)(t(text))),
         ),
         sessionFacts(id, session, model),
       )
@@ -514,13 +522,6 @@ object WatchPage:
 
   private def flag(on: Boolean): String = if on then "true" else "false"
 
-  private def stateKey(found: SessionState): String =
-    found match
-      case SessionState.Opening    => "opening"
-      case SessionState.Open       => "open"
-      case SessionState.Running    => "running"
-      case SessionState.Settled(_) => "ended"
-
   private def sessionFacts(id: String, session: Session, model: String): UI[Any] =
     val allow   = phrase(session.effective.allow.toList.map(permissionLabel))
     val dropped = session.dropped.toList.map(permissionLabel)
@@ -581,21 +582,16 @@ object WatchPage:
 
   private def label(row: Listed): String =
     val session = row.session
-    s"${state(session.state)} ${session.id.value} ${session.workspace.path}"
+    val words   = SessionFace.label(SessionReading.face(session))
+    s"${words.pill} ${session.id.value} ${session.workspace.path}"
 
-  private def state(found: SessionState): String =
-    found match
-      case SessionState.Opening          => "Opening"
-      case SessionState.Open             => "Open"
-      case SessionState.Running          => "Running"
-      case SessionState.Settled(outcome) => s"Ended:${outcome.productPrefix}"
-
-  private def rank(state: SessionState): Int =
-    state match
-      case SessionState.Opening    => 0
-      case SessionState.Running    => 1
-      case SessionState.Open       => 2
-      case SessionState.Settled(_) => 3
+  private def rank(session: Session): Int =
+    SessionReading.face(session) match
+      case SessionFace.Opening    => 0
+      case SessionFace.Running    => 1
+      case SessionFace.Open       => 2
+      case SessionFace.Settled(_) => 3
+      case SessionFace.Ended(_)   => 4
 
   private def option(value: String, selected: Boolean, label: String): UI[Any] =
     val attrs =

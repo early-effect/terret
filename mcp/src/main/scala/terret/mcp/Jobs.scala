@@ -187,6 +187,7 @@ private[mcp] object Jobs:
       ErrorCase[JobFailure.BadResume.type](Status.BadRequest),
       ErrorCase[JobFailure.Stopping.type](Status.ServiceUnavailable),
       ErrorCase[JobFailure.Closed](Status.Forbidden),
+      ErrorCase[JobFailure.Retired](Status.Forbidden),
       ErrorCase[JobFailure.Revoked](Status.Forbidden),
       ErrorCase[JobFailure.SessionsUnreadable.type](Status.BadGateway),
       ErrorCase[JobFailure.SessionsUnwritable.type](Status.BadGateway),
@@ -241,8 +242,9 @@ private[mcp] object Jobs:
 
   private val runSummary =
     "Accept a prompt and start the turn. Returns when the turn is running, not when it finishes. " +
-      "The turn keeps going if this call is cancelled. Poll status until the state is Settled, then export for the log. " +
-      "cancel stops the turn."
+      "The turn keeps going if this call is cancelled. A settled session accepts another run. " +
+      "Poll status until the turn is Settled, then export for the log. cancel stops the turn. " +
+      "close ends the session with Closed. Idle retirement ends it with Retired."
 
   private val run =
     fallible(Endpoint.post("sessions" / "run").in[RunJob].out[RunAccepted])
@@ -589,10 +591,10 @@ private[mcp] object Jobs:
   /** New work is admitted for an open, running, or settled turn. Only a real closure refuses it. */
   private[mcp] def requireWork(session: Session): IO[JobFailure, Unit] =
     session.closure match
-      case None                                                   => ZIO.unit
-      case Some(SessionClosure.Revoked)                           => ZIO.fail(JobFailure.Revoked(session.id.value))
-      case Some(SessionClosure.Shutdown | SessionClosure.Retired) =>
-        ZIO.fail(JobFailure.Closed(session.id.value))
+      case None                          => ZIO.unit
+      case Some(SessionClosure.Revoked)  => ZIO.fail(JobFailure.Revoked(session.id.value))
+      case Some(SessionClosure.Shutdown) => ZIO.fail(JobFailure.Closed(session.id.value))
+      case Some(SessionClosure.Retired)  => ZIO.fail(JobFailure.Retired(session.id.value))
 
   private[mcp] def sessionOf(raw: String): IO[JobFailure, SessionId] =
     ZIO.fromEither(SessionId.from(raw)).mapError { case SessionIdError.Empty =>

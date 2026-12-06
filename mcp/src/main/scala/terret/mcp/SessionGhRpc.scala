@@ -183,6 +183,7 @@ private[mcp] object SessionGhRpc:
     case JobFailure.BadResume                         => "session cannot be resumed"
     case JobFailure.Stopping                          => "terret is closed"
     case JobFailure.Closed(id)                        => s"session $id is closed"
+    case JobFailure.Retired(id)                       => s"session $id is retired"
     case JobFailure.Revoked(id)                       => s"session $id is revoked"
     case JobFailure.SessionsUnreadable                => "session index is unreadable"
     case JobFailure.SessionsUnwritable                => "session index is unwritable"

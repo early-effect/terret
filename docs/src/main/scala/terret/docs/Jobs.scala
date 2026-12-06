@@ -37,7 +37,7 @@ tool controls its result. See [Config](config.html#grants) for the default empty
 | --- | --- |
 | `open` | Start a session on a workspace. `allow` names `ReadWorkspace`, `WriteWorkspace`, `RunCommands`, `Network`, `SpawnSubagents`, `GitHubRead`, and `GitHubWrite`. Optional `model` must be a `[model.<name>]` key in the grok config. A grok process terret spawns is started with `--model`. An unknown name fails and lists the known keys. The result reports the chosen model. Omit `model` to keep grok's default. Optional `worktree` is a `branch` and a `base`. Terret creates the worktree and opens that directory. Optional `resume` reopens a session id already stored for this server. An unknown id is rejected. |
 | `remove_worktree` | Remove a managed linked checkout while keeping its branch. MCP only. |
-| `run` | Accept one prompt and return while the turn is running. The turn keeps going if that call is cancelled. |
+| `run` | Accept one prompt and return while the turn is running. The turn keeps going if that call is cancelled. A settled session accepts another run. `close` ends the session with `Closed`. Idle retirement ends it with `Retired`. |
 | `status` | The poll: it stays `Running` until the turn ends, and then it carries the outcome. |
 | `resume` | Replay the retained log. It does not send a prompt. |
 | `export` | Return that log, including whatever has been retained while the turn is still running. The Scala method is `transcript`, because `export` is a keyword. Optional `after`, `milestones`, and `latest` are described on [Events](events.html). |

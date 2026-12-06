@@ -146,7 +146,9 @@ object SessionStatesSpec extends ZIOSpecDefault:
       active    <- route(post(read, Some(secret), Some(sid))).flatMap(states)
       _         <- finish.succeed(())
       ended     <- inbox.take
-      complete  <- route(post(read, Some(secret), Some(sid))).flatMap(states)
+      complete  <- route(post(read, Some(secret), Some(sid)))
+        .flatMap(states)
+        .repeatUntil(_.sessions.exists(_.phase == SessionPhase.Completed))
       _         <- reader.interrupt
       remaining <- served.mcp.listeners(sid)
       second    <- route(listen(sid))

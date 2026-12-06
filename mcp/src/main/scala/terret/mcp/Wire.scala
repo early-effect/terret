@@ -243,6 +243,7 @@ enum JobFailure derives Schema, JsonCodec:
   case BadResume
   case Stopping
   case Closed(id: String)
+  case Retired(id: String)
   case Revoked(id: String)
   case SessionsUnreadable
   case SessionsUnwritable
@@ -267,9 +268,9 @@ object JobFailure:
       case TerretError.Closed                     => Stopping
       case TerretError.SessionClosed(id, closure) =>
         closure match
-          case terret.session.SessionClosure.Revoked                                          => Revoked(id.value)
-          case terret.session.SessionClosure.Shutdown | terret.session.SessionClosure.Retired =>
-            Closed(id.value)
+          case terret.session.SessionClosure.Revoked  => Revoked(id.value)
+          case terret.session.SessionClosure.Shutdown => Closed(id.value)
+          case terret.session.SessionClosure.Retired  => Retired(id.value)
       case TerretError.Sessions(error) =>
         error match
           case SessionIndexError.Unreadable => SessionsUnreadable

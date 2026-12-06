@@ -22,7 +22,9 @@ for setup.
 
 `GET /watch` lists sessions. `GET /watch/{id}` shows that session. An id that is not a session
 is the same generic denial as a missing token: status 401, body `access denied`, and the value
-is not echoed. Running and open sessions stay listed. An ended session stays listed while
+is not echoed. Opening, running, open, and settled sessions stay listed. A settled session
+shows its turn outcome and that another run is accepted. Ended means the session was closed,
+retired, or revoked. An ended session stays listed while
 `inactive` is `show` (the default) and its id is not in `gone`. `inactive=hide` drops ended
 sessions from the list and leaves the journal alone.
 
@@ -42,7 +44,7 @@ keys.
 | `inactive` | `show` | `show` or `hide`. |
 | `keys` | `vim` | `vim` or `plain`. The page client uses this table for keyboard navigation. |
 | `open` | empty | Row ids whose details are expanded. |
-| `gone` | empty | Ended session ids hidden from the list. |
+| `gone` | empty | Closed, retired, or revoked session ids hidden from the list. |
 | `row` | unset | The row the page scrolls to. |
 
 A row's details control is a GET link that adds or removes that id in `open`. Child rows stay

@@ -15,6 +15,36 @@ enum HarnessFailure:
   case BadResume
   case Unsupported(feature: HarnessFeature)
 
+object HarnessFailure:
+  def detail(failure: HarnessFailure): String =
+    failure match
+      case UnknownSession(id)   => s"Unknown session ${id.value}."
+      case Cancelled            => "The turn was cancelled."
+      case Exited(code)         => s"The harness exited with status $code."
+      case Protocol(fault)      => protocol(fault)
+      case BadResume            => "The saved session could not be resumed."
+      case Unsupported(feature) => unsupported(feature)
+
+  private def protocol(fault: ProtocolFault): String =
+    fault match
+      case ProtocolFault.Malformed               => "The harness spoke a message Terret could not read."
+      case ProtocolFault.Adapter(message)        => message
+      case ProtocolFault.Rejected(reason)        => reason.message
+      case ProtocolFault.RestoreRejected(reason) => reason.message
+      case ProtocolFault.Incomplete              => "The harness stopped before the turn finished."
+      case ProtocolFault.Refused                 => "The harness refused the turn."
+      case ProtocolFault.PermissionDenied        => "The harness denied a permission."
+      case ProtocolFault.TimedOut(phase)         => s"The harness timed out during ${phase.label}."
+
+  private def unsupported(feature: HarnessFeature): String =
+    feature match
+      case HarnessFeature.RestrictedExecution => "This harness cannot confine execution."
+      case HarnessFeature.ModelSelection      => "This harness cannot choose a model."
+      case HarnessFeature.ToolSelection       => "This harness cannot choose tools."
+      case HarnessFeature.Continuation        => "This harness cannot continue a session."
+      case HarnessFeature.HistoryReplay       => "This harness cannot replay history."
+end HarnessFailure
+
 enum ProtocolFault:
   case Malformed
   case Adapter(message: String)

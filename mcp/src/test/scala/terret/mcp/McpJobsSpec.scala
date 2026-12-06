@@ -21,6 +21,7 @@ import slayer.*
 import terret.Terret
 import terret.config.TerretConfig
 import terret.error.TerretError
+import terret.session.{SessionClosure, SessionId}
 import terret.event.{Event, TurnOutcome}
 import terret.hooks.Hooks
 import terret.memory.{InMemory, Script}
@@ -503,6 +504,9 @@ object McpJobsSpec extends ZIOSpecDefault:
         JobFailure.from(TerretError.Worktree(terret.git.WorktreeError.Protected)) ==
           JobFailure.WorktreeRefused(WireWorktree.Protected),
         JobFailure.from(TerretError.Worktree(terret.git.WorktreeError.Failed)) == JobFailure.WorktreeFailed,
+        JobFailure.from(TerretError.SessionClosed(SessionId("s"), SessionClosure.Shutdown)) == JobFailure.Closed("s"),
+        JobFailure.from(TerretError.SessionClosed(SessionId("s"), SessionClosure.Retired)) == JobFailure.Retired("s"),
+        JobFailure.from(TerretError.SessionClosed(SessionId("s"), SessionClosure.Revoked)) == JobFailure.Revoked("s"),
       )
     },
     test("a worktree name that is not a ref is refused") {
