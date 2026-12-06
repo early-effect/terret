@@ -1189,8 +1189,8 @@ object McpJobsSpec extends ZIOSpecDefault:
 
   private def terminal(status: StatusView): Boolean =
     status.state match
-      case WireState.Settled(_)               => true
-      case WireState.Open | WireState.Running => false
+      case WireState.Settled(_)                                   => true
+      case WireState.Opening | WireState.Open | WireState.Running => false
 
   private def toolNames(body: Json.Obj): Chunk[String] =
     body.get("tools") match

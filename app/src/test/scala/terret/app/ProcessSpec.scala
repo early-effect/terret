@@ -1463,8 +1463,8 @@ object ProcessSpec extends ZIOSpecDefault:
       .flatMap(_ => exportSession(port, session))
 
   private def isEnded(state: WireState): Boolean = state match
-    case WireState.Settled(_)               => true
-    case WireState.Open | WireState.Running => false
+    case WireState.Settled(_)                                   => true
+    case WireState.Opening | WireState.Open | WireState.Running => false
 
   private def exportSession(
       port: Int,

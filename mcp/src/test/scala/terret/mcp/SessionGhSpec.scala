@@ -5,6 +5,7 @@ import terret.config.TerretConfig
 import terret.error.TerretError
 import terret.event.Event
 import terret.github.*
+import terret.harness.*
 import terret.hooks.Hooks
 import terret.memory.{InMemory, Script}
 import terret.permission.{Ceiling, Permission, PermissionPolicy}
@@ -17,6 +18,7 @@ import terret.session.{
   SessionGhOutcome,
   SessionId,
   SessionState,
+  TurnRef,
 }
 import terret.workspace.Workspace
 import heddle.http.{Body, Method, Request, Status}
@@ -24,7 +26,9 @@ import zio.json.*
 import zio.json.ast.Json
 import zio.stream.ZStream
 import zio.test.*
-import zio.{Chunk, Ref, ZIO}
+import zio.{Chunk, Exit, Promise, Ref, Scope, ZIO}
+
+import scala.annotation.unused
 
 import java.nio.charset.StandardCharsets
 
@@ -369,7 +373,175 @@ object SessionGhSpec extends ZIOSpecDefault:
         )
       }
     },
+    test("a streamed discovery during opening is admitted, then the session is open") {
+      ZIO.scoped {
+        for
+          slot   <- Promise.make[Nothing, Terret]
+          port   <- SessionGh.make
+          found  <- Ref.make(Chunk.empty[heddle.http.Response])
+          terret <- Terret.make(
+            discovering(slot, port, found),
+            TerretConfig(PermissionPolicy.Inherit, None),
+            Hooks.identity,
+          )
+          _      <- port.install(terret, Gh.closed, both)
+          _      <- slot.succeed(terret)
+          root   <- workspace("/work")
+          opened <- terret.open(root, read)
+          steps  <- found.get
+          status <- terret.status(opened.id)
+          init   = steps.lift(0)
+          noted  = steps.lift(1)
+          listed = steps.lift(2)
+          gotten = steps.lift(3)
+        yield assertTrue(
+          steps.length == 4,
+          init.exists(_.status == Status.Ok),
+          init.exists(step => echoed(step).contains(SessionGhProtocol.November.value)),
+          init.forall(step => challenge(step).isEmpty),
+          noted.exists(_.status == Status.Accepted),
+          noted.forall(step => textOf(step).isEmpty),
+          listed.exists(_.status == Status.Ok),
+          listed.exists(step => httpNames(step).contains("gh_pr_list")),
+          gotten.exists(_.status == Status.MethodNotAllowed),
+          status.state == SessionState.Open,
+        )
+      }
+    },
+    test("a session whose open failed is refused") {
+      ZIO.scoped {
+        for
+          port   <- SessionGh.make
+          issued <- Ref.make(Option.empty[(SessionId, String)])
+          terret <- Terret.make(failingOpen(port, issued), TerretConfig(PermissionPolicy.Inherit, None), Hooks.identity)
+          _      <- port.install(terret, Gh.closed, both)
+          root   <- workspace("/work")
+          opened <- terret.open(root, read).exit
+          record <- issued.get
+          issuedRow <- ZIO.fromOption(record).orElseFail(TerretError.Harness(HarnessFailure.Exited(1)))
+          (id, token) = issuedRow
+          refused <- SessionGhHttp.answer(
+            SessionGhListen(8091),
+            port,
+            hostPost(hostInitialize, s"Bearer $token", None),
+          )
+          gone <- terret.status(id).exit
+        yield assertTrue(
+          opened.isFailure,
+          record.nonEmpty,
+          refused.status == Status.Forbidden,
+          textOf(refused).isEmpty,
+          challenge(refused).isEmpty,
+          gone.isFailure,
+        )
+      }
+    },
   )
+
+  private def discovering(
+      slot: Promise[Nothing, Terret],
+      port: SessionGh,
+      found: Ref[Chunk[heddle.http.Response]],
+  ): Harness = new:
+    val key          = HarnessKey("probe")
+    val capabilities = probeCapabilities
+
+    def open(id: SessionId, request: SessionRequest): ZIO[Scope, HarnessFailure, HarnessSession] =
+      val listen = SessionGhListen(8091)
+      for
+        terret  <- slot.await
+        current <- terret.status(id).mapError(error => adapter(error.toString))
+        _       <- ZIO.fail(adapter("session was not opening")).unless(current.state == SessionState.Opening)
+        conn    <- SessionGhConnection.mint
+        bound   <- port.bind(id, request.ceiling.allow, conn)
+        server  <- ZIO.fromOption(bound).orElseFail(adapter("session was not bound"))
+        minted  <- port.issue(server)
+        token   <- ZIO.fromOption(minted).orElseFail(adapter("bearer was not issued"))
+        auth = s"Bearer ${token.value}"
+        init   <- SessionGhHttp.answer(listen, port, hostPost(hostInitialize, auth, None))
+        noted  <- SessionGhHttp.answer(listen, port, hostPost(hostInitialized, auth, None))
+        listed <- SessionGhHttp.answer(
+          listen,
+          port,
+          hostPost(hostTools, auth, Some(SessionGhProtocol.November.value)),
+        )
+        gotten <- SessionGhHttp.answer(listen, port, hostGet)
+        _      <- found.set(Chunk(init, noted, listed, gotten))
+      yield parked
+
+  private def failingOpen(port: SessionGh, issued: Ref[Option[(SessionId, String)]]): Harness = new:
+    val key          = HarnessKey("probe")
+    val capabilities = probeCapabilities
+
+    def open(id: SessionId, request: SessionRequest): ZIO[Scope, HarnessFailure, HarnessSession] =
+      for
+        conn   <- SessionGhConnection.mint
+        bound  <- port.bind(id, request.ceiling.allow, conn)
+        server <- ZIO.fromOption(bound).orElseFail(adapter("session was not bound"))
+        minted <- port.issue(server)
+        token  <- ZIO.fromOption(minted).orElseFail(adapter("bearer was not issued"))
+        _      <- issued.set(Some((id, token.value)))
+        _      <- ZIO.fail(HarnessFailure.Exited(1))
+      yield parked
+
+  private def probeCapabilities: HarnessCapabilities = HarnessCapabilities(
+    ExecutionSupport.Restricted,
+    ModelSelection.DefaultOnly,
+    ToolSelection.DefaultsOnly,
+    ContinuationSupport.ProcessLocal,
+    ReplaySupport.RetainedOnly,
+  )
+
+  private def parked: HarnessSession = new:
+    def model                                                                             = None
+    def continuation                                                                      = SavedContinuation.Pending
+    def prepare(@unused ref: TurnRef, @unused prompt: Prompt, @unused output: TurnOutput) =
+      ZIO.succeed(new HarnessTurn:
+        def stop = ZIO.unit
+        def run  = ZIO.succeed(HarnessOutcome.Completed))
+
+  private def adapter(message: String): HarnessFailure =
+    HarnessFailure.Protocol(ProtocolFault.Adapter(message))
+
+  private def hostInitialize: String =
+    Json
+      .Obj(
+        "jsonrpc" -> Json.Str("2.0"),
+        "id"      -> Json.Num(0),
+        "method"  -> Json.Str("initialize"),
+        "params"  -> Json.Obj(
+          "protocolVersion" -> Json.Str(SessionGhProtocol.November.value),
+          "capabilities"    -> Json.Obj("elicitation" -> Json.Obj("form" -> Json.Obj())),
+          "clientInfo"      -> Json.Obj("name" -> Json.Str("Cursor"), "version" -> Json.Str("1.0.0")),
+        ),
+      )
+      .toJson
+
+  private def hostInitialized: String =
+    Json.Obj("jsonrpc" -> Json.Str("2.0"), "method" -> Json.Str("notifications/initialized")).toJson
+
+  private def hostTools: String =
+    Json
+      .Obj(
+        "jsonrpc" -> Json.Str("2.0"),
+        "id"      -> Json.Num(1),
+        "method"  -> Json.Str("tools/list"),
+        "params"  -> Json.Obj(),
+      )
+      .toJson
+
+  private def hostPost(body: String, authorization: String, protocol: Option[String]): Request =
+    val bytes  = Chunk.fromArray(body.getBytes(StandardCharsets.UTF_8))
+    val posted = Request
+      .post("/mcp", Body.stream(ZStream.fromChunk(bytes), None, Some(bytes.length.toLong)))
+      .withHeader("Content-Length", bytes.length.toString)
+      .withHeader("Content-Type", "application/json")
+      .withHeader("Accept", "application/json, text/event-stream")
+      .withHeader(SessionGhHttp.Authorization, authorization)
+    protocol.fold(posted)(value => posted.withHeader(SessionGhHttp.ProtocolHeader, value))
+
+  private def hostGet: Request =
+    Request.get("/mcp").withHeader("Accept", "text/event-stream")
 
   private def recording(seen: Ref[Chunk[String]]): Gh = new:
     def perform(op: GhOp, workspace: Workspace, access: GhAccess) =
@@ -413,8 +585,9 @@ object SessionGhSpec extends ZIOSpecDefault:
   private def untilEnded(terret: Terret, id: SessionId): ZIO[Any, TerretError, Unit] =
     terret.inspect(id).flatMap { session =>
       session.state match
-        case SessionState.Settled(_)                  => ZIO.unit
-        case SessionState.Open | SessionState.Running => ZIO.yieldNow *> untilEnded(terret, id)
+        case SessionState.Settled(_)                                         => ZIO.unit
+        case SessionState.Opening | SessionState.Open | SessionState.Running =>
+          ZIO.yieldNow *> untilEnded(terret, id)
     }
 
   private def bearer(credential: Option[SessionGhCredential]): String =

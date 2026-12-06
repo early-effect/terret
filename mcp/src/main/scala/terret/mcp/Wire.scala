@@ -110,6 +110,7 @@ object WireOutcome:
       case TurnOutcome.CheckpointFailed(error) => Failed(WireFailure.checkpoint(error))
 
 enum WireState derives Schema, JsonCodec:
+  case Opening
   case Open
   case Running
   case Settled(outcome: WireOutcome)
@@ -117,6 +118,7 @@ enum WireState derives Schema, JsonCodec:
 object WireState:
   def from(state: SessionState): WireState =
     state match
+      case SessionState.Opening          => Opening
       case SessionState.Open             => Open
       case SessionState.Running          => Running
       case SessionState.Settled(outcome) => Settled(WireOutcome.from(outcome))
