@@ -12,7 +12,7 @@ object build extends HistosBuild:
     val scala3     = scala"3.10.1"
     val zio        = dep"dev.zio::zio:2.1.27"
     val zioStreams = dep"dev.zio::zio-streams:2.1.27"
-    val zioJson    = dep"dev.zio::zio-json:1.1.2"
+    val zioJson    = dep"dev.zio::zio-json:1.1.3"
     val zioTest    = dep"dev.zio::zio-test:2.1.27"
     val zioTestSbt = dep"dev.zio::zio-test-sbt:2.1.27"
     // zio's Scala.js artifacts pull scalajs-scalalib 3.9.0. The linker keeps the first scala.Char$, and 3.9.0 has no
@@ -20,7 +20,7 @@ object build extends HistosBuild:
     val scalaJsLibrary  = dep"org.scala-js:scalajs-library_2.13:1.23.0".on(Js)
     val scalaJsScalalib = dep"org.scala-js:scalajs-scalalib_2.13:3.10.1".on(Js)
     val scalaJsJavalib  = dep"org.scala-js:scalajs-javalib:1.23.0".on(Js)
-    val scalaJavaTime   = dep"io.github.cquiroz::scala-java-time:2.10.0".on(Js)
+    val scalaJavaTime   = dep"io.github.cquiroz::scala-java-time:2.11.0".on(Js)
     val core            = ship
       .parent(Jvm)(scala3)
       .in(path"core")
@@ -44,7 +44,7 @@ object build extends HistosBuild:
         zio,
         zioStreams,
         zioJson,
-        dep"dev.zio::zio-config-toml:4.1.0",
+        dep"dev.zio::zio-config-toml:4.1.3",
         dep"rocks.earlyeffect::heddle:0.16.0-SNAPSHOT",
       )
       .testDependencies(zioTest, zioTestSbt, dep"rocks.earlyeffect::slayer:0.3.0")
@@ -79,7 +79,7 @@ object build extends HistosBuild:
         zio,
         zioStreams,
         dep"com.microsoft.onnxruntime:onnxruntime:1.32.0",
-        dep"ai.djl.huggingface:tokenizers:0.40.0",
+        dep"ai.djl.huggingface:tokenizers:0.41.0",
         dep"rocks.earlyeffect::saferis:0.21.0",
         dep"rocks.earlyeffect::saferis-sqlite-jdbc:0.21.0",
       )
@@ -173,11 +173,11 @@ object build extends HistosBuild:
         zio,
         zioStreams,
         zioJson,
-        dep"dev.zio::zio-config-typesafe:4.1.0",
+        dep"dev.zio::zio-config-typesafe:4.1.3",
         dep"rocks.earlyeffect::heddle:0.16.0-SNAPSHOT",
         dep"rocks.earlyeffect::heddle-mcp:0.16.0-SNAPSHOT",
         dep"rocks.earlyeffect::heddle-oauth:0.16.0-SNAPSHOT",
-        dep"rocks.earlyeffect::ascent-html:0.10.0",
+        dep"rocks.earlyeffect::ascent-html:0.10.1",
       )
       .jvmOptions(findJvm)
       .testDependencies(zioTest, zioTestSbt, dep"rocks.earlyeffect::slayer:0.3.0")
@@ -190,10 +190,10 @@ object build extends HistosBuild:
         ScalacFlag.ImplicitConversions,
       )
       .libraryDependencies(
-        dep"rocks.earlyeffect::specular-core:0.21.4",
-        dep"rocks.earlyeffect::specular-zio-test:0.21.4",
-        dep"rocks.earlyeffect::specular-site:0.21.4",
-        dep"rocks.earlyeffect::early-effect-docs-theme:0.21.4",
+        dep"rocks.earlyeffect::specular-core:0.21.5",
+        dep"rocks.earlyeffect::specular-zio-test:0.21.5",
+        dep"rocks.earlyeffect::specular-site:0.21.5",
+        dep"rocks.earlyeffect::early-effect-docs-theme:0.21.5",
         dep"rocks.earlyeffect::heddle:0.16.0-SNAPSHOT",
         zio,
         zioJson,

@@ -13,7 +13,7 @@ object plugins extends HistosPlugins:
   def sources =
     PluginCatalog(
       PluginSources
-        .ship(dep"rocks.earlyeffect::specular-histos:0.1.0-SNAPSHOT")
+        .ship(dep"rocks.earlyeffect::specular-histos:0.1.0")
         .link(LinkStrategy.BinaryOrSource)
     )
 end plugins
