@@ -13,6 +13,7 @@ object BuildSite extends DocsSite:
     Vector(
       Run.doc,
       Attach.doc,
+      Hosts.doc,
       Jobs.doc,
       Watch.doc,
       Events.doc,

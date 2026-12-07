@@ -8,6 +8,9 @@ object RunSuite extends DocSpecSuite:
 object AttachSuite extends DocSpecSuite:
   def doc = Attach.doc
 
+object HostsSuite extends DocSpecSuite:
+  def doc = Hosts.doc
+
 object JobsSuite extends DocSpecSuite:
   def doc = Jobs.doc
 

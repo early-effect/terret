@@ -59,6 +59,7 @@ Terret is named for the ring a rein passes through: a guide between the host and
 Set an [HTTP key source](config.html#key), then run `./histos run app` from this repository.
 Point the host at `http://127.0.0.1:8080/mcp` with the `x-terret-key` header.
 [Attach](attach.html) explains how to connect, including the `stdio` listen mode.
+[Hosts](hosts.html) is the file or command for Cursor, Claude Code, Grok Build, and Grok Bot.
 [Config](config.html) lists the settings read at startup from `~/.config/terret/terret.conf`.
 
 The coordinates are the latest stable, `<terret ship>`.

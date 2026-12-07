@@ -31,15 +31,16 @@ object SiteSpec extends ZIOSpecDefault:
                   val index      = Files.readString(dir.resolve("index.html"))
                   val jobs       = Files.readString(dir.resolve("jobs.html"))
                   val attach     = Files.readString(dir.resolve("attach.html"))
+                  val hosts      = Files.readString(dir.resolve("hosts.html"))
                   val events     = Files.readString(dir.resolve("events.html"))
                   val security   = Files.readString(dir.resolve("security.html"))
                   val operations = Files.readString(dir.resolve("operations.html"))
                   val config     = Files.readString(dir.resolve("config.html"))
                   val watch      = Files.readString(dir.resolve("watch.html"))
-                  (index, jobs, attach, events, security, operations, config, watch)
+                  (index, jobs, attach, hosts, events, security, operations, config, watch)
                 }
               }
-              .map { (index, jobs, attach, events, security, operations, config, watch) =>
+              .map { (index, jobs, attach, hosts, events, security, operations, config, watch) =>
                 assertTrue(
                   index.contains("the ring a rein passes through"),
                   index.contains("Typed code mode"),
@@ -50,6 +51,7 @@ object SiteSpec extends ZIOSpecDefault:
                   index.contains("watch.html#mcp-approvals"),
                   index.contains("config.html#models-and-supervisor"),
                   index.contains("http://127.0.0.1:8080/mcp"),
+                  index.contains("hosts.html"),
                 ) && assertTrue(
                   index.contains("rocks.earlyeffect::terret:0.0.1"),
                   index.contains("rocks.earlyeffect::terret-app:0.0.1"),
@@ -105,6 +107,16 @@ object SiteSpec extends ZIOSpecDefault:
                   jobs.contains("find"),
                   jobs.contains("call"),
                   attach.contains("x-terret-key"),
+                  hosts.contains("https://docs.grok.com/build/agents-window/mcp"),
+                  hosts.contains("https://code.claude.com/docs/en/mcp"),
+                ) && assertTrue(
+                  hosts.contains("https://docs.grok.com/build/features/mcp-servers"),
+                  hosts.contains("https://docs.grok.com/grok-bot/mcp"),
+                  hosts.contains("x-terret-key"),
+                  hosts.contains("terret.access.port"),
+                ) && assertTrue(
+                  hosts.contains("~/.claude.json"),
+                  hosts.contains("~/.grok/config.toml"),
                 ) && assertTrue(
                   events.contains("session.milestone"),
                   events.contains("Stalled"),

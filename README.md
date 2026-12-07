@@ -28,7 +28,7 @@ Set an [HTTP key source](https://www.earlyeffect.rocks/terret/config.html#key), 
 ./histos run app
 ```
 
-Point your host at `http://127.0.0.1:8080/mcp` with the configured key in the `x-terret-key` header. Terret reads `~/.config/terret/terret.conf` at startup. See the [config page](https://www.earlyeffect.rocks/terret/config.html) for the full file and restart instructions, or the [docs site](https://www.earlyeffect.rocks/terret/) for the latest stable install coordinates.
+Point your host at `http://127.0.0.1:8080/mcp` with the configured key in the `x-terret-key` header. The [hosts page](https://www.earlyeffect.rocks/terret/hosts.html) has the Cursor, Claude Code, Grok Build, and Grok Bot snippets. Terret reads `~/.config/terret/terret.conf` at startup. See the [config page](https://www.earlyeffect.rocks/terret/config.html) for the full file and restart instructions, or the [docs site](https://www.earlyeffect.rocks/terret/) for the latest stable install coordinates.
 
 Histos uses solve mode for this checkout. It resolves floating `-SNAPSHOT` dependencies from Sonatype's Maven snapshots repository, so a fresh build can pick up newer artifacts without a source change.
 
