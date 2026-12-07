@@ -91,9 +91,8 @@ Both UI modules use the verification lane, so name them explicitly:
     CI=true ./histos test card
     CI=true ./histos test watch
 
-Run the default lane locally with `CI=true ./histos test --ignore-tag live-grok`. The explicit
-filter keeps the live Grok cases out even if an existing Histos daemon omits the current
-caller's `CI` environment from test children. Select live cases individually by tag.
+Run the default lane with `./histos test`. The suite is unit tests of terret. It does not
+launch Grok, dsh, or the embedding model.
 
 Check changed Scala files with `./histos fmt --check --file path/to/Changed.scala`. Omit `--file`
 for a repository-wide check. Keep commands in the foreground and judge their exit status;

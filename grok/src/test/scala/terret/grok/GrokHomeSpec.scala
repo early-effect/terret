@@ -5,6 +5,7 @@ import zio.test.*
 import zio.test.Assertion.{anything, isLeft, isSubtype}
 import zio.{Random, Scope, UIO, ZIO}
 
+import java.nio.charset.StandardCharsets
 import java.nio.file.attribute.PosixFilePermissions
 import java.nio.file.{Files, LinkOption, Path}
 import java.util.UUID
@@ -168,7 +169,41 @@ object GrokHomeSpec extends ZIOSpecDefault:
         )
       }
     },
+    test("a permission store key percent-encodes the workspace path") {
+      assertTrue(
+        encodeCwd("/Users/russ/projects/early-effect/terret") ==
+          Right("%2FUsers%2Fruss%2Fprojects%2Fearly-effect%2Fterret"),
+        encodeCwd("/work/a b") == Right("%2Fwork%2Fa%20b"),
+        encodeCwd("x" * 256) == Left(StoreKey.TooLong),
+      )
+    },
   )
+
+  private def encodeCwd(raw: String): Either[StoreKey, String] =
+    val encoded = raw
+      .getBytes(StandardCharsets.UTF_8)
+      .map { byte =>
+        val value = byte & 0xff
+        if unreserved(value) then value.toChar.toString else percent(value)
+      }
+      .mkString
+    if encoded.length > 255 then Left(StoreKey.TooLong) else Right(encoded)
+
+  private def unreserved(value: Int): Boolean =
+    (value >= 'A' && value <= 'Z') ||
+      (value >= 'a' && value <= 'z') ||
+      (value >= '0' && value <= '9') ||
+      value == '-' || value == '_' || value == '.' || value == '~'
+
+  private def percent(value: Int): String =
+    s"%${hex(value >>> 4)}${hex(value & 0xf)}"
+
+  private def hex(nibble: Int): Char =
+    val code = if nibble < 10 then '0' + nibble else 'A' + (nibble - 10)
+    code.toChar
+
+  private enum StoreKey:
+    case TooLong
 
   private[grok] val historyId: UUID = UUID.fromString("22222222-2222-2222-2222-222222222222")
 

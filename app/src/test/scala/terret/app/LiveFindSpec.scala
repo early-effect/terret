@@ -3,7 +3,7 @@ package terret.app
 import heddle.{Api, Schema, Server}
 import heddle.mcp.Mcp
 import heddle.server.Port
-import terret.find.{Embedder, Embedding, FindError, ModelHome, ModelId, ToolRef}
+import terret.find.{Embedder, Embedding, FindError, ModelId, ToolRef}
 import terret.grok.{McpGrant, McpPolicy}
 import terret.proc.WritableTmp
 import terret.workspace.Workspace
@@ -21,35 +21,19 @@ object LiveFindSpec extends ZIOSpecDefault:
   private val query = "compile the Scala project"
 
   def spec =
-    val tests = suite("native find through ToolRuntime")(
-      test("two sequential finds reuse the open native embedder") {
+    suite("find lifetime")(
+      test("parallel finds share one embedder") {
         ZIO.scoped:
           for
-            config  <- fixture
-            surface <- ToolRuntime.make(config)
-            first   <- surface.find(query, 1)
-            second  <- surface.find(query, 1)
-          yield assertTrue(compileHit(first.hits), compileHit(second.hits))
-      },
-      test("parallel cold finds and a warm find share a usable native embedder") {
-        ZIO.scoped:
-          for
-            config  <- fixture
-            surface <- ToolRuntime.make(config)
+            config <- fixture
+            opened <- Ref.make(0)
+            open = ZIO.acquireRelease(opened.updateAndGet(_ + 1).as(fixedEmbedder))(_ => ZIO.unit)
+            surface <- ToolRuntime.make(config, open)
             cold    <- ZIO.foreachPar(Chunk(query, query))(surface.find(_, 1))
             warm    <- surface.find(query, 1)
-          yield assertTrue(cold.map(_.hits).forall(compileHit), compileHit(warm.hits))
+            count   <- opened.get
+          yield assertTrue(cold.map(_.hits).forall(compileHit), compileHit(warm.hits), count == 1)
       },
-    )
-    val cached = ZIO
-      .serviceWithZIO[ModelHome](_.files)
-      .provide(ModelHome.live)
-      .foldZIO(
-        error => ZIO.logWarning(s"SKIP native find: $error").as(false),
-        _ => ZIO.succeed(true),
-      )
-    val regressions = suite("find lifetime")(
-      tests.whenZIO(cached) @@ TestAspect.tag("live-find"),
       test("a failed open releases immediately and the successful retry releases at server shutdown") {
         for
           opened  <- Ref.make(0)
@@ -80,8 +64,7 @@ object LiveFindSpec extends ZIOSpecDefault:
           releases     <- closed.get
         yield checked && assertTrue(acquisitions == 2, releases == 2)
       },
-    )
-    regressions @@ TestAspect.withLiveClock @@ TestAspect.timeout(90.seconds)
+    ) @@ TestAspect.withLiveClock @@ TestAspect.timeout(90.seconds)
 
   private val fixedEmbedder: Embedder = new:
     private val vector             = Embedding(ModelId.bgeSmall, Chunk(1f))
@@ -103,7 +86,7 @@ object LiveFindSpec extends ZIOSpecDefault:
       server <- Server.install(mcp.routes, Server.Config.default.copy(host = "127.0.0.1", port = Port(0)))
       port   <- server.port
       dir    <- ZIO.acquireRelease(
-        ZIO.attemptBlocking(Files.createTempDirectory(WritableTmp.directory(), "terret-live-find"))
+        ZIO.attemptBlocking(Files.createTempDirectory(WritableTmp.directory(), "terret-find"))
       )(path => ZIO.attemptBlocking(Files.deleteIfExists(path)).ignore)
       document = dir.resolve(".mcp.json")
       _ <- ZIO.acquireRelease(
