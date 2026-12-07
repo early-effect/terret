@@ -17,6 +17,7 @@ enum McpStepUpAction(val toolName: String):
   case Call           extends McpStepUpAction("call")
   case Status         extends McpStepUpAction("status")
   case Export         extends McpStepUpAction("export")
+  case Inspect        extends McpStepUpAction("inspect")
   case Cancel         extends McpStepUpAction("cancel")
   case ListSessions   extends McpStepUpAction("list_sessions")
   case Close          extends McpStepUpAction("close")

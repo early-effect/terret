@@ -9,7 +9,17 @@ import terret.error.TerretError
 import terret.git.WorktreeError
 import terret.find.{CallError, EmbeddingProblem, FetchProblem, FindError}
 import terret.github.{GhError, GhProblem}
-import terret.harness.{HarnessFailure, HarnessFeature, ProtocolFault}
+import terret.harness.{
+  ContinuationSupport,
+  ExecutionSupport,
+  HarnessCapabilities,
+  HarnessFailure,
+  HarnessFeature,
+  ModelSelection,
+  ProtocolFault,
+  ReplaySupport,
+  ToolSelection,
+}
 import terret.model.CatalogError
 import terret.permission.Permission
 import terret.session.{SessionIndexError, SessionState}
@@ -454,6 +464,72 @@ final case class ListedSession(
       JsonCodec
 
 final case class ListSessionsJob() derives Schema, JsonCodec
+
+final case class InspectJob() derives Schema, JsonCodec
+
+enum WireExecution derives Schema, JsonCodec:
+  case TrustedOnly, Restricted
+
+object WireExecution:
+  def from(value: ExecutionSupport): WireExecution =
+    value match
+      case ExecutionSupport.TrustedOnly => TrustedOnly
+      case ExecutionSupport.Restricted  => Restricted
+
+enum WireModelSelection derives Schema, JsonCodec:
+  case DefaultOnly, Selectable
+
+object WireModelSelection:
+  def from(value: ModelSelection): WireModelSelection =
+    value match
+      case ModelSelection.DefaultOnly => DefaultOnly
+      case ModelSelection.Selectable  => Selectable
+
+enum WireToolSelection derives Schema, JsonCodec:
+  case DefaultsOnly, Selectable
+
+object WireToolSelection:
+  def from(value: ToolSelection): WireToolSelection =
+    value match
+      case ToolSelection.DefaultsOnly => DefaultsOnly
+      case ToolSelection.Selectable   => Selectable
+
+enum WireContinuation derives Schema, JsonCodec:
+  case ProcessLocal, Durable
+
+object WireContinuation:
+  def from(value: ContinuationSupport): WireContinuation =
+    value match
+      case ContinuationSupport.ProcessLocal => ProcessLocal
+      case ContinuationSupport.Durable      => Durable
+
+enum WireReplay derives Schema, JsonCodec:
+  case RetainedOnly, Provider
+
+object WireReplay:
+  def from(value: ReplaySupport): WireReplay =
+    value match
+      case ReplaySupport.RetainedOnly => RetainedOnly
+      case ReplaySupport.Provider     => Provider
+
+final case class Inspected(
+    execution: WireExecution,
+    model: WireModelSelection,
+    tools: WireToolSelection,
+    continuation: WireContinuation,
+    replay: WireReplay,
+) derives Schema,
+      JsonCodec
+
+object Inspected:
+  def from(capabilities: HarnessCapabilities): Inspected =
+    Inspected(
+      WireExecution.from(capabilities.execution),
+      WireModelSelection.from(capabilities.model),
+      WireToolSelection.from(capabilities.tools),
+      WireContinuation.from(capabilities.continuation),
+      WireReplay.from(capabilities.replay),
+    )
 
 final case class CloseJob(session: String) derives Schema, JsonCodec
 

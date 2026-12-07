@@ -23,6 +23,17 @@ import terret.config.TerretConfig
 import terret.error.TerretError
 import terret.session.{SessionClosure, SessionId}
 import terret.event.{Event, TurnOutcome}
+import terret.harness.{
+  ContinuationSupport,
+  ExecutionSupport,
+  Harness,
+  HarnessCapabilities,
+  HarnessKey,
+  ModelSelection,
+  ReplaySupport,
+  SessionRequest,
+  ToolSelection,
+}
 import terret.hooks.Hooks
 import terret.memory.{InMemory, Script}
 import terret.milestone.Milestones
@@ -70,6 +81,7 @@ object McpJobsSpec extends ZIOSpecDefault:
     "cancel",
     "find",
     "call",
+    "inspect",
     "gh_pr_list",
     "gh_pr_view",
     "gh_pr_checks",
@@ -94,6 +106,30 @@ object McpJobsSpec extends ZIOSpecDefault:
           terret <- Terret.make(memory, TerretConfig.closed, Hooks.identity)
           failed = TerretMcp.mcp(terret, "")
         yield assertTrue(failed == Left(TerretMcpError.EmptyVersion))
+      }
+    },
+    test("inspect returns the stand-in harness capabilities") {
+      val capabilities = HarnessCapabilities(
+        ExecutionSupport.TrustedOnly,
+        ModelSelection.DefaultOnly,
+        ToolSelection.DefaultsOnly,
+        ContinuationSupport.ProcessLocal,
+        ReplaySupport.Provider,
+      )
+      ZIO.scoped {
+        for
+          memory <- InMemory.make(Script.echo)
+          terret <- Terret.make(StandIn(memory, capabilities), TerretConfig.closed, Hooks.identity)
+          mcp    <- ZIO
+            .fromEither(TerretMcp.mcp(terret, "test", mcpStepUp = true))
+            .mapError(Fail.Build(_))
+          pipes <- LinePipe.connected
+          (client, remote) = pipes
+          fiber <- supply(mcp)(mcp.stdio(remote)).forkScoped
+          host  <- Host.make(client)
+          reply <- host.call("inspect", InspectJob()).ensuring(client.close *> fiber.interrupt.ignore)
+          seen  <- ZIO.fromEither(inspected(reply)).mapError(Fail.Decode(_))
+        yield assertTrue(seen == Inspected.from(capabilities))
       }
     },
     test("the pipe lists the jobs, run accepts, and export matches resume") {
@@ -1112,6 +1148,9 @@ object McpJobsSpec extends ZIOSpecDefault:
   private def calledOf(reply: Reply): Either[String, Called] =
     structured(reply.result).flatMap(_.as[Called])
 
+  private def inspected(reply: Reply): Either[String, Inspected] =
+    structured(reply.result).flatMap(_.as[Inspected])
+
   private def failure(reply: Reply): Either[String, JobFailure] =
     structured(reply.result).flatMap(_.get("value") match
       case Some(json) => json.as[JobFailure]
@@ -1190,6 +1229,10 @@ object McpJobsSpec extends ZIOSpecDefault:
   object Host:
     def make(pipe: LinePipe): ZIO[Any, Nothing, Host] =
       Ref.make(0L).map(ids => new Host(pipe, ids))
+
+  private final class StandIn(inner: InMemory, override val capabilities: HarnessCapabilities) extends Harness:
+    def key: HarnessKey                              = inner.key
+    def open(id: SessionId, request: SessionRequest) = inner.open(id, request)
 
   private def terminal(status: StatusView): Boolean =
     status.state match

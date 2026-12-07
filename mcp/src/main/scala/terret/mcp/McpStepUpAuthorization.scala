@@ -46,8 +46,8 @@ object McpStepUpAuthorization:
       else if action.alwaysFresh || policy.alwaysRequire.contains(action) then ZIO.succeed(RequireStepUp)
       else
         action match
-          case Status | Export => ZIO.succeed(Allow)
-          case Run             => hasGrant(request.session).map(if _ then Allow else RequireStepUp)
+          case Status | Export | Inspect => ZIO.succeed(Allow)
+          case Run                       => hasGrant(request.session).map(if _ then Allow else RequireStepUp)
           case Open if request.permissions != Set(Permission.ReadWorkspace) => ZIO.succeed(RequireStepUp)
           case _                                                            =>
             scopedRead(request).flatMap { scoped =>

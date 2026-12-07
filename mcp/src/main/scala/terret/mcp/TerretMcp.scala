@@ -157,8 +157,8 @@ object TerretMcp:
         .flatMap(HttpStepUp.authorize(_, binding(request, args), headers))
     import McpStepUpAction as Action
     action match
-      case Action.Find | Action.Status | Action.Export | Action.GhPrList | Action.GhPrView | Action.GhPrChecks |
-          Action.GhIssueList | Action.GhIssueView | Action.GhRunView =>
+      case Action.Find | Action.Status | Action.Export | Action.Inspect | Action.GhPrList | Action.GhPrView |
+          Action.GhPrChecks | Action.GhIssueList | Action.GhIssueView | Action.GhRunView =>
         ZIO.unit
       case _ => fresh
 

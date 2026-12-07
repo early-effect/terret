@@ -44,6 +44,17 @@ tool controls its result. See [Config](config.html#grants) for the default empty
 | `cancel` | The only stop. |
 | `find` | Search the MCP catalog `.mcp.json` defines. Hits are tools the `terret.mcp` grant allows. `withheld` names a few stronger matches that were refused, and how to enable them. An empty grant returns no hits and hint `NoGrants`. |
 | `call` | Run one tool. `arguments` is a JSON object as text. A tool with no server is `NotCallable`. A missing grant is `NotGranted`. A granted server that `.mcp.json` does not define is `UnknownServer`. |
+| `inspect` | Read the adapter's capabilities. No session. |
+
+`inspect` takes an empty object and no session. It returns the adapter's capabilities and changes nothing.
+
+| Field | Values |
+| --- | --- |
+| `execution` | `TrustedOnly` or `Restricted` |
+| `model` | `DefaultOnly` or `Selectable` |
+| `tools` | `DefaultsOnly` or `Selectable` |
+| `continuation` | `ProcessLocal` or `Durable` |
+| `replay` | `RetainedOnly` or `Provider` |
 
 `list` is `GET /sessions` and is not an MCP tool. It returns each session this process holds, with
 its state. `GET /watch` is served only on the tunnel listener and reads the feed. Steering is POST
@@ -253,6 +264,7 @@ An empty server version is rejected before the catalog is built.
               "cancel",
               "find",
               "call",
+              "inspect",
               "gh_pr_list",
               "gh_pr_view",
               "gh_pr_checks",

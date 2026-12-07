@@ -146,7 +146,15 @@ private[mcp] object Jobs:
         .job(exportLog, mark = false)(job => prepareExport(terret, job))
         .job(cancel)(job => forSession(terret, Action.Cancel, job.session)(session => stop(terret, session.id, job)))
         .job(find)(job => prepareFind(tools, job))
-        .job(call)(prepareCall(tools, _)),
+        .job(call)(prepareCall(tools, _))
+        .job(inspect, mark = false)(_ =>
+          ZIO.succeed(
+            Prepared(
+              StepUpRequest(Action.Inspect, readOnly = true),
+              ZIO.succeed(Inspected.from(terret.capabilities)),
+            )
+          )
+        ),
       terret,
       gh,
       access,
@@ -299,6 +307,16 @@ private[mcp] object Jobs:
       .summary("Cancel the open turn")
       .hints(Hint.Destructive, Hint.Idempotent)
       .mcp("cancel")
+
+  private val inspectSummary =
+    "Read the harness adapter's capabilities. The input is empty. There is no session. The call changes nothing."
+
+  private val inspect =
+    fallible(Endpoint.post("inspect").in[InspectJob].out[Inspected])
+      .name("inspect")
+      .summary(inspectSummary)
+      .hints(Hint.ReadOnly, Hint.Idempotent)
+      .mcp("inspect")
 
   private val findSummary =
     "Search the indexed MCP tools. Hits are only tools the grant allows and .mcp.json defines. " +

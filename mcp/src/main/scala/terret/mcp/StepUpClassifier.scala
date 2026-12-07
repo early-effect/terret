@@ -88,7 +88,7 @@ object StepUpClassifier:
   private def rule(input: Input): Option[Decision] =
     import McpStepUpAction.*
     input.action match
-      case Find | Status | Export | ListSessions => Some(Decision.Allow(Reason.ReadOnly))
+      case Find | Status | Export | Inspect | ListSessions => Some(Decision.Allow(Reason.ReadOnly))
       case Open | GhPrList | GhPrView | GhPrChecks | GhIssueList | GhIssueView | GhRunView =>
         Some(if input.readOnly then Decision.Allow(Reason.ReadOnly) else Decision.RequireStepUp(Reason.Mutation))
       case Call if input.readOnly => Some(Decision.Allow(Reason.ReadOnly))

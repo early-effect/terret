@@ -58,6 +58,8 @@ final class Terret private (
 ):
   import Terret.{Held, Resident, Turn, TurnPhase}
 
+  def capabilities: HarnessCapabilities = harness.capabilities
+
   def open(
       workspace: Workspace,
       requested: Ceiling = Ceiling.all,
