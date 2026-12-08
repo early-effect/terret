@@ -116,6 +116,34 @@ object SessionViewSpec extends ZIOSpecDefault:
         }
       }
     },
+    test("a tool result with no input paints Open and follows the session") {
+      framed(Offer.Live) { (root, peer) =>
+        ZIO.scoped {
+          for
+            _     <- SessionView.mount(peer.view, root)
+            _     <- resultOnly(peer.host)
+            first <- peer.reads.take
+            _     <- replyStatus(peer.host, first, SessionStatus(opened.session, SessionPhase.Open))
+            _     <- painted(root, "liveness", "live")
+            state <- ZIO.succeed(text(root, "session-state"))
+            label <- ZIO.succeed(text(root, "liveness"))
+          yield assertTrue(state.contains("Open"), label.contains("live"))
+        }
+      }
+    },
+    test("an unreadable tool result shows the failed card") {
+      framed(Offer.Unsupported) { (root, peer) =>
+        ZIO.scoped {
+          for
+            _      <- SessionView.mount(peer.view, root)
+            result = CallToolResult(Chunk.empty, Some(Json.Obj("nope" -> Json.Str("x"))))
+            _      <- peer.host.send(HostNotification.ToolResult(result).message)
+            _      <- painted(root, "session-reason", "The open result could not be read.")
+            state  <- ZIO.succeed(text(root, "session-state"))
+          yield assertTrue(state.contains("Failed"))
+        }
+      }
+    },
     test("a delivered open failure shows the failed card and the reason") {
       framed(Offer.Unsupported) { (root, peer) =>
         ZIO.scoped {
@@ -276,6 +304,11 @@ object SessionViewSpec extends ZIOSpecDefault:
         _      <- answer(peer, offer, context).forkScoped
         result <- use(root, peer)
       yield result
+    }
+
+  private def resultOnly(host: ViewPort) =
+    obj(opened).flatMap { structured =>
+      host.send(HostNotification.ToolResult(CallToolResult(Chunk.empty, Some(structured))).message)
     }
 
   private def launch(host: ViewPort) =

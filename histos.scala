@@ -238,6 +238,7 @@ object build extends HistosBuild:
       .add[Specular](ZLayer.succeed(site) >>> Specular.layer)
       .tasks[Specular](ZLayer.succeed(site) >>> Specular.layer)
       .tasks[WatchBundle](WatchBundle.layer)
+      .tasks[CardBundle](CardBundle.layer)
 
   /** The suite child does not receive `JDK_JAVA_OPTIONS`, so its `java.io.tmpdir` stays the denied default.
     *
@@ -322,3 +323,55 @@ end WatchBundle
 
 object WatchBundle:
   val layer: ULayer[WatchBundle] = ZLayer.succeed(new WatchBundle)
+
+/** Links the session card and emits it as `terret/session-card.js` on the mcp classpath. */
+final class CardBundle extends HistosPlugin:
+  val id: PluginId   = PluginId("rocks.earlyeffect.terret-card")
+  private val task   = TaskName("card-bundle")
+  private val card   = ProjectName("card")
+  private val output = OutputName("card-script")
+  private val path   = RepoPath("target/generated/card/session-card.js")
+
+  val contribute: Contribution = Contribution(
+    List(
+      DeclaredTask(
+        task,
+        Seal.Hermetic,
+        Set.empty,
+        List(DeclaredInput.File(RepoPath("histos.scala"))),
+        List(DeclaredOutput.File(output, path)),
+        List(
+          TaskDep.Link(card, None, Some(JsOptimize.Full)),
+          TaskDep.EmitScoped(
+            ProjectName("mcp"),
+            SourceSet.Main,
+            PlatformSelection.only(Jvm),
+            EmittedContent.ResourceFile(ResourceName("terret/session-card.js")),
+            output,
+          ),
+        ),
+      )
+    ),
+    Nil,
+    Nil,
+  )
+
+  def run(request: RunRequest): ZIO[Scope & PluginScopes, PluginRunError, PluginOutput] =
+    if request.id.plugin != id || request.id.name != task then ZIO.fail(PluginRunError.Unknown(request.id))
+    else
+      for
+        source <- request.linked.filter(link => link.module == card && link.optimize == JsOptimize.Full) match
+          case link :: Nil => ZIO.succeed(link.script)
+          case _           => ZIO.fail(PluginRunError.Failed(PluginDetail("expected one full card link")))
+        destination <- ZIO.fromEither(request.file(output))
+        _           <- ZIO
+          .attemptBlocking {
+            Files.createDirectories(destination.getParent)
+            Files.copy(source, destination, java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+          }
+          .mapError(_ => PluginRunError.Failed(PluginDetail("could not stage the linked session card")))
+      yield PluginOutput("session card staged", List(WrittenFile(output, path)))
+end CardBundle
+
+object CardBundle:
+  val layer: ULayer[CardBundle] = ZLayer.succeed(new CardBundle)

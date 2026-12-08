@@ -4,7 +4,7 @@ import ascent.dom.*
 import heddle.Endpoint
 import heddle.mcp.apps.ui.*
 import heddle.mcp.apps.{Grant, Shed, UiUri, Visibility}
-import heddle.mcp.client.{McpCallFailure, McpError}
+import heddle.mcp.client.{McpCallFailure, McpError, ToolResults}
 import heddle.mcp.protocol.{Implementation, Message, Notifications, ResourceContents}
 import scala.scalajs.js
 import zio.*
@@ -41,13 +41,28 @@ object SessionView extends ZIOAppDefault:
       offline <- Promise.make[Nothing, Unit]
       opened  <- Promise.make[Nothing, CardOpened]
       updates <- ZIO.acquireRelease(Queue.sliding[Unit](1))(_.shutdown)
+      known   <- Ref.make[LaunchRead](LaunchRead.Unseen)
       _       <- ZIO.addFinalizer(clear)
       // Buffer invalidations before subscribing, including any arriving during the first read.
       inbound = port.receive
         .tap {
-          case Message.Notification(Notifications.ResourceUpdated, body)
-              if body.get("uri").contains(Json.Str(SessionStates.uri)) =>
-            updates.offer(()).unit
+          case Message.Notification(method, params) =>
+            val followed =
+              if method == Notifications.ResourceUpdated && params.get("uri").contains(Json.Str(SessionStates.uri)) then
+                updates.offer(()).unit
+              else ZIO.unit
+            val recorded = HostNotification.decode(method, params) match
+              case Right(HostNotification.ToolResult(result)) =>
+                ToolResults
+                  .decode(open, result)
+                  .fold(failure => LaunchRead.Failed(callReason(failure)), LaunchRead.Opened(_))
+                  .flatMap {
+                    case LaunchRead.Opened(card)       => known.set(LaunchRead.Opened(card)) *> opened.succeed(card).unit
+                    case failed @ LaunchRead.Failed(_) => known.set(failed)
+                    case LaunchRead.Unseen             => ZIO.unit
+                  }
+              case Right(_) | Left(_) => ZIO.unit
+            followed *> recorded
           case _ => ZIO.unit
         }
         .ensuring(offline.succeed(()) *> stopped.succeed(()) *> clear)
@@ -77,8 +92,10 @@ object SessionView extends ZIOAppDefault:
       _ <- bridge.run
         .interruptWhen(stopped)
         .foreach { run =>
-          ZIO.succeed(paint(root, liveness, bodyOf(run))).flatMap { result =>
-            ZIO.foreachDiscard(result)(opened.succeed(_))
+          known.get.flatMap { read =>
+            ZIO.succeed(paint(root, liveness, bodyOf(run, read))).flatMap { result =>
+              ZIO.foreachDiscard(result)(opened.succeed(_))
+            }
           }
         }
         .forkScoped
@@ -123,14 +140,29 @@ object SessionView extends ZIOAppDefault:
         runningSince: Option[Long],
     )
 
-  private def bodyOf(run: Run[CardLaunch, Nothing, CardOpened]): (CardBody, Option[CardOpened]) =
+  /** What the tool result itself said. `Unseen` means no result has arrived, so the run still decides. */
+  private enum LaunchRead:
+    case Unseen
+    case Opened(card: CardOpened)
+    case Failed(reason: String)
+
+  private def bodyOf(run: Run[CardLaunch, Nothing, CardOpened], read: LaunchRead): (CardBody, Option[CardOpened]) =
     run match
-      case Run.Pending(_) | Run.Called(_) => (CardBody.Connecting, None)
-      case Run.Returned(_, launched)      => (shown(launched), Some(launched))
-      case Run.Failed(_, failure)         => (CardBody.CallFailed("Failed", callReason(failure)), None)
-      case Run.Unreadable(detail)         => (CardBody.CallFailed("Failed", detail), None)
-      case Run.Cancelled(reason)          =>
+      case Run.Returned(_, launched) => (shown(launched), Some(launched))
+      case Run.Failed(_, failure)    => (CardBody.CallFailed("Failed", callReason(failure)), None)
+      case Run.Cancelled(reason)     =>
         (CardBody.CallFailed("Cancelled", reason.getOrElse("The open was cancelled.")), None)
+      case Run.Pending(_) | Run.Called(_) =>
+        fromResult(read).getOrElse((CardBody.Connecting, None))
+      case Run.Unreadable(detail) =>
+        fromResult(read).getOrElse((CardBody.CallFailed("Failed", detail), None))
+
+  /** A decoded result stands on its own. The host's missing tool input is not a failure and not a wait. */
+  private def fromResult(read: LaunchRead): Option[(CardBody, Option[CardOpened])] =
+    read match
+      case LaunchRead.Opened(card)   => Some((shown(card), Some(card)))
+      case LaunchRead.Failed(reason) => Some((CardBody.CallFailed("Failed", reason), None))
+      case LaunchRead.Unseen         => None
 
   private def shown(launched: CardOpened): CardBody =
     CardBody.Shown(launched, SessionFace.read(phase(launched.state), None), None, None)
