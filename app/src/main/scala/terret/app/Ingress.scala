@@ -40,7 +40,8 @@ object Ingress:
           case None if WatchSecurity.mcp(request) =>
             if request.header(EventsKey.Header).exists(key.accepts) then routes(request).merge
             else ZIO.succeed(WatchSecurity.denied)
-          case None => other(request)
+          case None if WatchSecurity.proxy(request) => routes(request).merge
+          case None                                 => other(request)
         response.map { value =>
           val marked = if WatchSecurity.watch(request) then value.withHeader("Cache-Control", "no-store") else value
           WatchSecurity.seal(marked, hsts)

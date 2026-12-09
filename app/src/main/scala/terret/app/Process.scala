@@ -11,6 +11,7 @@ import heddle.route.Routes
 import heddle.server.Port
 import terret.Terret
 import terret.config.TerretConfig
+import terret.catalog.{AliasCatalog, BearerMint, ContextStrategy}
 import terret.session.SessionIndex
 import terret.harness.{ContinuationSupport, Harness}
 import terret.grok.GrokStepUpModel
@@ -132,6 +133,9 @@ object Process:
       key: EventsKey,
   ): ZIO[Gate & Scope, ProcessError, Server] =
     for
+      mint     <- BearerMint.live(app.aliases)
+      upstream <- Client.live.build.mapError(ProcessError.UpstreamClient(_)).map(_.get[Client])
+      served = ProxyRoutes.routes(app.aliases, mint, upstream, ContextStrategy.failClosed, key) ++ app.served.routes
       tunnel <- ZIO.foreach(config.watchAuth.listener(config.access)) { watchPort =>
         for
           streams    <- WatchStreams.make
@@ -157,9 +161,9 @@ object Process:
             enrollment.policy,
           ) ++ WatchEnrollment.routes(enrollment, csrf)
           watch = decisions.fold(routes)(controls => routes ++ controls.routes(streams, csrf))
-        yield (Ingress.tunnel(app.served.routes, watch, WatchRoutes.assets, key, auth), watchPort, setup)
+        yield (Ingress.tunnel(served, watch, WatchRoutes.assets, key, auth), watchPort, setup)
       }
-      local <- bind(Ingress.local(app.served.routes, key), host, port)
+      local <- bind(Ingress.local(served, key), host, port)
       _     <- ZIO.foreachDiscard(tunnel) { (routes, watchPort, setup) =>
         bind(routes, AccessConfig.TunnelHost, watchPort) *> ZIO.foreachDiscard(setup) { (origin, code) =>
           ZIO
@@ -213,6 +217,14 @@ object Process:
         .mapError(ProcessError.Server(_))
     yield server
 
+  private def openCatalog(state: Option[Path]): ZIO[Any, ProcessError, AliasCatalog] =
+    state match
+      case None => ZIO.succeed(AliasCatalog.empty)
+      case Some(dir) =>
+        AliasCatalog.files(dir).mapError(ProcessError.Catalog(_)).flatMap { catalog =>
+          catalog.list.mapError(ProcessError.Catalog(_)).as(catalog)
+        }
+
   private def sessionsOf(support: ContinuationSupport, state: Option[Path]): UIO[SessionIndex] =
     (support, state) match
       case (ContinuationSupport.Durable, Some(dir)) => SessionIndex.file(SessionFiles.file(dir))
@@ -227,6 +239,7 @@ object Process:
   ): ZIO[ModelCatalog & Scope, ProcessError, Prepared] =
     for
       key     <- loadKey(config)
+      aliases <- openCatalog(config.state)
       catalog <- ZIO.service[ModelCatalog]
       index   <- sessionsOf(harness.capabilities.continuation, config.state)
       terret  <- Terret.make(
@@ -277,7 +290,7 @@ object Process:
           )
         )
         .mapError(ProcessError.Mcp(_))
-    yield Prepared(served, terret, key, approvals)
+    yield Prepared(served, terret, key, approvals, aliases)
 
   private def classifier(config: ProcessConfig): ULayer[StepUpClassifier] =
     val settings = config.passkey.mcpStepUp
@@ -389,6 +402,7 @@ object Process:
       terret: Terret,
       key: Option[EventsKey],
       approvals: Option[McpApprovalQueue],
+      aliases: AliasCatalog,
   )
 
   private final case class Running(app: Prepared, env: ZEnvironment[Gate])
