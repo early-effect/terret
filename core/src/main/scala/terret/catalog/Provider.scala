@@ -1,5 +1,5 @@
 package terret.catalog
 
-/** Who answers a completion. The credential lives beside this, named by the alias row. */
+/** The protocol an alias speaks. OpenAI-compatible covers a hosted API and a model running on this machine. */
 enum Provider:
   case OpenAi(base: BaseUrl)

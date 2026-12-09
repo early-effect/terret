@@ -14,7 +14,7 @@ object CatalogSpec extends ZIOSpecDefault:
     Alias("sol"),
     Provider.OpenAi(BaseUrl("https://api.openai.com/v1")),
     UpstreamModel("gpt-6.2-sol"),
-    CredentialName("openai"),
+    ThinkerAuth.Secret(CredentialName("openai")),
     Worker.Unset,
     StrategyName.FailClosed,
   )
@@ -39,6 +39,8 @@ object CatalogSpec extends ZIOSpecDefault:
       assertTrue(
         BaseUrl.from("https://api.openai.com/v1") == Right(BaseUrl("https://api.openai.com/v1")),
         BaseUrl.from("http://api.openai.com/v1") == Left(BaseUrlReject.NotHttps),
+        BaseUrl.from("http://127.0.0.1:11434/v1") == Right(BaseUrl("http://127.0.0.1:11434/v1")),
+        BaseUrl.from("http://localhost:8080/v1") == Right(BaseUrl("http://localhost:8080/v1")),
         BaseUrl.from("https://api.openai.com/v1?q=1") == Left(BaseUrlReject.HasQuery),
         BaseUrl.from("https://api.openai.com/v1#x") == Left(BaseUrlReject.HasFragment),
         BaseUrl.from("https://user:secret@api.openai.com/v1") == Left(BaseUrlReject.HasUserInfo),
@@ -60,7 +62,7 @@ object CatalogSpec extends ZIOSpecDefault:
           catalog <- AliasCatalog.files(dir)
           refused <- AliasCatalog.files(Path.of("target")).either
           _       <- catalog.upsert(row)
-          _       <- catalog.writeCredential(row.credential, secret)
+          _       <- catalog.writeCredential(CredentialName("openai"), secret)
           listed  <- catalog.list
           again   <- AliasCatalog.files(dir).flatMap(_.resolve("drive/run/sol"))
           models  <- ZIO.attemptBlocking(Files.readString(dir.resolve(AliasCatalog.ModelsFile)))
@@ -69,7 +71,7 @@ object CatalogSpec extends ZIOSpecDefault:
           keyMode <- ZIO.attemptBlocking(Files.getPosixFilePermissions(dir.resolve(AliasCatalog.CredentialsFile)))
           dirMode <- ZIO.attemptBlocking(Files.getPosixFilePermissions(dir))
           gone    <- catalog.delete(row.alias) *> catalog.resolve("sol")
-          kept    <- catalog.readCredential(row.credential)
+          kept    <- catalog.readCredential(CredentialName("openai"))
         yield assertTrue(
           refused == Left(CatalogFault.Unwritable),
           listed == Chunk(
@@ -77,7 +79,7 @@ object CatalogSpec extends ZIOSpecDefault:
               row.alias,
               row.provider,
               row.upstream,
-              row.credential,
+              row.auth,
               true,
               Worker.Unset,
               StrategyName.FailClosed,
@@ -109,6 +111,49 @@ object CatalogSpec extends ZIOSpecDefault:
           resolved == Resolution.Found(Route.Proxy, selected),
           rejected == Left(CatalogFault.Rejected),
           Worker.select("gpt-6.2-sol") == Right(Worker.Selected(ModelKey("gpt-6.2-sol"))),
+        )
+      }
+    },
+    test("an alias can name no key or a shared token command") {
+      val helper = AuthProvider(
+        AuthProviderName("bedrock-sso"),
+        HelperCommand("/opt/terret/bin/token-helper"),
+        Chunk("--json", "--region", "us-west-2"),
+        Some(3600),
+        AuthProvider.DefaultTimeoutSecs,
+      )
+      val bedrock = row.copy(
+        alias = Alias("bedrock"),
+        provider = Provider.OpenAi(BaseUrl("https://bedrock-runtime.us-west-2.amazonaws.com/openai/v1")),
+        upstream = UpstreamModel("us.xai.grok-4.7"),
+        auth = ThinkerAuth.Provider(helper.name),
+      )
+      val local = row.copy(
+        alias = Alias("qwen"),
+        provider = Provider.OpenAi(BaseUrl("http://127.0.0.1:11434/v1")),
+        upstream = UpstreamModel("unsloth"),
+        auth = ThinkerAuth.None,
+      )
+      ZIO.scoped {
+        for
+          dir      <- scratch
+          catalog  <- AliasCatalog.files(dir)
+          missing  <- catalog.upsert(bedrock).either
+          _        <- catalog.upsertProvider(helper)
+          _        <- catalog.upsert(bedrock) *> catalog.upsert(local)
+          models   <- ZIO.attemptBlocking(Files.readString(dir.resolve(AliasCatalog.ModelsFile)))
+          resolved <- AliasCatalog.files(dir).flatMap(_.resolve("qwen"))
+          held     <- catalog.deleteProvider(helper.name).either
+          _        <- catalog.delete(bedrock.alias) *> catalog.deleteProvider(helper.name)
+          gone     <- catalog.readProvider(helper.name)
+        yield assertTrue(
+          missing == Left(CatalogFault.Rejected),
+          resolved == Resolution.Found(Route.Proxy, local),
+          held == Left(CatalogFault.Rejected),
+          gone.isEmpty,
+          !models.contains(token),
+          models.contains("bedrock-sso"),
+          models.contains("/opt/terret/bin/token-helper"),
         )
       }
     },

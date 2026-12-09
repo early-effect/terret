@@ -5,7 +5,8 @@ import scala.quoted.*
 
 import java.net.URI
 
-/** An absolute `https` origin for an OpenAI-compatible thinker, with no query, fragment, or user info. */
+/** An OpenAI-compatible origin. Public hosts are `https`. Loopback may be `http`, for a model running on this machine.
+  */
 opaque type BaseUrl = String
 
 object BaseUrl:
@@ -20,18 +21,26 @@ object BaseUrl:
   @publicInBinary private[terret] def trusted(raw: String): BaseUrl = raw
 
   private def parse(raw: String): Either[BaseUrlReject, BaseUrl] =
-    if !raw.startsWith("https://") || raw.exists(c => c.isWhitespace || c < ' ') then Left(BaseUrlReject.NotHttps)
+    val secure = raw.startsWith("https://")
+    val local  = raw.startsWith("http://")
+    if (!secure && !local) || raw.exists(c => c.isWhitespace || c < ' ') then Left(BaseUrlReject.NotHttps)
     else
       scala.util.Try(new URI(raw)).toEither.left.map(_ => BaseUrlReject.NotHttps).flatMap { uri =>
         val path = Option(uri.getRawPath).getOrElse("")
+        val host = Option(uri.getHost).filter(_.nonEmpty)
         if Option(uri.getRawQuery).isDefined then Left(BaseUrlReject.HasQuery)
         else if Option(uri.getRawFragment).isDefined then Left(BaseUrlReject.HasFragment)
         else if Option(uri.getRawUserInfo).isDefined then Left(BaseUrlReject.HasUserInfo)
-        else if Option(uri.getHost).forall(_.isEmpty) then Left(BaseUrlReject.NoHost)
+        else if host.isEmpty then Left(BaseUrlReject.NoHost)
+        else if local && !host.exists(loopback) then Left(BaseUrlReject.NotHttps)
         else if path.endsWith("/") || path.split("/").exists(_ == "..") then Left(BaseUrlReject.BadPath)
         else if raw.length > 2048 then Left(BaseUrlReject.BadPath)
         else Right(trusted(raw))
       }
+
+  private def loopback(host: String): Boolean =
+    val name = host.toLowerCase
+    name == "localhost" || name == "127.0.0.1" || name == "::1"
 end BaseUrl
 
 enum BaseUrlReject:
@@ -39,7 +48,7 @@ enum BaseUrlReject:
 
   def message: String = this match
     case Empty       => "base url is empty"
-    case NotHttps    => "base url must be https"
+    case NotHttps    => "base url must be https, or http on localhost"
     case HasQuery    => "base url must not have a query"
     case HasFragment => "base url must not have a fragment"
     case HasUserInfo => "base url must not have user info"
