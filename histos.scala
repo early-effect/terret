@@ -116,7 +116,7 @@ object build extends HistosBuild:
       .jsOptimize(JsOptimize.Full)
       // Node. The default test job does not install Node, so name this suite to run it.
       .lane(TestLane.Verify)
-      .main(MainClass("terret.card.SessionView"))
+      .main(MainClass("terret.card.CardApp"))
     val watch = module("watch", Jvm, Js)(scala3)
       .in(path"watch")
       .roots(domTests)
@@ -179,6 +179,7 @@ object build extends HistosBuild:
         dep"rocks.earlyeffect::heddle-mcp:0.16.0-SNAPSHOT",
         dep"rocks.earlyeffect::heddle-oauth:0.16.0-SNAPSHOT",
         dep"rocks.earlyeffect::ascent-html:0.10.1",
+        dep"rocks.earlyeffect::ascent-css:0.10.2",
       )
       .jvmOptions(findJvm)
       .testDependencies(zioTest, zioTestSbt, dep"rocks.earlyeffect::slayer:0.3.0")

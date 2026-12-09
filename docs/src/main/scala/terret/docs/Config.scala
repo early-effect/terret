@@ -393,6 +393,27 @@ Restart and launchd install steps are on the [Operations](operations.html) page.
 activity events are on the [Events](events.html) page.
 """
     ),
+    section("Picker names")(
+      md"""
+The alias catalog is not this file. `terret.conf` is process config, read once at startup.
+`models.json` and `credentials.json` live in the state directory beside `sessions.json`. The
+directory is mode 0700 and each file is mode 0600. A row names a credential. The secret is only
+in `credentials.json`.
+
+One alias is three picker names. `sol`, `drive/sol`, and `drive/run/sol` are the same row. An
+unknown name is not forwarded. `sol` forwards the client's tools. `drive/sol` adds the read-only
+jobs `find`, `status`, `export`, and `inspect`. `drive/run/sol` also offers `open` and `run`.
+The `run` result names the session id. Chat Stop does not stop that turn. `cancel` does.
+
+Leave the worker unset and the harness keeps its own model. A selected worker is the model key
+`open` receives. A key the harness does not have fails and lists the known keys.
+
+`ui://terret/models` and the watch page edit that same catalog. `models` mounts the app. Saving
+and deleting an alias are app-only, so the model cannot write a key, and they do not ask for a
+passkey. Authentication is `none`, a named secret, an environment variable, or a token command.
+The command's stdout is `{"access_token","expires_in"}`. Terret does not store that token.
+"""
+    ),
     exampleValue(ProcessConfig.local.harness).assert { harness =>
       assertTrue(harness == ProcessHarness.Grok(GrokConfig.stdio))
     },

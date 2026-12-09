@@ -47,7 +47,8 @@ object HttpStepUp:
         route.method,
         route.path,
         (params, request) =>
-          if route.method == Method.GET || route.method == Method.HEAD then route.run(params, request)
+          if route.method == Method.GET || route.method == Method.HEAD || catalogEdit(request) then
+            route.run(params, request)
           else
             for
               prepared <- prepareWatchPost(request)
@@ -75,6 +76,15 @@ object HttpStepUp:
         "csrfHeader" -> request.header("X-CSRF-Token").fold[Json](Json.Null)(Json.Str(_)),
       )
       authorize(ToolName("watch_mutation"), args, request.headers).mapError(watchChallenge(_, policy))
+
+  /** Alias save and delete do not ask for a passkey. The MCP app cannot do WebAuthn, and this form is that same action.
+    * The watch handler still checks the session and the CSRF token.
+    */
+  private def catalogEdit(request: Request): Boolean =
+    request.path.segments.toList match
+      case "watch" :: "models" :: Nil             => true
+      case "watch" :: "models" :: "delete" :: Nil => true
+      case _                                      => false
 
   def authorize(name: ToolName, args: Json.Obj, headers: Headers): ZIO[StepUp.Env, Response, Unit] =
     ZIO.fromEither(metadata(headers)).flatMap { meta =>

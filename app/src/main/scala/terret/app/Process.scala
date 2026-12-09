@@ -157,7 +157,7 @@ object Process:
           (login, setup) = browser
           auth           = WatchAuth(config.access.nonEmpty, login, csrf, enrollment.policy.origins)
           routes         = HttpStepUp.watch(
-            WatchRoutes.routes(app.terret, streams, steer, csrf, enrollment.state, app.approvals),
+            WatchRoutes.routes(app.terret, streams, steer, csrf, enrollment.state, app.approvals, app.aliases),
             enrollment.policy,
           ) ++ WatchEnrollment.routes(enrollment, csrf)
           watch = decisions.fold(routes)(controls => routes ++ controls.routes(streams, csrf))
@@ -219,7 +219,7 @@ object Process:
 
   private def openCatalog(state: Option[Path]): ZIO[Any, ProcessError, AliasCatalog] =
     state match
-      case None => ZIO.succeed(AliasCatalog.empty)
+      case None      => ZIO.succeed(AliasCatalog.empty)
       case Some(dir) =>
         AliasCatalog.files(dir).mapError(ProcessError.Catalog(_)).flatMap { catalog =>
           catalog.list.mapError(ProcessError.Catalog(_)).as(catalog)
@@ -287,6 +287,7 @@ object Process:
             removalAccess = removalAccess,
             approvals = approvals,
             authorization = Some(authorization),
+            aliases = aliases,
           )
         )
         .mapError(ProcessError.Mcp(_))

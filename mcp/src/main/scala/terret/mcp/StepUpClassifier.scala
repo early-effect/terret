@@ -26,6 +26,7 @@ object StepUpClassifier:
     case Disabled         extends Reason("classifier disabled")
     case ReadOnly         extends Reason("verified read-only operation")
     case Mutation         extends Reason("operation may change state")
+    case AppCatalog       extends Reason("the app edits the alias catalog")
     case UnknownTool      extends Reason("delegated tool is not verified read-only")
     case ModelAllowed     extends Reason("model classified the operation as low risk")
     case ModelStepUp      extends Reason("model classified the operation as requiring approval")
@@ -88,7 +89,8 @@ object StepUpClassifier:
   private def rule(input: Input): Option[Decision] =
     import McpStepUpAction.*
     input.action match
-      case Find | Status | Export | Inspect | ListSessions => Some(Decision.Allow(Reason.ReadOnly))
+      case Find | Status | Export | Inspect | ListSessions | Models => Some(Decision.Allow(Reason.ReadOnly))
+      case UpsertAlias | DeleteAlias                                => Some(Decision.Allow(Reason.AppCatalog))
       case Open | GhPrList | GhPrView | GhPrChecks | GhIssueList | GhIssueView | GhRunView =>
         Some(if input.readOnly then Decision.Allow(Reason.ReadOnly) else Decision.RequireStepUp(Reason.Mutation))
       case Call if input.readOnly => Some(Decision.Allow(Reason.ReadOnly))

@@ -29,7 +29,8 @@ object SessionCardSpec extends ZIOSpecDefault:
           val decoded  = open.map(tool => UiMeta.decodeTool(tool.meta)._1)
           val cancelUi = cancel.map(tool => UiMeta.decodeTool(tool.meta)._1)
           val legacy   = open.flatMap(_.meta).flatMap(_.get(UiMeta.LegacyResourceKey))
-          val others   = tools.filter(tool => tool.name.value != "open" && tool.name.value != "cancel")
+          val owned    = Set("open", "cancel", "models", "upsert_alias", "delete_alias")
+          val others   = tools.filter(tool => !owned.contains(tool.name.value))
           val approval = cancel.flatMap(_.meta).flatMap(_.get(StepUp.ApprovalKey))
           assertTrue(
             decoded.contains(ToolUi(Some(SessionCard.uri), Visibility.Model)),

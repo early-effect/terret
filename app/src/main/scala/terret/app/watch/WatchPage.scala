@@ -4,7 +4,7 @@ import ascent.ast.{Attr, UI}
 import ascent.domtypes.AttrValue
 import ascent.html.Html
 import terret.Terret
-import terret.card.SessionFace
+import terret.card.{ListedModel, SessionFace}
 import terret.event.TurnOutcome
 import terret.mcp.McpApprovalQueue.Pending
 import terret.mcp.SessionReading
@@ -48,7 +48,8 @@ object WatchPage:
     }.toSet
 
   def document(body: String, nonce: String, query: WatchQuery): String =
-    val style = WatchQuery.searchCss(query).fold("")(css => s"""<style nonce="$nonce">$css</style>""")
+    val css   = WatchQuery.searchCss(query).getOrElse("") + ModelsStyle.sheet
+    val style = if css.isEmpty then "" else s"""<style nonce="$nonce">$css</style>"""
     s"""<!DOCTYPE html><html lang="en" data-keys="${query.keys.wire}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="color-scheme" content="light dark"><meta name="theme-color" media="(prefers-color-scheme: light)" content="#f6f3ec"><meta name="theme-color" media="(prefers-color-scheme: dark)" content="#12110f"><title>terret watch</title><link rel="stylesheet" href="/watch.css">$style</head><body>$body<script src="/watch.js" defer></script></body></html>"""
 
   def render(
@@ -62,8 +63,12 @@ object WatchPage:
       enrollment: EnrollmentState = EnrollmentState.Disabled,
       showLogout: Boolean = false,
       approvals: Option[Chunk[Pending]] = None,
+      models: Chunk[ListedModel] = Chunk.empty,
+      catalogNote: Option[String] = None,
   ): UIO[String] =
-    Html.render(page(rows, selected, feedRows, query, stream, csrf, queue, enrollment, showLogout, approvals))
+    Html.render(
+      page(rows, selected, feedRows, query, stream, csrf, queue, enrollment, showLogout, approvals, models, catalogNote)
+    )
 
   private[watch] def approvalsHtml(rows: Chunk[Pending], csrf: String): UIO[String] =
     Html.render(approvalList(rows, csrf))
@@ -87,6 +92,8 @@ object WatchPage:
       enrollment: EnrollmentState,
       showLogout: Boolean,
       approvals: Option[Chunk[Pending]],
+      models: Chunk[ListedModel],
+      catalogNote: Option[String],
   ): UI[Any] =
     val shown    = visible(rows, query)
     val ended    = endedIds(rows)
@@ -95,6 +102,7 @@ object WatchPage:
     el("div", "id" -> "page")(
       phone(shown, selected, query, tools, statuses, ended),
       desk(shown, selected, query, tools, statuses, ended),
+      modelsSection(models, catalogNote, query, csrf),
       composer(selected, query, csrf, queue, enrollment, showLogout, approvals),
       feed(feedRows, selected, query, stream),
     )
@@ -461,6 +469,60 @@ object WatchPage:
       control,
       el("span", "data-passkey-state" -> "")(t(message)),
       el("span", "data-passkey-feedback" -> "", "role" -> "status")(),
+    )
+
+  private def modelsSection(
+      rows: Chunk[ListedModel],
+      note: Option[String],
+      query: WatchQuery,
+      csrf: String,
+  ): UI[Any] =
+    el(
+      "section",
+      "id"          -> "models",
+      "data-models" -> "catalog",
+      "class"       -> ModelsStyle.Section.className,
+      "aria-label"  -> "Models",
+    )(
+      el("h2")(t("Models")),
+      note match
+        case Some(text) => el("p", "data-models" -> "note")(t(text))
+        case None       => frag(),
+      frag(rows.map(modelRow(query, csrf, _))*),
+      el("div", "class" -> ModelsStyle.Form.className)(
+        form("/watch/models", query, csrf)(
+          field("alias", "Alias", "text"),
+          field("baseUrl", "Base URL", "url"),
+          field("upstream", "Upstream", "text"),
+          authField,
+          field("authName", "Auth name", "text"),
+          field("secret", "Secret", "password"),
+          field("worker", "Worker", "text"),
+          el("button", "type" -> "submit", "data-control" -> "save-alias")(t("Save alias")),
+        )
+      ),
+    )
+
+  private def modelRow(query: WatchQuery, csrf: String, row: ListedModel): UI[Any] =
+    val saved = if row.keySaved then "key saved" else row.auth
+    el("div", "data-alias" -> row.alias, "class" -> ModelsStyle.Row.className)(
+      el("span", "class" -> ModelsStyle.Names.className)(t(row.names.mkString(" "))),
+      el("span", "data-auth" -> row.auth)(t(saved)),
+      form("/watch/models/delete", query, csrf)(
+        el("input", "type" -> "hidden", "name" -> "alias", "value" -> row.alias)(),
+        el("button", "type" -> "submit", "data-control" -> "delete-alias")(t("Delete")),
+      ),
+    )
+
+  private def authField: UI[Any] =
+    el("label", "data-field-label" -> "auth")(
+      t("Auth"),
+      el("select", "name" -> "auth", "data-field" -> "auth")(
+        option("none", true, "none"),
+        option("secret", false, "secret"),
+        option("env", false, "env"),
+        option("provider", false, "provider"),
+      ),
     )
 
   /** Closed once a session is selected, so the feed keeps the room. The fields stay in the document. */

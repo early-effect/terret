@@ -195,9 +195,9 @@ still sends `Origin`.
 """,
     section("Session card")(
       md"""
-`open` is the launch tool for a read-only MCP App. `tools/list` puts
-`_meta.ui.resourceUri` of `ui://terret/session` on `open` and on no other tool. `open` is visible
-to the model only, so the card is not granted a tool. `resources/read` of that uri returns one
+`open` is the launch tool for the session MCP App. `tools/list` puts
+`_meta.ui.resourceUri` of `ui://terret/session` on `open`, which is visible to the model, and on
+`cancel`, which is visible only to the app. `resources/read` of that uri returns one
 static document, `text/html;profile=mcp-app`. Heddle also publishes the document's script hash on
 the resource. The card asks for no network origins and no browser permissions, and for an opaque
 origin, a fresh one per mount.
@@ -206,8 +206,8 @@ The document is the same bytes for every session. Its script is the linked Scala
 with ascent's DOM and inlined so the resource carries that script's hash. That link is build
 output and is not stored in the repository. It does not contain an
 access key, an Access JWT, a workspace path, or a session id. The host paints the first view from
-the `open` tool result (`ui/notifications/tool-result`). The card calls no tools and uses no
-polling. The [Security](security.html) page covers passkey assertions and resource authorization.
+the `open` tool result (`ui/notifications/tool-result`). The card calls `cancel` and uses no
+polling. Cancel does not ask for a passkey. The [Security](security.html) page covers passkey assertions and resource authorization.
 
 A host that advertises `experimental.serverResources.subscribe` can relay `resources/subscribe`
 for `terret://session-states`. It must have a session-capable MCP connection and forward
@@ -224,6 +224,18 @@ The view posts only to its parent, with target origin `*`. It assumes an opaque 
 and accepts messages only from that parent, by window identity. It does not learn the host's
 origin, and it does not embed one. The host's CSP is the policy the card asks for: no network
 origins, no browser permissions, and a script pinned by the published hash.
+"""
+    ),
+    section("Models")(
+      md"""
+`GET /watch` includes the alias editor. `POST /watch/models` saves one alias.
+`POST /watch/models/delete` deletes one alias and leaves the credential it named. Both are
+form posts. They use the same CSRF token as the other watch forms, and they do not ask for a
+passkey. The page lists `sol`, `drive/sol`, and `drive/run/sol` for an alias named `sol`. It
+shows whether a secret is saved. It does not echo the secret.
+
+The editor and `ui://terret/models` write the same `models.json`. See
+[Picker names](config.html#picker-names).
 """
     ),
   )

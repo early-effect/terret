@@ -5,7 +5,8 @@ import heddle.route.{Handler, PathDsl, Routes}
 import heddle.sse.Sse
 import terret.Terret
 import terret.app.{AuthLog, AuthReason}
-import terret.mcp.McpApprovalQueue
+import terret.catalog.{Alias, AliasCatalog, AliasForm}
+import terret.mcp.{McpApprovalQueue, ModelListing}
 import terret.session.SessionId
 import zio.durationInt
 import zio.stream.ZStream
@@ -20,16 +21,27 @@ object WatchRoutes:
       csrf: CsrfTokens,
       enrollment: ZIO[Any, Nothing, EnrollmentState] = ZIO.succeed(EnrollmentState.Disabled),
       approvals: Option[McpApprovalQueue] = None,
+      aliases: AliasCatalog = AliasCatalog.empty,
   ): Routes[AuthLog & WatchViewer, Nothing] =
     import PathDsl.*
     import heddle.route.string
     assets ++ Routes(
       Method.GET / "watch" -> Handler.fromFunctionZIO(request =>
-        identified { enrollment.flatMap(state => page(terret, steer, csrf, state, approvals, None, request)) }
+        identified {
+          enrollment.flatMap(state => page(terret, steer, csrf, state, approvals, aliases, None, request))
+        }
       ),
-      Method.POST / "watch" / "open" -> Handler.fromFunctionZIO(request => identified { open(steer, csrf, request) }),
+      Method.POST / "watch" / "open"   -> Handler.fromFunctionZIO(request => identified { open(steer, csrf, request) }),
+      Method.POST / "watch" / "models" -> Handler.fromFunctionZIO(request =>
+        identified { saveAlias(aliases, csrf, request) }
+      ),
+      Method.POST / "watch" / "models" / "delete" -> Handler.fromFunctionZIO(request =>
+        identified { deleteAlias(aliases, csrf, request) }
+      ),
       (Method.GET / "watch" / string("id")).handle((id, request) =>
-        identified { enrollment.flatMap(state => page(terret, steer, csrf, state, approvals, Some(id), request)) }
+        identified {
+          enrollment.flatMap(state => page(terret, steer, csrf, state, approvals, aliases, Some(id), request))
+        }
       ),
       (Method.GET / "watch" / string("id") / "events").handle((id, request) =>
         identified { events(terret, streams, id, request) }
@@ -69,6 +81,7 @@ object WatchRoutes:
       csrf: CsrfTokens,
       enrollment: EnrollmentState,
       approvals: Option[McpApprovalQueue],
+      aliases: AliasCatalog,
       id: Option[String],
       request: Request,
   )(using WatchViewer): ZIO[AuthLog, Nothing, Response] =
@@ -76,7 +89,7 @@ object WatchRoutes:
       case Left(_)      => ZIO.succeed(WatchSecurity.seal(WatchSecurity.badQuery, hsts = true))
       case Right(query) =>
         id match
-          case None      => render(terret, csrf, enrollment, approvals, None, Chunk.empty, None, query)
+          case None      => render(terret, csrf, enrollment, approvals, aliases, None, Chunk.empty, None, query)
           case Some(raw) =>
             SessionId.from(raw) match
               case Left(_)        => deny(request)
@@ -94,7 +107,18 @@ object WatchRoutes:
                             val rows   = WatchFeed.shape(found.events, query)
                             val stream = Some(WatchQuery.events(raw, query, found.cursor))
                             steer.queue(session).flatMap { queue =>
-                              render(terret, csrf, enrollment, approvals, Some(raw), rows, stream, query, queue)
+                              render(
+                                terret,
+                                csrf,
+                                enrollment,
+                                approvals,
+                                aliases,
+                                Some(raw),
+                                rows,
+                                stream,
+                                query,
+                                queue,
+                              )
                             },
                         ),
                   )
@@ -104,6 +128,7 @@ object WatchRoutes:
       csrf: CsrfTokens,
       enrollment: EnrollmentState,
       approvals: Option[McpApprovalQueue],
+      aliases: AliasCatalog,
       selected: Option[String],
       feedRows: Chunk[WatchRow],
       stream: Option[String],
@@ -115,7 +140,10 @@ object WatchRoutes:
       token   <- csrf.issue(summon[WatchViewer].id)
       rows    <- WatchPage.listed(terret)
       pending <- ZIO.foreach(approvals.filter(_ => who.signedIn))(_.snapshot)
-      body    <- WatchPage.render(
+      listed  <- aliases.list.either
+      models = listed.fold(_ => Chunk.empty, found => ModelListing.view(found).aliases)
+      note   = listed.fold(_ => Some("catalog unreadable"), _ => None)
+      body <- WatchPage.render(
         rows,
         selected,
         feedRows,
@@ -128,8 +156,51 @@ object WatchRoutes:
           case WatchViewer.Session(_)                           => true
           case WatchViewer.Access(_) | WatchViewer.Bootstrap(_) => false,
         approvals = pending,
+        models = models,
+        catalogNote = note,
       )
     yield WatchSecurity.seal(WatchSecurity.html(WatchPage.document(body, nonce, query), nonce), hsts = true)
+
+  private def saveAlias(aliases: AliasCatalog, csrf: CsrfTokens, request: Request)(using
+      WatchViewer
+  ): ZIO[AuthLog, Nothing, Response] =
+    mutate(csrf, request) { form =>
+      AliasForm.accept(
+        text(form, "alias"),
+        text(form, "baseUrl"),
+        text(form, "upstream"),
+        text(form, "auth"),
+        text(form, "authName"),
+        text(form, "secret"),
+        text(form, "worker"),
+      ) match
+        case Left(_)      => ZIO.succeed(seal(WatchSecurity.notice("alias was not saved", Status.BadRequest)))
+        case Right(draft) =>
+          AliasForm
+            .store(aliases, draft)
+            .foldZIO(
+              _ => ZIO.succeed(seal(WatchSecurity.notice("alias was not saved", Status.BadRequest))),
+              _ => ZIO.succeed(back(None, WatchForm.keys(form))),
+            )
+    }
+
+  private def deleteAlias(aliases: AliasCatalog, csrf: CsrfTokens, request: Request)(using
+      WatchViewer
+  ): ZIO[AuthLog, Nothing, Response] =
+    mutate(csrf, request) { form =>
+      Alias.from(text(form, "alias")) match
+        case Left(_)      => ZIO.succeed(seal(WatchSecurity.notice("alias was not deleted", Status.BadRequest)))
+        case Right(alias) =>
+          aliases
+            .delete(alias)
+            .foldZIO(
+              _ => ZIO.succeed(seal(WatchSecurity.notice("alias was not deleted", Status.BadRequest))),
+              _ => ZIO.succeed(back(None, WatchForm.keys(form))),
+            )
+    }
+
+  private def text(form: Form, name: String): String =
+    form.get(name).getOrElse("")
 
   private def open(steer: Steer, csrf: CsrfTokens, request: Request)(using
       WatchViewer

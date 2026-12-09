@@ -30,6 +30,9 @@ object StepUpClassifierSpec extends ZIOSpecDefault:
         verified   <- StepUpClassifier.deterministic.classify(Input(Call, readOnly = true))
         unverified <- StepUpClassifier.deterministic.classify(unknown)
         forced     <- StepUpClassifier.deterministic.classify(Input(RemoveWorktree, readOnly = true))
+        listed     <- StepUpClassifier.deterministic.classify(Input(Models))
+        saved      <- StepUpClassifier.deterministic.classify(Input(UpsertAlias))
+        dropped    <- StepUpClassifier.deterministic.classify(Input(DeleteAlias))
       yield assertTrue(
         status == safe,
         opened == safe,
@@ -37,6 +40,9 @@ object StepUpClassifierSpec extends ZIOSpecDefault:
         verified == safe,
         unverified == approve,
         forced == mutate,
+        listed == safe,
+        saved == Decision.Allow(Reason.AppCatalog),
+        dropped == Decision.Allow(Reason.AppCatalog),
       )
     },
     test("resolved actions skip the model and ambiguity sends only bounded structured metadata") {

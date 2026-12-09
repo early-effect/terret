@@ -188,6 +188,10 @@ private[mcp] object SessionGhRpc:
     case JobFailure.SessionsUnreadable                => "session index is unreadable"
     case JobFailure.SessionsUnwritable                => "session index is unwritable"
     case JobFailure.SessionsMalformed                 => "session index is malformed"
+    case JobFailure.CatalogUnreadable                 => "alias catalog is unreadable"
+    case JobFailure.CatalogUnwritable                 => "alias catalog is unwritable"
+    case JobFailure.CatalogMalformed                  => "alias catalog is malformed"
+    case JobFailure.CatalogRejected                   => "alias was rejected"
 
   private def workspaceProblem(problem: WorkspaceProblem): String = problem match
     case WorkspaceProblem.Empty         => "workspace is empty"

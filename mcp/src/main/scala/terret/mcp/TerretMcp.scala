@@ -10,6 +10,7 @@ import heddle.mcp.server.ToolCall
 import heddle.mcp.{Mcp, McpBuildError}
 import heddle.route.Routes
 import terret.Terret
+import terret.catalog.AliasCatalog
 import terret.github.{Gh, GhAccess}
 import terret.milestone.Milestones
 import terret.permission.Permission
@@ -26,8 +27,9 @@ object TerretMcp:
       tools: ToolSurface = ToolSurface.closed,
       gh: Gh = Gh.closed,
       access: GhAccess = GhAccess.empty,
+      aliases: AliasCatalog = AliasCatalog.empty,
   ): Either[TerretMcpError, Api[Milestones]] =
-    checked(version).map(Jobs.dispatch(terret, _, tools, gh, access).api)
+    checked(version).map(Jobs.dispatch(terret, _, tools, gh, access, aliases).api)
 
   enum RemovalAccess:
     case RequireKey, TrustedStdio
@@ -47,9 +49,21 @@ object TerretMcp:
       removalAccess: RemovalAccess = RemovalAccess.RequireKey,
       mcpStepUp: Boolean = false,
       authorization: Option[McpStepUpAuthorization] = None,
+      aliases: AliasCatalog = AliasCatalog.empty,
   ): Either[TerretMcpError, Mcp[Milestones & Events.Env & StepUp.Env]] =
-    served(terret, version, events, key, tools, gh, access, removalAccess, mcpStepUp, authorization = authorization)
-      .map(_.mcp)
+    served(
+      terret,
+      version,
+      events,
+      key,
+      tools,
+      gh,
+      access,
+      removalAccess,
+      mcpStepUp,
+      authorization = authorization,
+      aliases = aliases,
+    ).map(_.mcp)
 
   /** MCP on `/mcp`, plus the API routes. `TrustedStdio` is only for a server dedicated to its owner's stdin. Removal is
     * advertised in both modes, but fails closed in `RequireKey` when no key is configured. `mcpStepUp` adds passkey
@@ -67,6 +81,7 @@ object TerretMcp:
       mcpStepUp: Boolean = false,
       approvals: Option[McpApprovalQueue] = None,
       authorization: Option[McpStepUpAuthorization] = None,
+      aliases: AliasCatalog = AliasCatalog.empty,
   ): Either[TerretMcpError, Served] =
     val mode                        = approvals.fold[StepUpMode](StepUpMode.Inline)(StepUpMode.Watch(_))
     val authorizer                  = authorization.getOrElse(McpStepUpAuthorization.legacy(mcpStepUp))
@@ -76,7 +91,7 @@ object TerretMcp:
       }
     val managed = Option.when(authorizer.enabled)(approve)
     val remove  = removalTool(terret, key, removalAccess, managed)
-    checked(version).map(Jobs.dispatch(terret, _, tools, gh, access)).flatMap { built =>
+    checked(version).map(Jobs.dispatch(terret, _, tools, gh, access, aliases)).flatMap { built =>
       CardStepUp
         .build(built, remove, managed)
         .left
@@ -98,8 +113,12 @@ object TerretMcp:
               val tuned    = keyed.eventPolicy(events.ttl).verificationPolicy(events.verification)
               val identity = SessionCard.identity(key, removalAccess)
               for
-                viewed <- Jobs.withSessionCard(tuned).left.map(TerretMcpError.Card(_))
-                cards <- viewed.withResources(SessionCard.states(terret, identity)).left.map(TerretMcpError.Rejected(_))
+                viewed  <- Jobs.withSessionCard(tuned).left.map(TerretMcpError.Card(_))
+                modeled <- Jobs.withModelsApp(viewed).left.map(TerretMcpError.Card(_))
+                cards   <- modeled
+                  .withResources(SessionCard.states(terret, identity))
+                  .left
+                  .map(TerretMcpError.Rejected(_))
                 owned = identity.fold(cards)(i => cards.withSessionOwner(i.resolve))
                 jobs  = HttpStepUp.routes(built, httpApproval)
               yield Served(owned, jobs ++ owned.routes, SessionCard.publish(terret, owned, identity))
@@ -157,8 +176,8 @@ object TerretMcp:
         .flatMap(HttpStepUp.authorize(_, binding(request, args), headers))
     import McpStepUpAction as Action
     action match
-      case Action.Find | Action.Status | Action.Export | Action.Inspect | Action.GhPrList | Action.GhPrView |
-          Action.GhPrChecks | Action.GhIssueList | Action.GhIssueView | Action.GhRunView =>
+      case Action.Find | Action.Status | Action.Export | Action.Inspect | Action.Models | Action.GhPrList |
+          Action.GhPrView | Action.GhPrChecks | Action.GhIssueList | Action.GhIssueView | Action.GhRunView =>
         ZIO.unit
       case _ => fresh
 

@@ -9,6 +9,8 @@ import heddle.mcp.server.ToolCall
 import heddle.route.{Route, Routes}
 import terret.Terret
 import terret.activity.{Activity, ActivityEvent, ActivityMemory, ActivityNote}
+import terret.card.{DropModel, ModelCatalogView, ModelQuery, SaveModel}
+import terret.catalog.{Alias, AliasCatalog, AliasForm, CatalogFault}
 import terret.error.TerretError
 import terret.find.{Enable, FindHint, FindResult, ToolRef}
 import terret.github.{Gh, GhAccess, WorkspaceOrigin}
@@ -120,6 +122,7 @@ private[mcp] object Jobs:
       tools: ToolSurface,
       gh: Gh,
       access: GhAccess,
+      aliases: AliasCatalog = AliasCatalog.empty,
   ): Dispatch =
     import McpStepUpAction as Action
     val reads = Api(TerretMcp.name, version, Some(TerretMcp.summary))
@@ -156,7 +159,10 @@ private[mcp] object Jobs:
               ZIO.succeed(Inspected.from(terret.capabilities)),
             )
           )
-        ),
+        )
+        .job(modelsTool, mark = false)(_ => prepareModels(aliases))
+        .job(upsertAlias, mark = false)(prepareSave(aliases, _))
+        .job(deleteAlias, mark = false)(prepareDrop(aliases, _)),
       terret,
       gh,
       access,
@@ -164,6 +170,46 @@ private[mcp] object Jobs:
 
   private[mcp] def withSessionCard[R](mcp: Mcp[R]): Either[NonEmptyChunk[AppBuildError], Mcp[R]] =
     mcp.withApp(SessionCard.shed(open, cancel), SessionCard.document)
+
+  private[mcp] def withModelsApp[R](mcp: Mcp[R]): Either[NonEmptyChunk[AppBuildError], Mcp[R]] =
+    mcp.withApp(ModelsApp.shed(modelsTool, upsertAlias, deleteAlias), ModelsApp.document)
+
+  private def prepareModels(aliases: AliasCatalog): ZIO[Any, JobFailure, Prepared[ModelCatalogView]] =
+    ZIO.succeed(
+      Prepared(StepUpRequest(McpStepUpAction.Models, readOnly = true), catalog(aliases.list.map(ModelListing.view)))
+    )
+
+  private def prepareSave(aliases: AliasCatalog, form: SaveModel): ZIO[Any, JobFailure, Prepared[ModelCatalogView]] =
+    ZIO
+      .fromEither(
+        AliasForm.accept(form.alias, form.baseUrl, form.upstream, form.auth, form.authName, form.secret, form.worker)
+      )
+      .mapError(_ => JobFailure.CatalogRejected)
+      .map { draft =>
+        Prepared(
+          StepUpRequest(McpStepUpAction.UpsertAlias),
+          catalog(AliasForm.store(aliases, draft) *> aliases.list.map(ModelListing.view)),
+        )
+      }
+
+  private def prepareDrop(aliases: AliasCatalog, form: DropModel): ZIO[Any, JobFailure, Prepared[ModelCatalogView]] =
+    Alias.from(form.alias) match
+      case Left(_)      => ZIO.fail(JobFailure.CatalogRejected)
+      case Right(alias) =>
+        ZIO.succeed(
+          Prepared(
+            StepUpRequest(McpStepUpAction.DeleteAlias),
+            catalog(aliases.delete(alias) *> aliases.list.map(ModelListing.view)),
+          )
+        )
+
+  private def catalog[A](effect: IO[CatalogFault, A]): IO[JobFailure, A] =
+    effect.mapError {
+      case CatalogFault.Unreadable => JobFailure.CatalogUnreadable
+      case CatalogFault.Unwritable => JobFailure.CatalogUnwritable
+      case CatalogFault.Malformed  => JobFailure.CatalogMalformed
+      case CatalogFault.Rejected   => JobFailure.CatalogRejected
+    }
 
   private[mcp] def fallible[In, Out](endpoint: Endpoint[In, Nothing, Out]): Endpoint[In, JobFailure, Out] =
     endpoint.outErrors[JobFailure](
@@ -202,6 +248,10 @@ private[mcp] object Jobs:
       ErrorCase[JobFailure.SessionsUnreadable.type](Status.BadGateway),
       ErrorCase[JobFailure.SessionsUnwritable.type](Status.BadGateway),
       ErrorCase[JobFailure.SessionsMalformed.type](Status.BadGateway),
+      ErrorCase[JobFailure.CatalogUnreadable.type](Status.BadGateway),
+      ErrorCase[JobFailure.CatalogUnwritable.type](Status.BadGateway),
+      ErrorCase[JobFailure.CatalogMalformed.type](Status.BadGateway),
+      ErrorCase[JobFailure.CatalogRejected.type](Status.BadRequest),
     )
 
   private val openSummary =
@@ -319,6 +369,34 @@ private[mcp] object Jobs:
       .summary(inspectSummary)
       .hints(Hint.ReadOnly, Hint.Idempotent)
       .mcp("inspect")
+
+  private val modelsTool =
+    fallible(Endpoint.post("models").in[ModelQuery].out[ModelCatalogView])
+      .name("models")
+      .summary(
+        "List configured aliases and the picker names derived from each one. The secret a row names is not included. " +
+          "Hosts that support MCP Apps render the models editor from this result."
+      )
+      .hints(Hint.ReadOnly, Hint.Idempotent)
+      .mcp("models")
+
+  private val upsertAlias =
+    fallible(Endpoint.post("models" / "upsert").in[SaveModel].out[ModelCatalogView])
+      .name("upsert_alias")
+      .summary(
+        "Save an alias. The model cannot call this. It does not ask for a passkey. " +
+          "A secret is stored only when auth is secret and a secret is sent. The result does not include it."
+      )
+      .mcp("upsert_alias")
+
+  private val deleteAlias =
+    fallible(Endpoint.post("models" / "delete").in[DropModel].out[ModelCatalogView])
+      .name("delete_alias")
+      .summary(
+        "Delete an alias. The credential it named stays. The model cannot call this, and it does not ask for a passkey."
+      )
+      .hints(Hint.Destructive, Hint.Idempotent)
+      .mcp("delete_alias")
 
   private val findSummary =
     "Search the indexed MCP tools. Hits are only tools the grant allows and .mcp.json defines. " +
