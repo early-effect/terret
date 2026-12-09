@@ -96,7 +96,7 @@ jobs:
         with:
           fetch-depth: "0"
           fetch-tags: "true"
-      - uses: early-effect/histos/.github/actions/setup@a8f9b4d93d3616aebee3f643df2a801419e8f225 # a8f9b4d93d3616aebee3f643df2a801419e8f225
+      - uses: early-effect/histos/.github/actions/setup@0f6d959bf80568757c4a6e16398f9a2b1d4e19f9 # 0f6d959bf80568757c4a6e16398f9a2b1d4e19f9
       - run: ./histos doctor --preflight affected
       - id: affected
         env:
@@ -114,9 +114,9 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: early-effect/histos/.github/actions/setup@a8f9b4d93d3616aebee3f643df2a801419e8f225 # a8f9b4d93d3616aebee3f643df2a801419e8f225
+      - uses: early-effect/histos/.github/actions/setup@0f6d959bf80568757c4a6e16398f9a2b1d4e19f9 # 0f6d959bf80568757c4a6e16398f9a2b1d4e19f9
       - run: ./histos doctor --preflight compile
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "25"
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -159,7 +159,7 @@ jobs:
           fetch-depth: "0"
           fetch-tags: "true"
       - run: git remote set-head origin --auto
-      - uses: early-effect/histos/.github/actions/setup@a8f9b4d93d3616aebee3f643df2a801419e8f225 # a8f9b4d93d3616aebee3f643df2a801419e8f225
+      - uses: early-effect/histos/.github/actions/setup@0f6d959bf80568757c4a6e16398f9a2b1d4e19f9 # 0f6d959bf80568757c4a6e16398f9a2b1d4e19f9
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         id: store
         with:
@@ -190,7 +190,7 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: early-effect/histos/.github/actions/setup@a8f9b4d93d3616aebee3f643df2a801419e8f225 # a8f9b4d93d3616aebee3f643df2a801419e8f225
+      - uses: early-effect/histos/.github/actions/setup@0f6d959bf80568757c4a6e16398f9a2b1d4e19f9 # 0f6d959bf80568757c4a6e16398f9a2b1d4e19f9
       - run: ./histos doctor --preflight test
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -214,7 +214,7 @@ jobs:
       actions: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: early-effect/histos/.github/actions/setup@a8f9b4d93d3616aebee3f643df2a801419e8f225 # a8f9b4d93d3616aebee3f643df2a801419e8f225
+      - uses: early-effect/histos/.github/actions/setup@0f6d959bf80568757c4a6e16398f9a2b1d4e19f9 # 0f6d959bf80568757c4a6e16398f9a2b1d4e19f9
       - run: ./histos doctor --preflight docs
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         id: store
@@ -253,7 +253,7 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: early-effect/histos/.github/actions/setup@a8f9b4d93d3616aebee3f643df2a801419e8f225 # a8f9b4d93d3616aebee3f643df2a801419e8f225
+      - uses: early-effect/histos/.github/actions/setup@0f6d959bf80568757c4a6e16398f9a2b1d4e19f9 # 0f6d959bf80568757c4a6e16398f9a2b1d4e19f9
       - run: ./histos doctor --preflight cache-seed
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -289,7 +289,7 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: early-effect/histos/.github/actions/setup@a8f9b4d93d3616aebee3f643df2a801419e8f225 # a8f9b4d93d3616aebee3f643df2a801419e8f225
+      - uses: early-effect/histos/.github/actions/setup@0f6d959bf80568757c4a6e16398f9a2b1d4e19f9 # 0f6d959bf80568757c4a6e16398f9a2b1d4e19f9
       - run: ./histos doctor --preflight dependency-snapshot
       - run: ./histos deps snapshot --submit
         env:

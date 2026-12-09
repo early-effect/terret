@@ -1,9 +1,7 @@
 .scala-build/
 node_modules/
 npm-debug.log*
-.bsp/*
-!.bsp/histos.json
-*/.bsp/
+.bsp/
 .metals/
 .bloop/
 .idea/
