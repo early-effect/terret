@@ -21,15 +21,20 @@ import zio.{Chunk, Scope, ZIO}
 
 object SessionCardSpec extends ZIOSpecDefault:
   def spec = suite("session card")(
-    test("tools/list marks open with _meta.ui.resourceUri") {
+    test("tools/list marks open for the model and cancel for the card") {
       connected { (session, _) =>
         session.listTools.map { tools =>
-          val open    = tools.find(_.name.value == "open")
-          val decoded = open.map(tool => UiMeta.decodeTool(tool.meta)._1)
-          val legacy  = open.flatMap(_.meta).flatMap(_.get(UiMeta.LegacyResourceKey))
-          val others  = tools.filter(_.name.value != "open")
+          val open     = tools.find(_.name.value == "open")
+          val cancel   = tools.find(_.name.value == "cancel")
+          val decoded  = open.map(tool => UiMeta.decodeTool(tool.meta)._1)
+          val cancelUi = cancel.map(tool => UiMeta.decodeTool(tool.meta)._1)
+          val legacy   = open.flatMap(_.meta).flatMap(_.get(UiMeta.LegacyResourceKey))
+          val others   = tools.filter(tool => tool.name.value != "open" && tool.name.value != "cancel")
+          val approval = cancel.flatMap(_.meta).flatMap(_.get(StepUp.ApprovalKey))
           assertTrue(
             decoded.contains(ToolUi(Some(SessionCard.uri), Visibility.Model)),
+            cancelUi.contains(ToolUi(Some(SessionCard.uri), Visibility.App)),
+            approval.isEmpty,
             legacy.forall {
               case Json.Str(value) => value == SessionCard.uri.value
               case _               => false

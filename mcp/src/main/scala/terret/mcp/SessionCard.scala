@@ -90,7 +90,10 @@ object SessionCard:
       .flatMap(source => Using(source)(stream => new String(stream.readAllBytes(), StandardCharsets.UTF_8)).toOption)
       .getOrElse("")
 
-  /** `open` stays model-only, so the card is not granted a tool it could call. */
-  def shed[In, Err, Out](launch: Endpoint[In, Err, Out]): Shed[Grant[In, Err, Out], EmptyTuple, EmptyTuple] =
-    Shed.only(uri, title, Grant(launch, Visibility.Model)).withPolicy(policy)
+  /** `open` stays model-visible. Cancel is app-only: the host keeps it from the model, and the card can call it. */
+  def shed[In, Err, Out, CIn, CErr, COut](
+      launch: Endpoint[In, Err, Out],
+      stop: Endpoint[CIn, CErr, COut],
+  ): Shed[Grant[In, Err, Out], Tuple1["cancel"], Tuple1[Grant[CIn, CErr, COut]]] =
+    Shed(uri, title, Grant(launch, Visibility.Model))((cancel = Grant.app(stop))).withPolicy(policy)
 end SessionCard

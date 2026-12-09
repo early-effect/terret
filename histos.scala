@@ -104,6 +104,7 @@ object build extends HistosBuild:
         zio,
         zioJson,
         dep"rocks.earlyeffect::heddle-mcp-apps:0.16.0-SNAPSHOT",
+        dep"rocks.earlyeffect::ascent-css:0.10.2",
         scalaJsLibrary,
         scalaJsScalalib,
         scalaJsJavalib,

@@ -61,3 +61,8 @@ final case class CardOpened(
     workspace: Option[String] = None,
 ) derives Schema,
       JsonCodec
+
+/** The card's cancel call. The case names match the server's `SessionJob` and `Stopped`. */
+final case class CardStop(session: String) derives Schema, JsonCodec
+
+final case class CardStopped(session: String) derives Schema, JsonCodec

@@ -144,7 +144,9 @@ private[mcp] object Jobs:
         )
         .job(resume)(job => forSession(terret, Action.Resume, job.session)(session => replay(terret, session, job)))
         .job(exportLog, mark = false)(job => prepareExport(terret, job))
-        .job(cancel)(job => forSession(terret, Action.Cancel, job.session)(session => stop(terret, session.id, job)))
+        .job(cancel, mark = false)(job =>
+          forSession(terret, Action.Cancel, job.session)(session => stop(terret, session.id, job))
+        )
         .job(find)(job => prepareFind(tools, job))
         .job(call)(prepareCall(tools, _))
         .job(inspect, mark = false)(_ =>
@@ -161,7 +163,7 @@ private[mcp] object Jobs:
     )
 
   private[mcp] def withSessionCard[R](mcp: Mcp[R]): Either[NonEmptyChunk[AppBuildError], Mcp[R]] =
-    mcp.withApp(SessionCard.shed(open), SessionCard.document)
+    mcp.withApp(SessionCard.shed(open, cancel), SessionCard.document)
 
   private[mcp] def fallible[In, Out](endpoint: Endpoint[In, Nothing, Out]): Endpoint[In, JobFailure, Out] =
     endpoint.outErrors[JobFailure](

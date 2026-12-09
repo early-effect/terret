@@ -290,6 +290,50 @@ object SessionViewSpec extends ZIOSpecDefault:
         }
       }
     },
+    test("a shown session offers Cancel and the click names that session") {
+      framed(Offer.Unsupported) { (root, peer) =>
+        ZIO.scoped {
+          for
+            _      <- SessionView.mount(peer.view, root)
+            _      <- launch(peer.host)
+            _      <- painted(root, "cancel", "Cancel")
+            _      <- ZIO.succeed(press(root, "cancel"))
+            _      <- (ZIO.yieldNow *> peer.methods.get).repeatUntil(_.contains(Methods.CallTool))
+            calls  <- peer.calls.get
+            button <- ZIO.succeed(root.querySelector("#cancel").flatMap(_.getAttribute("data-session")))
+          yield
+            val sent = calls.collect { case (Methods.CallTool, params) => params }
+            assertTrue(
+              button.contains("s-1"),
+              sent.exists { params =>
+                params.get("name").contains(Json.Str("cancel")) &&
+                params.get("arguments").exists {
+                  case body: Json.Obj => body.get("session").contains(Json.Str("s-1"))
+                  case _              => false
+                }
+              },
+            )
+        }
+      }
+    },
+    test("an ended session hides Cancel") {
+      framed(Offer.Live) { (root, peer) =>
+        ZIO.scoped {
+          for
+            _     <- SessionView.mount(peer.view, root)
+            _     <- launch(peer.host)
+            first <- peer.reads.take
+            _     <- replyStatus(
+              peer.host,
+              first,
+              SessionStatus(opened.session, SessionPhase.Completed, closure = Some(CardClosure.Shutdown)),
+            )
+            _      <- painted(root, "session-note", "Closed.")
+            button <- ZIO.succeed(root.querySelector("#cancel"))
+          yield assertTrue(button.isEmpty)
+        }
+      }
+    },
     test("the host theme is copied onto the card root") {
       val context = HostContext(
         theme = Some(Theme.Dark),
@@ -312,7 +356,13 @@ object SessionViewSpec extends ZIOSpecDefault:
   private enum Offer:
     case Unsupported, Refused, Live
 
-  private final case class Peer(view: ViewPort, host: ViewPort, methods: Ref[Chunk[String]], reads: Queue[RequestId])
+  private final case class Peer(
+      view: ViewPort,
+      host: ViewPort,
+      methods: Ref[Chunk[String]],
+      calls: Ref[Chunk[(String, Json.Obj)]],
+      reads: Queue[RequestId],
+  )
 
   private def framed[E](
       offer: Offer,
@@ -324,8 +374,9 @@ object SessionViewSpec extends ZIOSpecDefault:
         ends <- ViewPort.pair
         (view, host) = ends
         methods <- Ref.make(Chunk.empty[String])
+        calls   <- Ref.make(Chunk.empty[(String, Json.Obj)])
         reads   <- Queue.unbounded[RequestId]
-        peer = Peer(view, host, methods, reads)
+        peer = Peer(view, host, methods, calls, reads)
         _      <- answer(peer, offer, context).forkScoped
         result <- use(root, peer)
       yield result
@@ -365,7 +416,7 @@ object SessionViewSpec extends ZIOSpecDefault:
           case Methods.ReadResource if params.get("uri").contains(Json.Str(SessionStates.uri)) =>
             peer.reads.offer(id).unit
           case _ => peer.host.send(Message.Error(Some(id), RpcError.methodNotFound(method)))
-        peer.methods.update(_ :+ method) *> response
+        peer.calls.update(_ :+ (method -> params)) *> peer.methods.update(_ :+ method) *> response
       case _ => ZIO.unit
     }
 
@@ -385,6 +436,13 @@ object SessionViewSpec extends ZIOSpecDefault:
 
   private def shown(root: Element, id: String, prefix: String): UIO[Unit] =
     (ZIO.yieldNow *> ZIO.succeed(text(root, id))).repeatUntil(_.exists(_.startsWith(prefix))).unit
+
+  private def press(root: Element, id: String): Unit =
+    root.querySelector(s"#$id").foreach {
+      case button: HTMLButtonElement => button.click()
+      case target                    =>
+        val _ = target.dispatchEvent(new Event("click"))
+    }
 
   private def parent: ZIO[Scope, Nothing, Element] =
     ZIO.acquireRelease(ZIO.succeed {
