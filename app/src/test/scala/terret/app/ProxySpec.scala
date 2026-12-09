@@ -72,22 +72,19 @@ object ProxySpec extends ZIOSpecDefault:
         )
       }
     },
-    test("an unknown name, a drive route, a missing credential, and a bad door key do not call upstream") {
+    test("an unknown name, a missing credential, and a bad door key do not call upstream") {
       ZIO.scoped {
         for
           dir      <- scratch
           calls    <- Ref.make(0)
           routes   <- proxy(dir, client(_ => calls.update(_ + 1).as(Response.json(reply))), row, None)
           unknown  <- post(routes, chat("missing"))
-          drive    <- post(routes, chat("drive/sol"))
           missing  <- post(routes, chat("sol"))
           rejected <- post(routes, chat("sol").withHeader("Authorization", "Bearer wrong-door-key"))
           count    <- calls.get
         yield assertTrue(
           count == 0,
           unknown.status == Status.NotFound,
-          drive.status == Status.NotFound,
-          drive.body.text.exists(_.contains("route_unavailable")),
           missing.status == Status.ServiceUnavailable,
           missing.body.text.exists(_.contains("credential openai")),
           rejected.status == Status.Unauthorized,

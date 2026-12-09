@@ -12,7 +12,6 @@ import terret.catalog.{
   MintFault,
   Provider,
   Resolution,
-  Route,
   Secret,
   ThinkerAuth,
 }
@@ -23,7 +22,7 @@ import zio.{Chunk, Exit, Scope, ZIO}
 
 import java.nio.charset.StandardCharsets.UTF_8
 
-/** OpenAI-compatible `/v1` for one alias. `drive` routes are refused here; they do not reach the upstream. */
+/** OpenAI-compatible `/v1` for one alias. A drive route sends the same model a different tool list. */
 object ProxyRoutes:
   private val MaxBody = 8 * 1024 * 1024
 
@@ -93,16 +92,18 @@ object ProxyRoutes:
               .foldZIO(
                 _ => ZIO.succeed(unavailable("model catalog is unreadable")),
                 {
-                  case Resolution.Found(Route.Proxy, row) =>
+                  case Resolution.Found(route, row) =>
                     field(fields, "messages") match
                       case None       => ZIO.succeed(invalid("messages is required"))
                       case Some(sent) =>
                         strategy.forward(row.strategy, sent).flatMap { forwarded =>
-                          val payload = Json.Obj(rewrite(fields, row.upstream.value, forwarded)).toJson
-                          exchange(http, mint, row, payload)
+                          DriveTools.attach(rewrite(fields, row.upstream.value, forwarded), route, row.worker) match
+                            case Left(DriveTools.Reject.ToolsNotArray) =>
+                              ZIO.succeed(invalid("tools must be an array"))
+                            case Right(rewritten) =>
+                              exchange(http, mint, row, Json.Obj(rewritten).toJson)
                         }
-                  case Resolution.Found(Route.Drive | Route.DriveRun, _) => ZIO.succeed(unknown("route_unavailable"))
-                  case Resolution.Unknown | Resolution.IllFormed         => ZIO.succeed(unknown("model_not_found"))
+                  case Resolution.Unknown | Resolution.IllFormed => ZIO.succeed(unknown("model_not_found"))
                 },
               )
           case _ => ZIO.succeed(invalid("model is required"))
