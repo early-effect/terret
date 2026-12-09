@@ -1,12 +1,8 @@
 package terret.catalog
 
-import zio.json.*
-import zio.{IO, Ref, Semaphore, UIO, ZIO}
+import zio.{durationLong, IO, Ref, Semaphore, UIO, ZIO}
 
-import java.io.IOException
-import java.nio.charset.StandardCharsets.UTF_8
 import java.time.Instant
-import java.util.concurrent.TimeUnit
 import scala.collection.immutable.VectorMap
 
 /** A bearer for one completion. `TimedOut` is the browser wait ending. */
@@ -15,10 +11,10 @@ enum MintFault:
 
 /** Runs an alias's auth plug.
   *
-  * A provider command inherits the process environment and its standard error, and its standard output is only
-  * `{"access_token","expires_in"}`. The Bedrock helper opens a browser from that environment when SSO is expired.
-  * `refresh` sets `GROK_AUTH_EXPIRED`, which that helper treats as a forced login. The completion waits up to the
-  * provider's timeout while the browser is open.
+  * A provider command is a [[TokenCommand]]. The process command inherits the process environment and its standard
+  * error, and its standard output is only `{"access_token","expires_in"}`. The Bedrock helper opens a browser from that
+  * environment when SSO is expired. `refresh` sets `GROK_AUTH_EXPIRED`, which that helper treats as a forced login. The
+  * completion waits up to the provider's timeout while the browser is open, then interrupts the command.
   *
   * {{{
   * mint.bearer(ThinkerAuth.Provider(AuthProviderName("bedrock-sso")), refresh = false)
@@ -32,21 +28,21 @@ object BearerMint:
   val Expired: String = "GROK_AUTH_EXPIRED"
 
   private val MarginSeconds = 300L
-  private val MaxOutput     = 256 * 1024
-  private val StopWait      = 1L
 
   def live(catalog: AliasCatalog): UIO[BearerMint] =
+    live(catalog, TokenCommand.process)
+
+  def live(catalog: AliasCatalog, command: TokenCommand): UIO[BearerMint] =
     for
       lock  <- Semaphore.make(1)
       cache <- Ref.make(VectorMap.empty[AuthProviderName, Cached])
-    yield Live(catalog, lock, cache)
+    yield Live(catalog, command, lock, cache)
 
   private final case class Cached(secret: Secret, until: Instant)
 
-  private final case class Minted(access_token: String, expires_in: Long) derives JsonCodec
-
   private final class Live(
       catalog: AliasCatalog,
+      command: TokenCommand,
       lock: Semaphore,
       cache: Ref[VectorMap[AuthProviderName, Cached]],
   ) extends BearerMint:
@@ -82,69 +78,12 @@ object BearerMint:
       }
 
     private def run(provider: AuthProvider, refresh: Boolean): IO[MintFault, (Secret, Long)] =
-      ZIO.scoped {
-        ZIO.acquireRelease(start(provider, refresh))(stop).flatMap { process =>
-          ZIO
-            .attemptBlockingInterrupt(finish(process, provider.timeoutSecs))
-            .refineOrDie(failed)
-            .flatMap(ZIO.fromEither)
-        }
-      }
-
-    private def finish(process: Process, timeoutSecs: Long): Either[MintFault, (Secret, Long)] =
-      val done = process.waitFor(timeoutSecs, TimeUnit.SECONDS)
-      if !done then
-        halt(process)
-        Left(MintFault.TimedOut)
-      else if process.exitValue() != 0 then Left(MintFault.Failed)
-      else readCapped(process).flatMap(decode)
-
-    private def start(provider: AuthProvider, refresh: Boolean): IO[MintFault, Process] =
-      ZIO
-        .attemptBlocking {
-          val builder = new ProcessBuilder((provider.command.value +: provider.args.toList)*)
-          builder.redirectError(ProcessBuilder.Redirect.INHERIT)
-          builder.redirectInput(ProcessBuilder.Redirect.INHERIT)
-          val env = builder.environment()
-          if refresh then env.put(Expired, "1") else env.remove(Expired)
-          builder.start()
-        }
-        .refineOrDie(failed)
-
-    private def stop(process: Process): UIO[Unit] =
-      ZIO.attemptBlocking {
-        halt(process)
-        process.waitFor(StopWait, TimeUnit.SECONDS)
-        ()
-      }.ignore
-
-    /** The helper may have spawned the browser login. Killing only the shell would leave that child running. */
-    private def halt(process: Process): Unit =
-      val handle = process.toHandle()
-      handle.descendants().forEach(child => child.destroyForcibly())
-      handle.destroyForcibly()
-
-    private def readCapped(process: Process): Either[MintFault, String] =
-      val bytes = process.getInputStream.readNBytes(MaxOutput + 1)
-      if bytes.length > MaxOutput then
-        halt(process)
-        Left(MintFault.Malformed)
-      else Right(new String(bytes, UTF_8))
-
-    private def decode(text: String): Either[MintFault, (Secret, Long)] =
-      text.trim.fromJson[Minted].left.map(_ => MintFault.Malformed).flatMap { minted =>
-        if minted.expires_in <= 0 then Left(MintFault.Malformed)
-        else
-          Secret.from(minted.access_token).left.map(_ => MintFault.Malformed).map(secret => (secret, minted.expires_in))
-      }
+      command.run(provider, refresh).timeoutFail(MintFault.TimedOut)(provider.timeoutSecs.seconds)
 
     private def cacheUntil(now: Instant, expiresIn: Long, cap: Option[Long]): Instant =
       val life = cap.fold(expiresIn)(math.min(expiresIn, _))
       val kept = life - MarginSeconds
       if kept <= 0 then now else now.plusSeconds(kept)
-
-    private val failed: PartialFunction[Throwable, MintFault] =
-      case _: IOException | _: SecurityException | _: InterruptedException => MintFault.Failed
   end Live
 
   private def fromCatalog(fault: CatalogFault): MintFault = fault match
