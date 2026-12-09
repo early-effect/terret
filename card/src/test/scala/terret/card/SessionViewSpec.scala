@@ -135,11 +135,11 @@ object SessionViewSpec extends ZIOSpecDefault:
       framed(Offer.Unsupported) { (root, peer) =>
         ZIO.scoped {
           for
-            _      <- SessionView.mount(peer.view, root)
+            _ <- SessionView.mount(peer.view, root)
             result = CallToolResult(Chunk.empty, Some(Json.Obj("nope" -> Json.Str("x"))))
-            _      <- peer.host.send(HostNotification.ToolResult(result).message)
-            _      <- painted(root, "session-reason", "The open result could not be read.")
-            state  <- ZIO.succeed(text(root, "session-state"))
+            _     <- peer.host.send(HostNotification.ToolResult(result).message)
+            _     <- painted(root, "session-reason", "The open result could not be read.")
+            state <- ZIO.succeed(text(root, "session-state"))
           yield assertTrue(state.contains("Failed"))
         }
       }
@@ -181,6 +181,31 @@ object SessionViewSpec extends ZIOSpecDefault:
             _     <- replyStatus(peer.host, first, SessionStatus(opened.session, SessionPhase.Opening))
             _     <- painted(root, "session-state", "Opening")
           yield assertTrue(true)
+        }
+      }
+    },
+    test("a running snapshot paints the workspace and the activity line") {
+      framed(Offer.Live) { (root, peer) =>
+        ZIO.scoped {
+          for
+            _     <- SessionView.mount(peer.view, root)
+            _     <- launch(peer.host)
+            first <- peer.reads.take
+            _     <- replyStatus(
+              peer.host,
+              first,
+              SessionStatus(
+                opened.session,
+                SessionPhase.Running,
+                runningSince = Some(1L),
+                workspace = Some("/checkout"),
+                activity = Some("writing the plan"),
+              ),
+            )
+            _         <- shown(root, "now", "writing the plan")
+            now       <- ZIO.succeed(text(root, "now"))
+            workspace <- ZIO.succeed(field(root, "workspace"))
+          yield assertTrue(now.contains("writing the plan"), workspace.contains("/checkout"))
         }
       }
     },
@@ -376,6 +401,9 @@ object SessionViewSpec extends ZIOSpecDefault:
 
   private def text(root: Element, id: String): Option[String] =
     root.querySelector(s"#$id").flatMap(_.textContent)
+
+  private def field(root: Element, name: String): Option[String] =
+    root.querySelector(s"[data-field='$name']").flatMap(_.textContent)
 
   private def obj[A: JsonEncoder](value: A): IO[JsonError, Json.Obj] =
     ZIO.fromEither(value.toJsonAST).mapError(JsonError.Message(_)).flatMap {

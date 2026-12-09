@@ -55,6 +55,7 @@ final class Terret private (
     worktreeLeases: WorktreeLeases,
     journalBound: JournalBound,
     closer: Ref[SessionId => UIO[Unit]],
+    activityLine: SubscriptionRef[Map[SessionId, String]],
 ):
   import Terret.{Held, Resident, Turn, TurnPhase}
 
@@ -242,6 +243,22 @@ final class Terret private (
 
   def sessionChanges: ZStream[Any, Nothing, Chunk[Session]] =
     sessions.changes.map(visibleSessions).changes.interruptWhen(stopped)
+
+  /** Stores the latest activity line for a session. The same line again does not publish. */
+  def rememberActivity(id: SessionId, line: String): UIO[Unit] =
+    ZIO
+      .unless(line.isEmpty) {
+        activityLine.update { rows =>
+          if rows.get(id).contains(line) then rows else rows.updated(id, line)
+        }
+      }
+      .unit
+
+  private[terret] def activityLines: UIO[Map[SessionId, String]] =
+    activityLine.get
+
+  private[terret] def activityChanges: ZStream[Any, Nothing, Map[SessionId, String]] =
+    activityLine.changes.interruptWhen(stopped)
 
   private def visibleSessions(rows: Map[SessionId, Resident]): Chunk[Session] =
     Chunk.fromIterator(rows.valuesIterator.map(_.session)).sortBy(_.id.value)
@@ -700,6 +717,7 @@ final class Terret private (
       }
       _ <- index.forget(workspace).mapError(_ => WorktreeError.RetirementFailed)
       _ <- sessions.update(_ -- owned.keys)
+      _ <- activityLine.update(_ -- owned.keys)
       _ <- ZIO.foreachDiscard(owned.values) {
         case Resident.Ready(held) => held.lifetime.close(Exit.unit)
         case Resident.Opening(_)  => ZIO.unit
@@ -836,6 +854,7 @@ object Terret:
       attaching <- Ref.make(Map.empty[SessionId, WaitingAttach])
       leases    <- WorktreeLeases.make
       closer    <- Ref.make[SessionId => UIO[Unit]](_ => ZIO.unit)
+      lines     <- SubscriptionRef.make(Map.empty[SessionId, String])
       service = Terret(
         harness,
         config,
@@ -855,6 +874,7 @@ object Terret:
         leases,
         journalBound,
         closer,
+        lines,
       )
       _ <- ZIO.addFinalizer(service.shutdown)
     yield service

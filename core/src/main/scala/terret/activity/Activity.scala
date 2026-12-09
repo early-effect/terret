@@ -80,6 +80,12 @@ object Activity:
       event.copy(call = event.call.copy(input = replaceOutput(event.call.input, delta)))
     }
 
+  /** Newest line a session card can show. Tool output and test lines are skipped. The text is the first non-empty line,
+    * clipped at 160 characters.
+    */
+  def line(notes: Chunk[ActivityNote]): Option[String] =
+    notes.reverseIterator.collectFirst(Function.unlift(candidate))
+
   def step(memory: ActivityMemory, event: Event): (ActivityMemory, Chunk[ActivityNote]) =
     event match
       case Event.ToolStarted(call)                             => started(memory, call)
@@ -153,8 +159,7 @@ object Activity:
       kind: String,
       text: String,
   ): (ActivityMemory, Chunk[ActivityNote]) =
-    val clipped = if text.length <= 160 then text else text.take(160)
-    (memory, Chunk(ActivityNote(ActivityKind.Message, None, Some(kind), Some(kind), clipped)))
+    (memory, Chunk(ActivityNote(ActivityKind.Message, None, Some(kind), Some(kind), clip(text))))
 
   private def message(memory: ActivityMemory, text: String): (ActivityMemory, Chunk[ActivityNote]) =
     val (delta, stored) = prose(memory.message, text)
@@ -166,6 +171,20 @@ object Activity:
     val (delta, stored) = prose(memory.plan, text)
     if delta.isEmpty then (memory, Chunk.empty)
     else (memory.copy(plan = stored), Chunk(ActivityNote(ActivityKind.Plan, None, None, None, delta)))
+
+  private def candidate(note: ActivityNote): Option[String] =
+    note.kind match
+      case ActivityKind.Output | ActivityKind.TestLine => None
+      case ActivityKind.ToolStarted | ActivityKind.ToolFinished | ActivityKind.Plan | ActivityKind.Message |
+          ActivityKind.Refused =>
+        val text = firstLine(note.text)
+        Option.when(text.nonEmpty)(clip(text))
+
+  private def firstLine(text: String): String =
+    text.split("\n", -1).iterator.map(_.trim).find(_.nonEmpty).getOrElse("")
+
+  private def clip(text: String): String =
+    if text.length <= 160 then text else text.take(160)
 
   /** A longer frame that starts with the stored output contributes the suffix. An equal frame contributes nothing. */
   private def change(previous: String, current: String): (String, String) =

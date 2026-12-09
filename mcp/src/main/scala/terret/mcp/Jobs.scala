@@ -423,7 +423,6 @@ private[mcp] object Jobs:
             permissions = session.effective.allow,
           ),
           terret.resumeAuthorized(id, session).mapError(resumeFailure),
-          exposeWorkspace = true,
         )
       case None =>
         workspaceOf(job.workspace).map { workspace =>
@@ -435,7 +434,7 @@ private[mcp] object Jobs:
             permissions = allow,
           )
           val run = terret.open(workspace, Ceiling(allow), job.model, worktree = job.worktree.map(asked))
-          openPrepared(request, run.mapError(JobFailure.from), exposeWorkspace = job.worktree.nonEmpty)
+          openPrepared(request, run.mapError(JobFailure.from))
         }
 
   private def resumeFailure(error: TerretError): JobFailure =
@@ -446,7 +445,6 @@ private[mcp] object Jobs:
   private def openPrepared(
       request: StepUpRequest,
       run: IO[JobFailure, Session],
-      exposeWorkspace: Boolean,
   ): Prepared[Opened] =
     Prepared(
       request,
@@ -457,7 +455,7 @@ private[mcp] object Jobs:
           named(session.dropped),
           WireState.from(session.state),
           session.model.map(_.value),
-          Option.when(exposeWorkspace)(session.workspace.path.toString),
+          Some(session.workspace.path.toString),
         )
       },
       opened => SessionId.from(opened.session).toOption,

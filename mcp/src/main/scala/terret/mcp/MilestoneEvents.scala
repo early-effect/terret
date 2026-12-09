@@ -35,14 +35,18 @@ object MilestoneEvents:
     val kinds   = filter.kinds.isEmpty || filter.kinds.contains(data.kind)
     session && kinds
 
-  def attach(gate: MilestoneGate): ZIO[Milestones & Events.Env & Scope, Nothing, Publisher] =
-    Publisher.make.flatMap(publisher => gate.bind(publisher).as(publisher))
+  def attach(
+      gate: MilestoneGate,
+      remember: (SessionId, String) => UIO[Unit] = (_, _) => ZIO.unit,
+  ): ZIO[Milestones & Events.Env & Scope, Nothing, Publisher] =
+    Publisher.make(remember).flatMap(publisher => gate.bind(publisher).as(publisher))
 
   final class Publisher private (
       private val queue: Queue[Work],
       private val seen: Ref[Set[String]],
       private val epochs: Ref[Map[SessionId, Long]],
       private val activity: Ref[Map[SessionId, ActivityMemory]],
+      private val remember: (SessionId, String) => UIO[Unit],
   ) extends MilestoneSink:
     def started(id: SessionId, cursor: Option[Long], epoch: Long): UIO[Unit] =
       queue.offer(Work.Started(id, cursor, epoch)).unit
@@ -69,13 +73,15 @@ object MilestoneEvents:
     case Flush(done: Promise[Nothing, Unit])
 
   object Publisher:
-    def make: ZIO[Milestones & Events.Env & Scope, Nothing, Publisher] =
+    def make(
+        remember: (SessionId, String) => UIO[Unit]
+    ): ZIO[Milestones & Events.Env & Scope, Nothing, Publisher] =
       for
         queue    <- Queue.unbounded[Work]
         seen     <- Ref.make(Set.empty[String])
         epochs   <- Ref.make(Map.empty[SessionId, Long])
         activity <- Ref.make(Map.empty[SessionId, ActivityMemory])
-        publisher = Publisher(queue, seen, epochs, activity)
+        publisher = Publisher(queue, seen, epochs, activity, remember)
         _ <- drain(publisher).forever.forkScoped
       yield publisher
 
@@ -116,9 +122,11 @@ object MilestoneEvents:
         }
         .flatMap { notes =>
           val placed = Activity.place(entry.index, entry.turn, entry.at, notes)
-          ZIO.foreachDiscard(placed.zipWithIndex) { (event, nth) =>
-            emitActivity(id, s"${id.value}:act:${entry.index}:$nth", event, Some(entry.index))
-          }
+          val line   = Activity.line(notes).map(Redact.text)
+          ZIO.foreachDiscard(line)(text => publisher.remember(id, text)) *>
+            ZIO.foreachDiscard(placed.zipWithIndex) { (event, nth) =>
+              emitActivity(id, s"${id.value}:act:${entry.index}:$nth", event, Some(entry.index))
+            }
         }
 
     private def emit(

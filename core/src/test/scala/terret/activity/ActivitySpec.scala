@@ -68,6 +68,25 @@ object ActivitySpec extends ZIOSpecDefault:
         more.map(_.text) == Chunk("hello"),
       )
     },
+    test("the card line keeps a tool start, a plan step, or the first message line") {
+      val started                  = Event.ToolStarted(ToolCall(id, name, Json.Str("body")))
+      val (afterStart, startNotes) = Activity.step(ActivityMemory.empty, started)
+      val (_, bodyNotes)           = Activity.step(afterStart, updated("tests passed: 1\nnoise"))
+      val (_, planNotes)           = Activity.step(
+        ActivityMemory.empty,
+        Event.Plan(Chunk(PlanStep("writing the plan\nsecond"))),
+      )
+      val (_, messageNotes) = Activity.step(ActivityMemory.empty, Event.Assistant("hello\nthere"))
+      val (_, longNotes)    = Activity.step(ActivityMemory.empty, Event.Assistant("x" * 200))
+      assertTrue(
+        Activity.line(startNotes) == Some("bash"),
+        Activity.line(bodyNotes).isEmpty,
+        Activity.line(planNotes) == Some("writing the plan"),
+        Activity.line(messageNotes) == Some("hello"),
+        Activity.line(longNotes) == Some("x" * 160),
+        Activity.line(Chunk.empty).isEmpty,
+      )
+    },
     test("a tool start hangs under the turn, and a later update sends only the suffix") {
       val when                      = Instant.parse("2026-11-21T15:04:05Z")
       val started                   = Event.ToolStarted(ToolCall(id, name, Json.Str("body")))

@@ -480,7 +480,7 @@ object McpJobsSpec extends ZIOSpecDefault:
     },
     test("an omitted model does not read the catalog") {
       catalogued(Script.echo, stubbed[ModelCatalog]) { host =>
-        host.open.map(opened => assertTrue(opened.model.isEmpty))
+        host.open.map(opened => assertTrue(opened.model.isEmpty, opened.workspace == Some("/work")))
       }
     },
     test("an unknown model names itself and lists the known keys") {

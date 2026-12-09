@@ -108,7 +108,7 @@ object Process:
     for
       publisher <- ZIO.scopeWith(_.forkWith(ExecutionStrategy.Sequential))
       app       <- assemble(config, harness, gate, github)
-      env       <- publisher.extend(publish(app.served, gate, config))
+      env       <- publisher.extend(publish(app.served, app.terret, gate, config))
     yield Running(app, env)
 
   private def withIngress[A](app: Running)(ingress: ZIO[Gate & Scope, ProcessError, A]): ZIO[Scope, ProcessError, A] =
@@ -323,6 +323,7 @@ object Process:
 
   private def publish(
       served: Served,
+      terret: Terret,
       gate: MilestoneGate,
       config: ProcessConfig,
   ): ZIO[Scope, ProcessError, ZEnvironment[Gate]] =
@@ -353,7 +354,7 @@ object Process:
         case error: PasskeyStoreError => ProcessError.PasskeyStore(error)
         case error: Config.Error      => ProcessError.Config(error)
       }
-      _ <- (MilestoneEvents.attach(gate) *>
+      _ <- (MilestoneEvents.attach(gate, (id, line) => terret.rememberActivity(id, line)) *>
         served.publishCards.forkScoped *>
         Events.maintained *>
         EventKeep.renewed(config.events.default, EventKeep.pace(config.events.floor)))

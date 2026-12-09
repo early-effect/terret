@@ -8,7 +8,7 @@ import heddle.mcp.protocol.{Resource, ResourceContents}
 import terret.Terret
 import terret.card.{CardClosure, SessionStates, SessionStatus}
 import terret.event.TurnOutcome
-import terret.session.{Session, SessionClosure, SessionState}
+import terret.session.{Session, SessionClosure, SessionId, SessionState}
 import zio.{Chunk, IO, UIO, ZIO}
 import zio.json.*
 
@@ -43,8 +43,8 @@ object SessionCard:
 
   private[mcp] def states(terret: Terret, identity: Option[Identity]): ServedResource[Any] =
     val resource = Resource(SessionStates.uri, "Terret session states", mimeType = Some(SessionStates.mimeType))
-    val read     = terret.list.map { sessions =>
-      Chunk(ResourceContents.Text(resource.uri, resource.mimeType, snapshot(sessions).toJson, None))
+    val read     = terret.list.zipWith(terret.activityLines) { (sessions, lines) =>
+      Chunk(ResourceContents.Text(resource.uri, resource.mimeType, snapshot(sessions, lines).toJson, None))
     }
     ServedResource(resource, read).authorize { (request, _) =>
       ZIO.fail(denied).unless(identity.exists(i => request.owner.contains(i.owner))).unit
@@ -52,10 +52,14 @@ object SessionCard:
 
   private[mcp] def publish(terret: Terret, mcp: Mcp[?], identity: Option[Identity]): UIO[Unit] =
     ZIO.foreachDiscard(identity) { i =>
-      terret.sessionChanges.map(snapshot).changes.runForeach(_ => mcp.resourceUpdated(i.owner, SessionStates.uri))
+      terret.sessionChanges
+        .zipLatest(terret.activityChanges)
+        .map((sessions, lines) => snapshot(sessions, lines))
+        .changes
+        .runForeach(_ => mcp.resourceUpdated(i.owner, SessionStates.uri))
     }
 
-  private def snapshot(sessions: Chunk[Session]): SessionStates =
+  private def snapshot(sessions: Chunk[Session], lines: Map[SessionId, String]): SessionStates =
     SessionStates(sessions.map { session =>
       val reason = session.state match
         case SessionState.Settled(outcome)                                   => TurnOutcome.detail(outcome)
@@ -70,6 +74,8 @@ object SessionCard:
           case SessionClosure.Revoked  => CardClosure.Revoked
         },
         session.runningSince,
+        Some(session.workspace.path.toString),
+        lines.get(session.id),
       )
     })
 

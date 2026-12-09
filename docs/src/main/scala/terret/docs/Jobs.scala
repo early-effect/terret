@@ -124,7 +124,7 @@ checkout root, `fix/sandbox` in the `terret` repository opens `/srv/terret-workt
 - Hosted Git disables hooks and fsmonitor and ignores system and global Git configuration. It
   refuses repository filters, includes, and worktree redirects. The session's Git writes stay
   within the linked-worktree grant on the [Ceiling](ceiling.html) page.
-- A worktree open or indexed resume reports the selected path in `workspace`.
+- Every open reports the selected path in `workspace`.
 
 ### Removal
 

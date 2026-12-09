@@ -57,7 +57,7 @@ object SessionView extends ZIOAppDefault:
                   .decode(open, result)
                   .fold(failure => LaunchRead.Failed(callReason(failure)), LaunchRead.Opened(_))
                   .flatMap {
-                    case LaunchRead.Opened(card)       => known.set(LaunchRead.Opened(card)) *> opened.succeed(card).unit
+                    case LaunchRead.Opened(card) => known.set(LaunchRead.Opened(card)) *> opened.succeed(card).unit
                     case failed @ LaunchRead.Failed(_) => known.set(failed)
                     case LaunchRead.Unseen             => ZIO.unit
                   }
@@ -138,6 +138,8 @@ object SessionView extends ZIOAppDefault:
         face: SessionFace,
         reason: Option[String],
         runningSince: Option[Long],
+        workspace: Option[String],
+        activity: Option[String],
     )
 
   /** What the tool result itself said. `Unseen` means no result has arrived, so the run still decides. */
@@ -165,15 +167,22 @@ object SessionView extends ZIOAppDefault:
       case LaunchRead.Unseen         => None
 
   private def shown(launched: CardOpened): CardBody =
-    CardBody.Shown(launched, SessionFace.read(phase(launched.state), None), None, None)
+    CardBody.Shown(launched, SessionFace.read(phase(launched.state), None), None, None, launched.workspace, None)
 
   /** A completed read that omits the launch session is absence. It is not the launch result again. */
   private def afterRead(launched: CardOpened, status: Option[SessionStatus]): CardBody =
     status match
       case None =>
-        CardBody.Shown(launched, SessionFace.absent, None, None)
+        CardBody.Shown(launched, SessionFace.absent, None, None, launched.workspace, None)
       case Some(found) =>
-        CardBody.Shown(launched, SessionFace.of(found), found.reason, found.runningSince)
+        CardBody.Shown(
+          launched,
+          SessionFace.of(found),
+          found.reason,
+          found.runningSince,
+          found.workspace.orElse(launched.workspace),
+          found.activity,
+        )
 
   private def paint(root: Element, liveness: Element, painted: (CardBody, Option[CardOpened])): Option[CardOpened] =
     val (body, launched) = painted
@@ -192,19 +201,20 @@ object SessionView extends ZIOAppDefault:
         card.setAttribute("data-state", name.toLowerCase)
         pill(card, name.toLowerCase, name)
         line(card, "session-reason", reason)
-      case CardBody.Shown(launchedCard, face, reason, since) =>
+      case CardBody.Shown(launchedCard, face, reason, since, workspace, activity) =>
         val words = SessionFace.label(face)
         card.setAttribute("data-state", words.key)
         pill(card, words.key, words.pill)
         words.note.foreach(text => line(card, "session-note", text))
         reason.foreach(text => line(card, "session-reason", text))
-        facts(card, launchedCard)
+        facts(card, launchedCard, workspace)
         chips(card, "grants", launchedCard.effective)
         chips(card, "dropped", launchedCard.dropped)
         if face == SessionFace.Running then
           val row = document.createElement(HtmlTag.p)
           row.setAttribute("id", "now")
-          row.textContent = Some(since.fold("Running")(at => s"Running ${elapsed(at)}"))
+          val current = activity.filter(_.nonEmpty).getOrElse(since.fold("Running")(at => s"Running ${elapsed(at)}"))
+          row.textContent = Some(current)
           val _ = card.appendChild(row)
     val _ = root.appendChild(card)
     if liveness.parentNode.isEmpty then
@@ -257,11 +267,11 @@ object SessionView extends ZIOAppDefault:
     node.textContent = Some(text)
     val _ = card.appendChild(node)
 
-  private def facts(card: Element, opened: CardOpened): Unit =
+  private def facts(card: Element, opened: CardOpened, workspace: Option[String]): Unit =
     val list = document.createElement(HtmlTag.dl)
     field(list, "session", opened.session)
     field(list, "model", opened.model.getOrElse(""))
-    field(list, "workspace", opened.workspace.getOrElse(""))
+    field(list, "workspace", workspace.getOrElse(""))
     val _ = card.appendChild(list)
 
   private def field(list: Element, name: String, value: String): Unit =

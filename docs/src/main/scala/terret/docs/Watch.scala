@@ -212,7 +212,8 @@ polling. The [Security](security.html) page covers passkey assertions and resour
 A host that advertises `experimental.serverResources.subscribe` can relay `resources/subscribe`
 for `terret://session-states`. It must have a session-capable MCP connection and forward
 `notifications/resources/updated`. The card reads once after subscribing, then after matching
-notifications, and updates only the launch session's phase. Unsupported hosts and rejected
+notifications, and updates the launch session's phase, its workspace, and, while it is running, the latest
+activity line. Unsupported hosts and rejected
 subscriptions keep the initial result and show `not live`.
 
 The view attempts to unsubscribe on teardown. Heddle releases membership on disconnect, and a

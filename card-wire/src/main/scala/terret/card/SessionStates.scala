@@ -15,6 +15,8 @@ final case class SessionStatus(
     reason: Option[String] = None,
     closure: Option[CardClosure] = None,
     runningSince: Option[Long] = None,
+    workspace: Option[String] = None,
+    activity: Option[String] = None,
 ) derives JsonCodec
 
 final case class SessionStates(sessions: Chunk[SessionStatus]) derives JsonCodec

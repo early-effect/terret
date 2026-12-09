@@ -10,10 +10,10 @@ import heddle.sse.SseCodec
 import terret.Terret
 import terret.card.{SessionPhase, SessionStates}
 import terret.config.TerretConfig
-import terret.event.{Event, TurnOutcome}
+import terret.event.{CallId, Event, PlanStep, ToolCall, ToolName, TurnOutcome}
 import terret.hooks.Hooks
 import terret.memory.{InMemory, Script}
-import terret.milestone.Milestones
+import terret.milestone.{MilestoneGate, Milestones}
 import terret.prompt.Prompt
 import terret.workspace.Workspace
 import zio.*
@@ -60,6 +60,42 @@ object SessionStatesSpec extends ZIOSpecDefault:
             key    <- ZIO.fromOption(EventsKey.from(secret))
             served <- ZIO.fromEither(TerretMcp.served(terret, "test", key = Some(key)))
             result <- exercise(terret, served, finish).provideSome[Scope](
+              served.mcp.eventsLayer,
+              WebhookTransport.unavailable,
+              Milestones.live,
+              ChallengeStore.memory,
+              WebAuthnVerifier.notConfigured,
+            )
+          yield result
+        }
+      },
+      test("a journal note updates the activity line and sends a resource update") {
+        ZIO.scoped {
+          for
+            plan   <- Promise.make[Nothing, Unit]
+            output <- Promise.make[Nothing, Unit]
+            tool   <- Promise.make[Nothing, Unit]
+            finish <- Promise.make[Nothing, Unit]
+            script = Script((_, _) =>
+              ZStream.execute(plan.await) ++
+                ZStream(Event.Plan(Chunk(PlanStep("writing the plan\nsecond")))) ++
+                ZStream.execute(output.await) ++
+                ZStream(
+                  Event.ToolUpdated(
+                    ToolCall(CallId("c1"), ToolName("bash"), Json.Obj("stdout" -> Json.Str("tests passed: 1\n")))
+                  )
+                ) ++
+                ZStream.execute(tool.await) ++
+                ZStream(Event.ToolStarted(ToolCall(CallId("c2"), ToolName("read_file"), Json.Obj()))) ++
+                ZStream.execute(finish.await) ++
+                ZStream(Event.TurnFinished(TurnOutcome.Completed))
+            )
+            gate   <- MilestoneGate.make
+            memory <- InMemory.make(script)
+            terret <- Terret.make(memory, TerretConfig.closed, Hooks.identity, gate)
+            key    <- ZIO.fromOption(EventsKey.from(secret))
+            served <- ZIO.fromEither(TerretMcp.served(terret, "test", key = Some(key)))
+            result <- activity(terret, served, gate, plan, output, tool, finish).provideSome[Scope](
               served.mcp.eventsLayer,
               WebhookTransport.unavailable,
               Milestones.live,
@@ -122,6 +158,75 @@ object SessionStatesSpec extends ZIOSpecDefault:
       second.exists(_.method == Notifications.ToolsListChanged),
     )
 
+  private def activity(
+      terret: Terret,
+      served: Served,
+      gate: MilestoneGate,
+      plan: Promise[Nothing, Unit],
+      output: Promise[Nothing, Unit],
+      tool: Promise[Nothing, Unit],
+      finish: Promise[Nothing, Unit],
+  ) =
+    val initialize = ClientRequest.Initialize(ProtocolVersion.Legacy, Json.Obj(), Some(Implementation("host", "1")))
+    def route(req: Request)                      = served.routes(req).merge
+    def row(snapshot: SessionStates, id: String) = snapshot.sessions.find(_.session == id)
+    def until(inbox: Queue[String], sid: String)(ready: SessionStates => Boolean) =
+      def pull(note: String) =
+        route(post(read, Some(secret), Some(sid))).flatMap(states).map(snapshot => (note, snapshot))
+      inbox.take.flatMap { note =>
+        pull(note).flatMap { current =>
+          ZIO.iterate(current)((_, snapshot) => !ready(snapshot)) { _ =>
+            inbox.take.flatMap(pull)
+          }
+        }
+      }
+    for
+      response  <- route(post(initialize, Some(secret)))
+      sid       <- ZIO.fromOption(response.header(Http.SessionHeader))
+      _         <- route(post(subscribe, Some(secret), Some(sid))).flatMap(result)
+      first     <- route(listen(sid))
+      inbox     <- Queue.unbounded[String]
+      reader    <- notifications(first, inbox).forkScoped
+      _         <- ZIO.yieldNow *> served.mcp.listeners(sid).repeatUntil(_ == 1)
+      publisher <- MilestoneEvents.attach(gate, (id, line) => terret.rememberActivity(id, line))
+      _         <- served.publishCards.forkScoped
+      workspace <- ZIO.fromEither(Workspace.from("/work"))
+      session   <- terret.open(workspace)
+      path = session.workspace.path.toString
+      _ <- terret.start(session.id, Prompt("go"))
+      _ <- until(inbox, sid) { snapshot =>
+        row(snapshot, session.id.value).exists { found =>
+          found.phase == SessionPhase.Running && found.workspace.contains(path) && found.activity.isEmpty
+        }
+      }
+      _     <- plan.succeed(())
+      noted <- until(inbox, sid)(snapshot =>
+        row(snapshot, session.id.value).exists(_.activity.contains("writing the plan"))
+      )
+      _ <- output.succeed(())
+      _ <- terret
+        .page(session.id, None)
+        .repeatUntil(_.events.exists(_.event match
+          case _: Event.ToolUpdated => true
+          case _                    => false))
+      _       <- publisher.settled
+      held    <- route(post(read, Some(secret), Some(sid))).flatMap(states)
+      _       <- tool.succeed(())
+      started <- until(inbox, sid)(snapshot => row(snapshot, session.id.value).exists(_.activity.contains("read_file")))
+      _       <- finish.succeed(())
+      _       <- reader.interrupt
+    yield assertTrue(
+      noted._1 == Notifications.ResourceUpdated,
+      row(noted._2, session.id.value).exists(found =>
+        found.workspace.contains(path) && found.activity.contains("writing the plan")
+      ),
+      row(held, session.id.value).exists(_.activity.contains("writing the plan")),
+      started._1 == Notifications.ResourceUpdated,
+      row(started._2, session.id.value).exists(found =>
+        found.workspace.contains(path) && found.activity.contains("read_file")
+      ),
+    )
+
   private def exercise(terret: Terret, served: Served, finish: Promise[Nothing, Unit]) =
     val initialize = ClientRequest.Initialize(ProtocolVersion.Legacy, Json.Obj(), Some(Implementation("host", "1")))
     def route(req: Request) = served.routes(req).merge
@@ -166,10 +271,16 @@ object SessionStatesSpec extends ZIOSpecDefault:
       refused.status == Status.Forbidden,
       member.isInstanceOf[Message.Result],
       List(initial, running, ended, updated).forall(_ == Notifications.ResourceUpdated),
-      active.sessions.map(row => (row.session, row.phase, row.runningSince.nonEmpty, row.closure)) ==
-        Chunk((session.id.value, SessionPhase.Running, true, None)),
-      complete.sessions.map(row => (row.session, row.phase, row.runningSince, row.closure, row.reason)) ==
-        Chunk((session.id.value, SessionPhase.Completed, None, None, None)),
+      active.sessions.map(row =>
+        (row.session, row.phase, row.runningSince.nonEmpty, row.closure, row.workspace, row.activity)
+      ) ==
+        Chunk((session.id.value, SessionPhase.Running, true, None, Some(session.workspace.path.toString), None)),
+      complete.sessions.map(row =>
+        (row.session, row.phase, row.runningSince, row.closure, row.reason, row.workspace, row.activity)
+      ) ==
+        Chunk(
+          (session.id.value, SessionPhase.Completed, None, None, None, Some(session.workspace.path.toString), None)
+        ),
       remaining == 0,
       sentinel == Notifications.ToolsListChanged,
       renewed.isInstanceOf[Message.Result],
