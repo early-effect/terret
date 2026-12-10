@@ -108,6 +108,12 @@ object Client extends ZIOAppDefault:
     val needle = typed.trim.toLowerCase
     needle.isEmpty || suggestion.toLowerCase.contains(needle)
 
+  /** Anthropic Messages ids stay in the list. The catalog cannot store that route, so Save is not offered. */
+  def aliasable(id: String): Boolean =
+    val text = id.trim
+    text.nonEmpty && !text.startsWith("us.anthropic.") && !text.startsWith("anthropic.") &&
+    !text.startsWith("eu.anthropic.") && !text.startsWith("global.anthropic.")
+
   /** `current` with one query key set, or removed when `raw` is empty. The path is unchanged. */
   def queryHref(current: String, key: String, raw: String): Option[String] =
     Option.when(URL.canParse(current)) {
@@ -270,6 +276,12 @@ object Client extends ZIOAppDefault:
                 source => connect(source, "#mcp-approvals")
               }
               // Scroll does not bubble, and #feed stays the node the patch replaces.
+              listen(document, "focusin") { event =>
+                event.target match
+                  case Some(input: HTMLInputElement) if input.getAttribute("data-combo-input").nonEmpty =>
+                    filterCombo(input)
+                  case _ => ()
+              }
               listen(document, "input") { event =>
                 event.target match
                   case Some(input: HTMLInputElement) if input.getAttribute("data-combo-input").nonEmpty =>
@@ -278,6 +290,8 @@ object Client extends ZIOAppDefault:
                       val name = input.value.trim
                       document.querySelector("[data-control='save-alias']").foreach { button =>
                         button.textContent = Some(if name.isEmpty then "Save alias" else s"Save $name")
+                        if aliasable(name) || name.isEmpty then button.removeAttribute("hidden")
+                        else button.setAttribute("hidden", "")
                       }
                   case _ => ()
               }

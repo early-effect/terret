@@ -63,7 +63,15 @@ object WatchPreview extends ZIOAppDefault:
       routes = Ingress.tunnel(
         Routes.empty,
         HttpStepUp.watch(
-          WatchRoutes.routes(terret, streams, steer, csrf, aliases = aliases),
+          WatchRoutes.routes(
+            terret,
+            streams,
+            steer,
+            csrf,
+            aliases = aliases,
+            aws = expired,
+            bedrockConfig = ZIO.succeed(FixtureConfig),
+          ),
           policy,
           Set(origin.value),
         ),
@@ -77,6 +85,20 @@ object WatchPreview extends ZIOAppDefault:
       _ <- Console.printLine(s"http://127.0.0.1:$port/watch")
       _ <- ZIO.never
     yield ()
+
+  private val FixtureConfig =
+    """[profile us-dev]
+      |sso_session = us
+      |sso_role_name = DefaultDevEngineeringAccess
+      |region = us
+      |[profile other]
+      |sso_role_name = OtherRole
+      |region = us-west-2
+      |""".stripMargin
+
+  private val expired: ModelDiscovery.AwsRun = new:
+    def run(argv: List[String])   = ZIO.fail("aws login expired")
+    def login(argv: List[String]) = ZIO.unit
 
   private def scratch =
     ZIO

@@ -21,7 +21,8 @@ sequenceDiagram
   Terret->>Host: tool result
 ```
 
-It runs on a separate listener at `127.0.0.1:8081` by default. Enable native passkey login, GitHub
+It runs on a separate listener at `127.0.0.1:8081` by default. `./histos run app` prints
+`http://127.0.0.1:<port>/watch` when that listener binds. Enable native passkey login, GitHub
 OAuth, Cloudflare Access, or any combination. With zero providers, the watch listener stays closed.
 `/mcp` on both HTTP listeners requires `x-terret-key`. The local listener and stdio offer no watch UI.
 
@@ -62,7 +63,8 @@ keys.
 | `row` | unset | The row the page scrolls to. |
 | `view` | `sessions` | `sessions`, `models`, or `account`. Sessions is the feed. Models is the alias editor. Account is passkeys and sign out. |
 | `source` | `xai` | On the models view: `xai`, `bedrock`, or `other`. |
-| `region` | unset | Bedrock region. One token, no spaces. Absent uses a stored region, or `us-east-1`. |
+| `region` | unset | Bedrock region, such as `us-west-2`. One token, no spaces. A partition such as `us` is refused. Absent uses a region from that role's allowlist, then the profile's region. |
+| `profile` | unset | An SSO profile from `~/.aws/config`. One token, no spaces, and not a leading dash. Absent uses `DSH_BEDROCK_PROFILE`, then `AWS_PROFILE`, then `us-dev`, when that name is an SSO profile. |
 | `host` | unset | The host named for any other OpenAI-compatible server. |
 
 A row's details control is a GET link that adds or removes that id in `open`. Child rows stay
@@ -251,9 +253,9 @@ origins, no browser permissions, and a script pinned by the published hash.
     section("Models")(
       md"""
 `GET /watch?view=models` is the alias editor. `GET /watch` is the session list and does not include that form.
-`POST /watch/models` saves one alias. The model, worker, region, and host controls are combos: typing filters the suggestions, and a value that is not suggested is posted when the same parser accepts it.
-xAI lists `GET https://api.x.ai/v1/models` with a key already stored for an xAI alias. Bedrock lists `aws bedrock list-inference-profiles` for the chosen region and saves `https://bedrock-mantle.<region>.api.aws/openai/v1` against a stored Bedrock token provider. Any other OpenAI-compatible host is named in `host`, then listed at `GET <base>/models`. A loopback host is `http`. Any other host is `https`. A 401 uses a secret or env already stored for that base. The alias name is the model id when that id is one segment.
-`POST /watch/models/delete` deletes one alias and leaves the credential it named. Both are
+`POST /watch/models` saves one alias. The profile, model, worker, region, and host controls are combos: focusing the field opens the list, typing filters the suggestions, and a value that is not suggested is posted when the same parser accepts it.
+xAI lists `GET https://api.x.ai/v1/models` with a key already stored for an xAI alias. Bedrock lists the models one SSO profile may invoke in one region. The list is the role allowlist intersected with the inference-profile catalog. `POST /watch/models/login` is Sign in or Refresh session. `openai.*` saves the mantle OpenAI base. `us.xai.*` and `us.amazon.*` save the runtime OpenAI base. An Anthropic Messages id is listed and is not saved. Any other OpenAI-compatible host is named in `host`, then listed at `GET <base>/models`. A loopback host is `http`. Any other host is `https`. A 401 uses a secret or env already stored for that base. The alias name is the model id when that id is one segment.
+`POST /watch/models/delete` deletes one alias and leaves the credential it named. The login post is the same class of form. All three are
 form posts. They use the same CSRF token as the other watch forms, and they do not ask for a
 passkey. The page lists `sol`, `drive/sol`, and `drive/run/sol` for an alias named `sol`. It
 shows whether a secret is saved. It does not echo the secret.

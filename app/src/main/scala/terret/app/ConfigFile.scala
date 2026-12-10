@@ -38,7 +38,11 @@ object ConfigFile:
     "events.cap",
   ).map(name => s"terret.$name" -> "expected a duration value")
 
-  final case class Loaded(process: ProcessConfig, service: ServiceConfig)
+  final case class Loaded(
+      process: ProcessConfig,
+      service: ServiceConfig,
+      tunnel: Option[CloudflareRun] = None,
+  )
 
   enum Source:
     case Default(location: Path)
@@ -87,7 +91,9 @@ object ConfigFile:
         val chained = env.orElse(provider)
         val checked = file.fold(ZIO.unit)(parsed => check(chosen.path, parsed))
         checked.mapError(fail) *>
-          readProcess(chained, home).zipWith(readService(chained))(Loaded(_, _))
+          readProcess(chained, home).zip(readService(chained)).flatMap { (process, service) =>
+            readTunnel(chained).map(tunnel => Loaded(process, service, tunnel))
+          }
       }
     }
 
@@ -251,6 +257,16 @@ object ConfigFile:
       .withConfigProvider(provider)
       .mapError(error => AppFailure.Service(ServiceError.Config(error)))
       .flatMap(raw => ZIO.fromEither(ServiceConfig.load(raw)).mapError(AppFailure.Service(_)))
+
+  private def readTunnel(provider: ConfigProvider): ZIO[Any, AppFailure, Option[CloudflareRun]] =
+    ZIO
+      .config(CloudflareRun.settings)
+      .withConfigProvider(provider)
+      .mapError(error => AppFailure.Process(ProcessError.Config(error)))
+      .flatMap {
+        case Left(message) => ZIO.fail(AppFailure.Process(ProcessError.Tunnel(message)))
+        case Right(tunnel) => ZIO.succeed(tunnel)
+      }
 
   private def homeDirectory: Path =
     val raw = java.lang.System.getProperty("user.home", "")

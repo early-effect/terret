@@ -150,7 +150,7 @@ object SiteSpec extends ZIOSpecDefault:
                 ) && assertTrue(
                   config.contains("~/.config/terret/terret.conf"),
                   config.contains("TERRET_CONFIG"),
-                  config.contains("launchctl kickstart"),
+                  config.contains("http://127.0.0.1:8081/watch"),
                   config.contains("floor = \"1 minute\""),
                 ) && assertTrue(
                   config.contains("key.file"),

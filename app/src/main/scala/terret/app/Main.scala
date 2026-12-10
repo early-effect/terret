@@ -34,7 +34,7 @@ object Main extends ZIOAppDefault:
           state = Some(state),
         )
         _ <- Process
-          .listen(config, gate)
+          .listen(config, gate, loaded.tunnel)
           .provideSomeLayer(wired(config, state))
           .mapError {
             case error: ProcessError => AppFailure.Process(error)

@@ -850,6 +850,7 @@ enum ProcessError:
   case SessionGh(error: SessionGhListenError)
   case Catalog(error: terret.catalog.CatalogFault)
   case UpstreamClient(error: heddle.client.ClientError)
+  case Tunnel(message: String)
 
   def render: String = this match
     case Listen(value)     => s"listen is http or stdio, got $value"
@@ -895,6 +896,7 @@ enum ProcessError:
       "HTTP needs a key: set terret.key.file to a mode 600 env file, or terret.key.service and terret.key.account"
     case State                                           => "terret.state must be an absolute directory"
     case SessionGh(error)                                => error.message
+    case Tunnel(message)                                 => message
     case Catalog(terret.catalog.CatalogFault.Malformed)  => "the model catalog is malformed"
     case Catalog(terret.catalog.CatalogFault.Unreadable) => "could not read the model catalog"
     case Catalog(terret.catalog.CatalogFault.Unwritable) => "could not write the model catalog"

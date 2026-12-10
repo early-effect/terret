@@ -22,6 +22,7 @@ final case class WatchQuery(
     source: ModelSource = ModelSource.Xai,
     region: Option[String] = None,
     host: Option[String] = None,
+    profile: Option[String] = None,
 )
 
 enum WatchKind:
@@ -157,6 +158,7 @@ object WatchQuery:
             source   <- named("source", params.get("source"), ModelSource.values, _.wire, ModelSource.Xai)
             region   <- regionOf(params.get("region"))
             host     <- optional("host", params.get("host"))
+            profile  <- profileOf(params.get("profile"))
           yield WatchQuery(
             kinds,
             tool,
@@ -173,6 +175,7 @@ object WatchQuery:
             source,
             region,
             host,
+            profile,
           )
         }
       }
@@ -194,6 +197,7 @@ object WatchQuery:
       differ("source", query.source != ModelSource.Xai, query.source.wire),
       query.region.map(value => pair("region", value)),
       query.host.map(value => pair("host", value)),
+      query.profile.map(value => pair("profile", value)),
     ).flatten
     parts.mkString("&")
 
@@ -247,6 +251,7 @@ object WatchQuery:
     "source"   -> 16,
     "region"   -> 32,
     "host"     -> 256,
+    "profile"  -> 128,
     "after"    -> 32,
     "datastar" -> 2048,
   )
@@ -284,9 +289,15 @@ object WatchQuery:
 
   private def regionOf(raw: Option[String]): Either[WatchQueryError, Option[String]] =
     raw.map(_.trim).filter(_.nonEmpty) match
-      case None                                            => Right(None)
-      case Some(value) if ModelLists.region(value).isRight => Right(Some(value))
-      case Some(_)                                         => Left(WatchQueryError.Bad("region"))
+      case None                                          => Right(None)
+      case Some(value) if BedrockGrant.realRegion(value) => Right(Some(value))
+      case Some(_)                                       => Left(WatchQueryError.Bad("region"))
+
+  private def profileOf(raw: Option[String]): Either[WatchQueryError, Option[String]] =
+    raw.map(_.trim).filter(_.nonEmpty) match
+      case None                                             => Right(None)
+      case Some(value) if BedrockGrant.token(value).isRight => Right(Some(value))
+      case Some(_)                                          => Left(WatchQueryError.Bad("profile"))
 
   private def optional(field: String, raw: Option[String]): Either[WatchQueryError, Option[String]] =
     raw.map(_.trim).filter(_.nonEmpty) match

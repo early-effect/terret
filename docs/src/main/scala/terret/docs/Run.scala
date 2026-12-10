@@ -81,6 +81,11 @@ Terret is named for the ring a rein passes through: a guide between the host and
 ## Quick start
 
 Set an [HTTP key source](config.html#key), then run `./histos run app` from this repository.
+That process listens on `http://127.0.0.1:8080/mcp`. When the watch listener starts, it prints
+`http://127.0.0.1:<port>/watch` (port 8081 unless `watch.port` says otherwise). The Models view
+lists the Bedrock models one SSO role can invoke, and Sign in refreshes that role's session.
+Set `terret.cloudflare.command`, `terret.cloudflare.config`, and `terret.cloudflare.name` together
+and the same process starts cloudflared. Leave all three unset and no tunnel starts.
 Point the host at `http://127.0.0.1:8080/mcp` with the `x-terret-key` header.
 [Attach](attach.html) explains how to connect, including the `stdio` listen mode.
 [Hosts](hosts.html) is the file or command for Cursor, Claude Code, Grok Build, and Grok Bot.

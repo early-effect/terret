@@ -5,16 +5,18 @@ import heddle.http.Method
 import heddle.http.header.Headers
 import terret.catalog.*
 import terret.model.ModelCatalog
-import zio.{durationInt, Chunk, IO, UIO, ZIO}
+import zio.{durationInt, Chunk, Duration, IO, UIO, ZIO}
 
 import java.nio.charset.StandardCharsets.UTF_8
+import java.nio.file.{Files, Path}
 import scala.jdk.CollectionConverters.*
 
 /** Lists models for the editor. A failed source becomes a reason. The sessions page does not call this. */
 object ModelDiscovery:
-  private val AwsWait  = 15.seconds
-  private val HttpWait = 5.seconds
-  private val BodyCap  = 1024 * 1024
+  private val AwsWait   = 15.seconds
+  private val LoginWait = 5.minutes
+  private val HttpWait  = 5.seconds
+  private val BodyCap   = 1024 * 1024
 
   def sessionModels(aliases: AliasCatalog, catalog: ModelCatalog): UIO[Chunk[String]] =
     for
@@ -22,21 +24,92 @@ object ModelDiscovery:
       keys <- catalog.known.orElseSucceed(Chunk.empty)
     yield (rows.flatMap(row => Route.names(row.alias)) ++ keys.map(_.value)).distinct.sorted
 
-  def form(aliases: AliasCatalog, catalog: ModelCatalog, query: WatchQuery): UIO[ModelForm] =
+  def form(
+      aliases: AliasCatalog,
+      catalog: ModelCatalog,
+      query: WatchQuery,
+      aws: AwsRun = AwsRun.live,
+      configText: UIO[String] = AwsRun.configText,
+      profileEnv: UIO[Option[String]] = AwsRun.profileEnv,
+  ): UIO[ModelForm] =
     for
       workers <- catalog.known.map(_.map(_.value)).orElseSucceed(Chunk.empty)
       rows    <- aliases.list.orElseSucceed(Chunk.empty)
       held    <- aliases.providers.orElseSucceed(Chunk.empty)
       hosts = ModelLists.remembered(rows.map(_.provider match
         case Provider.OpenAi(base) => base.value))
-      regions = bedrockRegions(held)
-      region  = query.region.orElse(regions.headOption).getOrElse(ModelLists.DefaultRegion)
-      listed <- query.source match
-        case ModelSource.Xai     => xai(rows, aliases)
-        case ModelSource.Bedrock => bedrock(region)
-        case ModelSource.Other   => other(query.host, rows, aliases)
-      save = prepared(query.source, region, query.host, rows, held)
-    yield ModelForm(listed.models, listed.unavailable, save, hosts, regions, region, workers.distinct.sorted)
+      picked <- query.source match
+        case ModelSource.Bedrock => bedrock(query, aws, configText, profileEnv)
+        case ModelSource.Xai     =>
+          xai(rows, aliases).map(list =>
+            BedrockPage(
+              list,
+              Chunk.empty,
+              "",
+              "",
+              AwsSession.SignedOut,
+              Chunk(ModelLists.DefaultRegion),
+              ModelLists.DefaultRegion,
+            )
+          )
+        case ModelSource.Other =>
+          other(query.host, rows, aliases).map(list =>
+            BedrockPage(
+              list,
+              Chunk.empty,
+              "",
+              "",
+              AwsSession.SignedOut,
+              Chunk(ModelLists.DefaultRegion),
+              ModelLists.DefaultRegion,
+            )
+          )
+      save    = prepared(query.source, picked.region, query.host, rows, held)
+      missing =
+        if query.source == ModelSource.Bedrock && save.isEmpty && picked.list.unavailable.isEmpty then
+          Some("no bedrock auth provider for this region")
+        else picked.list.unavailable
+    yield ModelForm(
+      picked.list.models,
+      missing,
+      save,
+      hosts,
+      picked.regions,
+      picked.region,
+      workers.distinct.sorted,
+      picked.profiles,
+      picked.profile,
+      picked.role,
+      picked.session,
+    )
+
+  /** Sign in or refresh. A profile that is not in the config file never starts a process. The default profile remints
+    * the stored provider when one exists. Any other profile is `aws sso login`.
+    */
+  def signIn(
+      profile: String,
+      region: String,
+      held: Chunk[AuthProvider],
+      aliases: AliasCatalog,
+      aws: AwsRun = AwsRun.live,
+      configText: UIO[String] = AwsRun.configText,
+      profileEnv: UIO[Option[String]] = AwsRun.profileEnv,
+  ): UIO[Either[String, Unit]] =
+    for
+      text <- configText
+      env  <- profileEnv
+      profiles = BedrockGrant.parse(text)
+      result <- BedrockGrant.choose(profiles, Some(profile), env) match
+        case Left(reason)  => ZIO.succeed(Left(reason))
+        case Right(chosen) =>
+          val preferred = BedrockGrant.choose(profiles, None, env).toOption.map(_.name)
+          bedrockProvider(held, region) match
+            case Some(provider) if preferred.contains(chosen.name) => refresh(aliases, provider)
+            case _                                                 =>
+              BedrockGrant.loginArgv(chosen.name) match
+                case Left(reason) => ZIO.succeed(Left(reason))
+                case Right(argv)  => aws.login(argv).either.map(_.left.map(_ => BedrockGrant.LoginFailed))
+    yield result
 
   /** One HTTP read. Tests pass a stub. The live edge is [[Transport.http]]. */
   def readOpenAi(
@@ -79,31 +152,163 @@ object ModelDiscovery:
               case Provider.OpenAi(url) => url.value == base)
             keyFor(same, aliases).flatMap(stored => readOpenAi(s"$base/models", stored, Transport.http))
 
-  private def bedrock(region: String): UIO[SourceList] =
-    ModelLists.awsArgv(region) match
-      case Left(reason) => ZIO.succeed(SourceList.Unavailable(reason))
-      case Right(argv)  =>
-        ZIO
-          .scoped {
-            ZIO
-              .acquireRelease(
-                ZIO.attemptBlocking(new ProcessBuilder(argv.asJava).redirectErrorStream(true).start())
-              )(process => ZIO.attemptBlocking(process.destroyForcibly()).ignore)
-              .flatMap { process =>
-                ZIO.attemptBlocking {
-                  val text = new String(process.getInputStream.readNBytes(BodyCap), UTF_8)
-                  (process.waitFor(), text)
-                }
-              }
-          }
-          .timeout(AwsWait)
-          .map {
-            case None            => SourceList.Unavailable("aws timed out")
-            case Some((0, text)) =>
-              ModelLists.bedrock(text).fold(SourceList.Unavailable(_), SourceList.Ready(_))
-            case Some((_, text)) => SourceList.Unavailable(awsReason(text))
-          }
-          .catchAll(_ => ZIO.succeed(SourceList.Unavailable("aws is not available")))
+  private def bedrock(
+      query: WatchQuery,
+      aws: AwsRun,
+      configText: UIO[String],
+      profileEnv: UIO[Option[String]],
+  ): UIO[BedrockPage] =
+    for
+      text <- configText
+      env  <- profileEnv
+      profiles = BedrockGrant.parse(text)
+      names    = profiles.map(_.name)
+      page <- BedrockGrant.choose(profiles, query.profile, env) match
+        case Left(reason) =>
+          ZIO.succeed(blank(SourceList.Unavailable(reason), names, "", "", AwsSession.SignedOut))
+        case Right(profile) =>
+          val region = query.region.orElse(profile.region).getOrElse(ModelLists.DefaultRegion)
+          BedrockGrant.identityArgv(profile.name) match
+            case Left(reason) =>
+              ZIO.succeed(
+                blank(SourceList.Unavailable(reason), names, profile.name, profile.role, AwsSession.SignedOut, region)
+              )
+            case Right(argv) =>
+              aws
+                .run(argv)
+                .foldZIO(
+                  reason =>
+                    ZIO.succeed(
+                      blank(
+                        SourceList.Unavailable(reason),
+                        names,
+                        profile.name,
+                        profile.role,
+                        AwsSession.SignedOut,
+                        profile.region.getOrElse(ModelLists.DefaultRegion),
+                      )
+                    ),
+                  body => allow(profile, names, region, body, aws),
+                )
+    yield page
+
+  private def allow(
+      profile: BedrockGrant.Profile,
+      names: Chunk[String],
+      asked: String,
+      identity: String,
+      aws: AwsRun,
+  ): UIO[BedrockPage] =
+    BedrockGrant.roleName(identity) match
+      case None =>
+        ZIO.succeed(
+          blank(
+            SourceList.Unavailable(BedrockGrant.PolicyUnreadable),
+            names,
+            profile.name,
+            profile.role,
+            AwsSession.SignedIn,
+            asked,
+          )
+        )
+      case Some(role) =>
+        policies(profile.name, role, aws).foldZIO(
+          _ =>
+            ZIO.succeed(
+              blank(
+                SourceList.Unavailable(BedrockGrant.PolicyUnreadable),
+                names,
+                profile.name,
+                role,
+                AwsSession.SignedIn,
+                asked,
+              )
+            ),
+          documents =>
+            val grant   = BedrockGrant.policies(documents)
+            val regions = BedrockGrant.regions(grant, profile.region)
+            val region  =
+              Option(asked).filter(regions.contains).orElse(regions.headOption).getOrElse(ModelLists.DefaultRegion)
+            BedrockGrant.profilesArgv(region, profile.name) match
+              case Left(reason) =>
+                ZIO.succeed(
+                  page(SourceList.Unavailable(reason), names, profile.name, role, AwsSession.SignedIn, regions, region)
+                )
+              case Right(argv) =>
+                aws
+                  .run(argv)
+                  .foldZIO(
+                    reason =>
+                      ZIO.succeed(
+                        page(
+                          SourceList.Unavailable(reason),
+                          names,
+                          profile.name,
+                          role,
+                          AwsSession.SignedIn,
+                          regions,
+                          region,
+                        )
+                      ),
+                    json =>
+                      val listed = ModelLists.bedrock(json) match
+                        case Left(reason) => SourceList.Unavailable(reason)
+                        case Right(ids)   => SourceList.Ready(BedrockGrant.visible(grant, region, ids))
+                      ZIO.succeed(page(listed, names, profile.name, role, AwsSession.SignedIn, regions, region)),
+                  ),
+        )
+
+  private def policies(profile: String, role: String, aws: AwsRun): IO[String, Chunk[String]] =
+    for
+      attached <- must(BedrockGrant.attachedArgv(profile, role), aws)
+      arns     <- ZIO.fromEither(BedrockGrant.attachedArns(attached))
+      managed  <- ZIO.foreach(arns) { arn =>
+        for
+          meta    <- must(BedrockGrant.policyArgv(profile, arn), aws)
+          version <- ZIO.fromEither(BedrockGrant.defaultVersion(meta))
+          doc     <- must(BedrockGrant.versionArgv(profile, arn, version), aws)
+        yield doc
+      }
+      inline <- must(BedrockGrant.inlineArgv(profile, role), aws)
+      names  <- ZIO.fromEither(BedrockGrant.inlineNames(inline))
+      local  <- ZIO.foreach(names)(name => must(BedrockGrant.inlineDocArgv(profile, role, name), aws))
+    yield managed ++ local
+
+  private def must(argv: Either[String, List[String]], aws: AwsRun): IO[String, String] =
+    argv match
+      case Left(_)     => ZIO.fail(BedrockGrant.PolicyUnreadable)
+      case Right(args) => aws.run(args).mapError(_ => BedrockGrant.PolicyUnreadable)
+
+  private def blank(
+      list: SourceList,
+      profiles: Chunk[String],
+      profile: String,
+      role: String,
+      session: AwsSession,
+      region: String = ModelLists.DefaultRegion,
+  ): BedrockPage =
+    page(list, profiles, profile, role, session, Chunk(region), region)
+
+  private def page(
+      list: SourceList,
+      profiles: Chunk[String],
+      profile: String,
+      role: String,
+      session: AwsSession,
+      regions: Chunk[String],
+      region: String,
+  ): BedrockPage =
+    BedrockPage(list, profiles, profile, role, session, regions, region)
+
+  private final case class BedrockPage(
+      list: SourceList,
+      profiles: Chunk[String],
+      profile: String,
+      role: String,
+      session: AwsSession,
+      regions: Chunk[String],
+      region: String,
+  )
 
   private def prepared(
       source: ModelSource,
@@ -122,8 +327,10 @@ object ModelDiscovery:
           else Chunk.empty
         }.headOption
       case ModelSource.Bedrock =>
-        ModelLists.mantle(region).toOption.flatMap { base =>
-          bedrockProvider(held).map(name => PreparedSave(base, "provider", name))
+        bedrockProvider(held, region).flatMap { provider =>
+          BedrockGrant
+            .saveBase("us.xai.listed", region)
+            .map(base => PreparedSave(base, "provider", provider.name.value))
         }
       case ModelSource.Other =>
         host.flatMap(raw => ModelLists.endpoint(raw).toOption).map { base =>
@@ -160,16 +367,21 @@ object ModelDiscovery:
             case _ => ZIO.succeed(None)
     }
 
-  private def bedrockProvider(held: Chunk[AuthProvider]): Option[String] =
-    held.collectFirst { case provider if provider.name.value.toLowerCase.contains("bedrock") => provider.name.value }
+  private def bedrockProvider(held: Chunk[AuthProvider], region: String): Option[AuthProvider] =
+    val bedrock = held.filter(_.name.value.toLowerCase.contains("bedrock"))
+    val named   = bedrock.find(_.args.exists(_.value == region))
+    val plain   = bedrock.find(provider => !provider.args.exists(arg => BedrockGrant.realRegion(arg.value)))
+    named.orElse(plain)
 
-  private def bedrockRegions(held: Chunk[AuthProvider]): Chunk[String] =
-    val found = held.flatMap(_.args.map(_.value)).flatMap(raw => ModelLists.region(raw).toOption.filter(looks))
-    val named = if found.isEmpty then Chunk(ModelLists.DefaultRegion) else found.distinct
-    named
-
-  private def looks(raw: String): Boolean =
-    raw.count(_ == '-') >= 2 && raw.exists(_.isDigit)
+  private def refresh(aliases: AliasCatalog, provider: AuthProvider): UIO[Either[String, Unit]] =
+    BearerMint.live(aliases).flatMap { mint =>
+      mint
+        .bearer(ThinkerAuth.Provider(provider.name), refresh = true)
+        .foldZIO(
+          _ => ZIO.succeed(Left(BedrockGrant.LoginFailed)),
+          minted => ZIO.succeed(if minted.isDefined then Right(()) else Left(BedrockGrant.LoginFailed)),
+        )
+    }
 
   private def interpret(reply: Reply): SourceList =
     if reply.status == 401 then SourceList.Unavailable("a key is missing")
@@ -202,6 +414,77 @@ object ModelDiscovery:
             case Some(response) =>
               ZIO.succeed(Reply(response.status.code, response.body.text.getOrElse("")))
           }
+
+  /** Fixed argv only. `run` returns stdout and never the error text. `login` inherits the terminal so the browser
+    * prompt is visible, and it does not copy that text into the page.
+    */
+  trait AwsRun:
+    def run(argv: List[String]): IO[String, String]
+    def login(argv: List[String]): IO[String, Unit]
+
+  object AwsRun:
+    val live: AwsRun = new:
+      def run(argv: List[String]): IO[String, String] =
+        capture(argv, AwsWait, inherit = false).flatMap {
+          case None                => ZIO.fail("aws timed out")
+          case Some((0, out, _))   => ZIO.succeed(out)
+          case Some((_, out, err)) => ZIO.fail(awsReason(s"$out $err"))
+        }
+
+      def login(argv: List[String]): IO[String, Unit] =
+        capture(argv, LoginWait, inherit = true).flatMap {
+          case Some((0, _, _)) => ZIO.unit
+          case _               => ZIO.fail(BedrockGrant.LoginFailed)
+        }
+
+    val configText: UIO[String] =
+      zio.System.property("user.home").orElseSucceed(None).flatMap {
+        case None       => ZIO.succeed("")
+        case Some(home) =>
+          ZIO
+            .attemptBlocking {
+              val path = Path.of(home, ".aws", "config")
+              if Files.isRegularFile(path) then Files.readString(path) else ""
+            }
+            .orElseSucceed("")
+      }
+
+    val profileEnv: UIO[Option[String]] =
+      zio.System.env("DSH_BEDROCK_PROFILE").orElseSucceed(None).flatMap {
+        case Some(value) if value.trim.nonEmpty => ZIO.succeed(Some(value.trim))
+        case _ => zio.System.env("AWS_PROFILE").orElseSucceed(None).map(_.map(_.trim).filter(_.nonEmpty))
+      }
+
+    private def capture(argv: List[String], wait: Duration, inherit: Boolean): UIO[Option[(Int, String, String)]] =
+      ZIO
+        .scoped {
+          ZIO
+            .acquireRelease(
+              ZIO.attemptBlocking {
+                val builder = new ProcessBuilder(argv.asJava)
+                if inherit then
+                  val _ = builder.inheritIO()
+                builder.start()
+              }
+            )(process => ZIO.succeed(halt(process)))
+            .flatMap { process =>
+              ZIO.attemptBlocking {
+                if inherit then (process.waitFor(), "", "")
+                else
+                  val out = new String(process.getInputStream.readNBytes(BodyCap), UTF_8)
+                  val err = new String(process.getErrorStream.readNBytes(BodyCap), UTF_8)
+                  (process.waitFor(), out, err)
+              }
+            }
+        }
+        .timeout(wait)
+        .orElseSucceed(None)
+
+    private def halt(process: Process): Unit =
+      val handle = process.toHandle()
+      handle.descendants().forEach(child => child.destroyForcibly())
+      handle.destroyForcibly()
+  end AwsRun
 end ModelDiscovery
 
 enum SourceList:

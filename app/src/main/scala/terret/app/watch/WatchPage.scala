@@ -572,7 +572,19 @@ object WatchPage:
   ): UI[Any] =
     val source = query.source match
       case ModelSource.Bedrock =>
-        combo("region", "Region", editor.regions, Some(editor.region), commit = Some("region"))
+        E.div(
+          data("data-bedrock", "pickers"),
+          combo(
+            "profile",
+            "Profile",
+            editor.profiles,
+            Some(editor.profile).filter(_.nonEmpty),
+            commit = Some("profile"),
+          ),
+          roleLine(editor.role),
+          combo("region", "Region", editor.regions, Some(editor.region), commit = Some("region")),
+          signIn(query, csrf, editor),
+        )
       case ModelSource.Other => combo("host", "Host", editor.hosts, query.host, commit = Some("host"))
       case ModelSource.Xai   => UI.Empty
     val editorForm = editor.save match
@@ -584,6 +596,9 @@ object WatchPage:
             E.input(A.`type`("hidden"), A.name("baseUrl"), A.value(save.base)),
             E.input(A.`type`("hidden"), A.name("auth"), A.value(save.auth)),
             E.input(A.`type`("hidden"), A.name("authName"), A.value(save.authName)),
+            E.input(A.`type`("hidden"), A.name("source"), A.value(query.source.wire)),
+            E.input(A.`type`("hidden"), A.name("region"), A.value(editor.region)),
+            E.input(A.`type`("hidden"), A.name("profile"), A.value(editor.profile)),
             combo("upstream", "Model", editor.models, None, commit = None),
             combo("worker", "Worker", editor.workers, None, commit = None, placeholder = "harness default"),
             E.button(A.`type`("submit"), data("data-control", "save-alias"), "Save alias"),
@@ -599,11 +614,25 @@ object WatchPage:
       note.fold(UI.Empty)(words => E.p(data("data-models", "note"), words)),
       editor.unavailable.fold(UI.Empty)(words => E.p(data("data-models", "unavailable"), words)),
       source,
-      group(rows.map(modelRow(query, csrf, _))),
+      group(rows.map(modelRow(query, csrf, editor, _))),
       editorForm,
     )
 
-  private def modelRow(query: WatchQuery, csrf: String, row: ListedModel): UI[Any] =
+  private def roleLine(role: String): UI[Any] =
+    if role.isEmpty then UI.Empty else E.p(data("data-role", role), role)
+
+  private def signIn(query: WatchQuery, csrf: String, editor: ModelForm): UI[Any] =
+    val label = editor.session match
+      case AwsSession.SignedIn  => "Refresh session"
+      case AwsSession.SignedOut => "Sign in"
+    form("/watch/models/login", query, csrf)(
+      E.input(A.`type`("hidden"), A.name("profile"), A.value(editor.profile)),
+      E.input(A.`type`("hidden"), A.name("region"), A.value(editor.region)),
+      E.input(A.`type`("hidden"), A.name("source"), A.value(ModelSource.Bedrock.wire)),
+      E.button(A.`type`("submit"), data("data-control", "sso"), data("data-sso", editor.session.productPrefix), label),
+    )
+
+  private def modelRow(query: WatchQuery, csrf: String, editor: ModelForm, row: ListedModel): UI[Any] =
     val names = Route.names(row.alias).mkString(" ")
     E.div(
       data("data-alias", row.alias.value),
@@ -611,6 +640,9 @@ object WatchPage:
       E.span(ModelsStyle.Names, names),
       E.span(data("data-auth", ShownAuth.kind(row.auth)), ShownAuth.words(row.auth)),
       form("/watch/models/delete", query, csrf)(
+        E.input(A.`type`("hidden"), A.name("source"), A.value(query.source.wire)),
+        E.input(A.`type`("hidden"), A.name("region"), A.value(editor.region)),
+        E.input(A.`type`("hidden"), A.name("profile"), A.value(editor.profile)),
         E.input(A.`type`("hidden"), A.name("alias"), A.value(row.alias.value)),
         E.button(A.`type`("submit"), data("data-control", "delete-alias"), "Delete"),
       ),

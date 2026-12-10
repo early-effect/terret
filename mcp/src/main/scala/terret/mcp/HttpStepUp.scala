@@ -125,6 +125,7 @@ object HttpStepUp:
     request.path.segments.toList match
       case "watch" :: "models" :: Nil             => true
       case "watch" :: "models" :: "delete" :: Nil => true
+      case "watch" :: "models" :: "login" :: Nil  => true
       case _                                      => false
 
   def authorize(name: ToolName, args: Json.Obj, headers: Headers): ZIO[StepUp.Env, Response, Unit] =

@@ -71,6 +71,9 @@ object WatchSpec extends ZIOSpecDefault:
         ModelLists.awsArgv("us-east-1") == Right(
           List("aws", "bedrock", "list-inference-profiles", "--region", "us-east-1", "--output", "json")
         ),
+        WatchQuery.parse(heddle.http.QueryParams.of("profile" -> "us-dev")).exists(_.profile.contains("us-dev")),
+        WatchQuery.parse(heddle.http.QueryParams.of("profile" -> "-nope")) == Left(WatchQueryError.Bad("profile")),
+        WatchQuery.parse(heddle.http.QueryParams.of("region" -> "us")) == Left(WatchQueryError.Bad("region")),
       )
     },
     test("an oversized or unknown query is refused without the value") {

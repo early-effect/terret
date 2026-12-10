@@ -13,7 +13,15 @@ final case class ModelForm(
     regions: Chunk[String],
     region: String,
     workers: Chunk[String],
+    profiles: Chunk[String] = Chunk.empty,
+    profile: String = "",
+    role: String = "",
+    session: AwsSession = AwsSession.SignedOut,
 )
+
+enum AwsSession:
+  case SignedOut
+  case SignedIn
 
 object ModelForm:
   val empty: ModelForm =

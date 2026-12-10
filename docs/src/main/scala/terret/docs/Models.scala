@@ -66,9 +66,17 @@ Leave the worker unset and the harness keeps its own model. A selected worker is
 `open` receives. A key the harness does not have fails and lists the known keys.
 
 The watch editor lists models from the place that serves them. xAI is `GET https://api.x.ai/v1/models`.
-Bedrock is `aws bedrock list-inference-profiles` for one region, saved at the mantle OpenAI base for
-that region. Any other OpenAI-compatible server is a host the user names. The suggestions are a combo.
-A typed id is saved when it is a legal upstream model. The alias is that id when the id is one segment.
+Bedrock reads SSO profiles from `~/.aws/config` and lists one profile and one region. The model list
+is that role's invoke allowlist intersected with `aws bedrock list-inference-profiles` for the region.
+A wildcard allow keeps the catalog except ids a deny names. An explicit allow keeps an id only when
+the catalog also names it. If the role cannot read its own policies, the page says so and does not
+treat the catalog as the allowlist. `Sign in` or `Refresh session` is a POST. The default profile
+remints the stored Bedrock provider. Any other profile is `aws sso login` for that profile only.
+`openai.*` saves `https://bedrock-mantle.<region>.api.aws/openai/v1`. `us.xai.*` and `us.amazon.*`
+save `https://bedrock-runtime.<region>.amazonaws.com/openai/v1`. An Anthropic Messages id is listed
+and is not saved. Any other OpenAI-compatible server is a host the user names. The suggestions are a
+combo, and focusing the field opens the list. A typed id is saved when it is a legal upstream model.
+The alias is that id when the id is one segment.
 """,
     section("The model router")(
       md"""
