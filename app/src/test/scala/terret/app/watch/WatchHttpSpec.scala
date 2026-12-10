@@ -267,8 +267,14 @@ object WatchHttpSpec extends ZIOSpecDefault:
             )
             page       <- routes(Request.get("/watch").withHeader("Host", LoopbackHost))
             modelsPage <- routes(Request.get("/watch?view=models").withHeader("Host", LoopbackHost))
-            token      <- csrf.issue(WatchAuth.Loopback)
-            sent       <- routes(
+            proxied    <- routes(
+              Request
+                .get("/watch")
+                .withHeader("Host", LoopbackHost)
+                .withHeader("CF-Connecting-IP", "203.0.113.4")
+            )
+            token <- csrf.issue(WatchAuth.Loopback)
+            sent  <- routes(
               formPost(
                 s"/watch/${session.id.value}/run",
                 LoopbackHost,
@@ -288,6 +294,8 @@ object WatchHttpSpec extends ZIOSpecDefault:
             got <- seen.get
           yield assertTrue(
             page.status.code == 200,
+            proxied.status.code == 401,
+            proxied.body.text.exists(_.contains("access denied")),
             page.header("Location").isEmpty,
             page.body.text.exists(body =>
               body.contains("data-mode-choice=\"sessions\"") && !body.contains("data-models=\"catalog\"")

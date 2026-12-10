@@ -61,13 +61,17 @@ object HttpStepUp:
       )
     })
 
-  /** Loopback `Host` that is not a login origin. The tunnel and a local browser share the socket, so the bind address
-    * is not the signal. A duplicate `Host` is not this UI.
+  /** Loopback `Host` that is not a login origin and did not come through Cloudflare. The tunnel and a local browser
+    * share the socket, so the bind address is not the signal. `CF-Connecting-IP` means cloudflared forwarded the
+    * request. A duplicate `Host` is not this UI.
     */
   def localUi(request: Request, loginOrigins: Set[String]): Boolean =
     singleHost(request) match
-      case Some(host) if loopback(host) && !loginOrigins.exists(covers(_, host)) => true
-      case _                                                                     => false
+      case Some(host) if loopback(host) && !forwarded(request) && !loginOrigins.exists(covers(_, host)) => true
+      case _                                                                                            => false
+
+  private def forwarded(request: Request): Boolean =
+    request.headers.getAll("CF-Connecting-IP").exists(_.trim.nonEmpty)
 
   private def singleHost(request: Request): Option[String] =
     request.headers.getAll("Host").toList match
