@@ -574,9 +574,9 @@ object WatchPage:
       case ModelSource.Bedrock =>
         combo("region", "Region", editor.regions, Some(editor.region), commit = Some("region"))
       case ModelSource.Other => combo("host", "Host", editor.hosts, query.host, commit = Some("host"))
-      case ModelSource.Xai    => UI.Empty
+      case ModelSource.Xai   => UI.Empty
     val editorForm = editor.save match
-      case None => combo("upstream", "Model", editor.models, None, commit = None)
+      case None       => combo("upstream", "Model", editor.models, None, commit = None)
       case Some(save) =>
         E.div(
           ModelsStyle.Form,
@@ -722,7 +722,8 @@ object WatchPage:
       }
       .getOrElse(row.status.getOrElse("started"))
     val id   = row.call.getOrElse(row.id)
-    val body = if row.code then E.div(data("data-tool-code", id), row.body) else E.div(data("data-tool-input", id), row.body)
+    val body =
+      if row.code then E.div(data("data-tool-code", id), row.body) else E.div(data("data-tool-input", id), row.body)
     E.article(
       data("data-tool-card", id),
       E.header(row.tool.getOrElse("tool")),

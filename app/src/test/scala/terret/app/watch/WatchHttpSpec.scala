@@ -267,8 +267,8 @@ object WatchHttpSpec extends ZIOSpecDefault:
             )
             page       <- routes(Request.get("/watch").withHeader("Host", LoopbackHost))
             modelsPage <- routes(Request.get("/watch?view=models").withHeader("Host", LoopbackHost))
-            token <- csrf.issue(WatchAuth.Loopback)
-            sent  <- routes(
+            token      <- csrf.issue(WatchAuth.Loopback)
+            sent       <- routes(
               formPost(
                 s"/watch/${session.id.value}/run",
                 LoopbackHost,
@@ -292,9 +292,8 @@ object WatchHttpSpec extends ZIOSpecDefault:
             page.body.text.exists(body =>
               body.contains("data-mode-choice=\"sessions\"") && !body.contains("data-models=\"catalog\"")
             ),
-            modelsPage.body.text.exists(body =>
-              body.contains("data-models=\"catalog\"") && body.contains("a key is missing")
-            ),
+            modelsPage.body.text
+              .exists(body => body.contains("data-models=\"catalog\"") && body.contains("a key is missing")),
             page.body.text.forall(!_.contains("Sign in with a passkey")),
           ) && assertTrue(
             sent.status.code == 303,

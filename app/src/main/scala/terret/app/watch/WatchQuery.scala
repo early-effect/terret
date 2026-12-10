@@ -284,9 +284,9 @@ object WatchQuery:
 
   private def regionOf(raw: Option[String]): Either[WatchQueryError, Option[String]] =
     raw.map(_.trim).filter(_.nonEmpty) match
-      case None                                           => Right(None)
+      case None                                            => Right(None)
       case Some(value) if ModelLists.region(value).isRight => Right(Some(value))
-      case Some(_)                                        => Left(WatchQueryError.Bad("region"))
+      case Some(_)                                         => Left(WatchQueryError.Bad("region"))
 
   private def optional(field: String, raw: Option[String]): Either[WatchQueryError, Option[String]] =
     raw.map(_.trim).filter(_.nonEmpty) match

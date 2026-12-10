@@ -33,13 +33,15 @@ object WatchForm:
     if names.isEmpty then Right(Ceiling.closed)
     else if names.map(_.length).sum > AllowLimit then Left(SteerError.BadAllow("allow"))
     else
-      names.foldLeft[Either[SteerError, Set[Permission]]](Right(Set.empty)) { (acc, name) =>
-        acc.flatMap { kept =>
-          Permission.values.find(_.productPrefix == name) match
-            case Some(permission) => Right(kept + permission)
-            case None             => Left(SteerError.BadAllow(name))
+      names
+        .foldLeft[Either[SteerError, Set[Permission]]](Right(Set.empty)) { (acc, name) =>
+          acc.flatMap { kept =>
+            Permission.values.find(_.productPrefix == name) match
+              case Some(permission) => Right(kept + permission)
+              case None             => Left(SteerError.BadAllow(name))
+          }
         }
-      }.map(Ceiling(_))
+        .map(Ceiling(_))
 
   private def toolsOf(form: Form): Either[SteerError, SessionTools] =
     val raw = form.get("mcp").map(_.trim).getOrElse("")

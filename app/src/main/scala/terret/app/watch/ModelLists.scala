@@ -9,7 +9,7 @@ import java.net.URI
 
 /** Pure shapes for a model list. Callers supply the JSON or the host. Nothing here opens a socket. */
 object ModelLists:
-  val XaiBase: String     = "https://api.x.ai/v1"
+  val XaiBase: String       = "https://api.x.ai/v1"
   val DefaultRegion: String = "us-east-1"
 
   def region(raw: String): Either[String, String] =

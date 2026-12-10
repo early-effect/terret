@@ -12,8 +12,7 @@ object ToolBody:
   def of(name: String, input: Json): Shown =
     val kind    = string(input, "kind").getOrElse("")
     val program = string(input, "command").orElse(string(input, "cmd")).orElse(string(input, "code"))
-    if codeName(name) || codeName(kind) || program.isDefined then
-      Shown(program.getOrElse(render(input)), code = true)
+    if codeName(name) || codeName(kind) || program.isDefined then Shown(program.getOrElse(render(input)), code = true)
     else Shown(render(input), code = false)
 
   private def codeName(raw: String): Boolean =
@@ -30,7 +29,7 @@ object ToolBody:
 
   private def render(json: Json): String =
     json match
-      case Json.Null                    => ""
+      case Json.Null                          => ""
       case Json.Obj(fields) if fields.isEmpty => ""
-      case other                        => other.toJson
+      case other                              => other.toJson
 end ToolBody

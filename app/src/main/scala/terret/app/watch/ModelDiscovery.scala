@@ -27,7 +27,8 @@ object ModelDiscovery:
       workers <- catalog.known.map(_.map(_.value)).orElseSucceed(Chunk.empty)
       rows    <- aliases.list.orElseSucceed(Chunk.empty)
       held    <- aliases.providers.orElseSucceed(Chunk.empty)
-      hosts = ModelLists.remembered(rows.map(_.provider match { case Provider.OpenAi(base) => base.value }))
+      hosts = ModelLists.remembered(rows.map(_.provider match
+        case Provider.OpenAi(base) => base.value))
       regions = bedrockRegions(held)
       region  = query.region.orElse(regions.headOption).getOrElse(ModelLists.DefaultRegion)
       listed <- query.source match
@@ -43,20 +44,22 @@ object ModelDiscovery:
       stored: Option[String],
       transport: Transport,
   ): UIO[SourceList] =
-    transport.send(url, None).foldZIO(
-      reason => ZIO.succeed(SourceList.Unavailable(reason)),
-      reply =>
-        if reply.status == 401 then
-          stored match
-            case None => ZIO.succeed(SourceList.Unavailable("a key is missing"))
-            case Some(key) =>
-              transport.send(url, Some(key)).fold(SourceList.Unavailable(_), interpret)
-        else ZIO.succeed(interpret(reply)),
-    )
+    transport
+      .send(url, None)
+      .foldZIO(
+        reason => ZIO.succeed(SourceList.Unavailable(reason)),
+        reply =>
+          if reply.status == 401 then
+            stored match
+              case None      => ZIO.succeed(SourceList.Unavailable("a key is missing"))
+              case Some(key) =>
+                transport.send(url, Some(key)).fold(SourceList.Unavailable(_), interpret)
+          else ZIO.succeed(interpret(reply)),
+      )
 
   private def xai(rows: Chunk[RedactedAlias], aliases: AliasCatalog): UIO[SourceList] =
     keyFor(rows.filter(row => ModelLists.xaiHost(row.provider)), aliases).flatMap {
-      case None => ZIO.succeed(SourceList.Unavailable("a key is missing"))
+      case None      => ZIO.succeed(SourceList.Unavailable("a key is missing"))
       case Some(key) =>
         Transport.http.send(ModelLists.XaiBase + "/models", Some(key)).fold(SourceList.Unavailable(_), interpret)
     }
@@ -67,12 +70,13 @@ object ModelDiscovery:
       aliases: AliasCatalog,
   ): UIO[SourceList] =
     host.map(_.trim).filter(_.nonEmpty) match
-      case None => ZIO.succeed(SourceList.Ready(Chunk.empty))
+      case None      => ZIO.succeed(SourceList.Ready(Chunk.empty))
       case Some(raw) =>
         ModelLists.endpoint(raw) match
           case Left(reason) => ZIO.succeed(SourceList.Unavailable(reason))
           case Right(base)  =>
-            val same = rows.filter(_.provider match { case Provider.OpenAi(url) => url.value == base })
+            val same = rows.filter(_.provider match
+              case Provider.OpenAi(url) => url.value == base)
             keyFor(same, aliases).flatMap(stored => readOpenAi(s"$base/models", stored, Transport.http))
 
   private def bedrock(region: String): UIO[SourceList] =
@@ -81,21 +85,23 @@ object ModelDiscovery:
       case Right(argv)  =>
         ZIO
           .scoped {
-            ZIO.acquireRelease(
-              ZIO.attemptBlocking(new ProcessBuilder(argv.asJava).redirectErrorStream(true).start())
-            )(process => ZIO.attemptBlocking(process.destroyForcibly()).ignore).flatMap { process =>
-              ZIO.attemptBlocking {
-                val text = new String(process.getInputStream.readNBytes(BodyCap), UTF_8)
-                (process.waitFor(), text)
+            ZIO
+              .acquireRelease(
+                ZIO.attemptBlocking(new ProcessBuilder(argv.asJava).redirectErrorStream(true).start())
+              )(process => ZIO.attemptBlocking(process.destroyForcibly()).ignore)
+              .flatMap { process =>
+                ZIO.attemptBlocking {
+                  val text = new String(process.getInputStream.readNBytes(BodyCap), UTF_8)
+                  (process.waitFor(), text)
+                }
               }
-            }
           }
           .timeout(AwsWait)
           .map {
-            case None                => SourceList.Unavailable("aws timed out")
-            case Some((0, text))     =>
+            case None            => SourceList.Unavailable("aws timed out")
+            case Some((0, text)) =>
               ModelLists.bedrock(text).fold(SourceList.Unavailable(_), SourceList.Ready(_))
-            case Some((_, text))     => SourceList.Unavailable(awsReason(text))
+            case Some((_, text)) => SourceList.Unavailable(awsReason(text))
           }
           .catchAll(_ => ZIO.succeed(SourceList.Unavailable("aws is not available")))
 

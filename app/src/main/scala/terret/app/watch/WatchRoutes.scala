@@ -42,9 +42,7 @@ object WatchRoutes:
       ),
       (Method.GET / "watch" / string("id")).handle((id, request) =>
         identified {
-          enrollment.flatMap(state =>
-            page(terret, steer, csrf, state, approvals, aliases, catalog, Some(id), request)
-          )
+          enrollment.flatMap(state => page(terret, steer, csrf, state, approvals, aliases, catalog, Some(id), request))
         }
       ),
       (Method.GET / "watch" / string("id") / "events").handle((id, request) =>

@@ -210,8 +210,7 @@ object WatchSpec extends ZIOSpecDefault:
         WatchQuery.default,
       )
       val query = WatchQuery.default.copy(layout = Layout.Tools)
-      for
-        html <- WatchPage.render(Chunk.empty, Some("s"), rows, query, None, "token", Chunk.empty)
+      for html <- WatchPage.render(Chunk.empty, Some("s"), rows, query, None, "token", Chunk.empty)
       yield assertTrue(
         html.contains("data-layout=\"tools\""),
         html.contains("data-tool-code=\"c1\""),
