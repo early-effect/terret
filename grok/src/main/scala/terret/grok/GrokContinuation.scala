@@ -39,6 +39,7 @@ private[grok] final case class GrokContinuation(
     val unsent = delivery match
       case GrokContinuation.Delivery.Unsent      => List("unsent" -> Json.Bool(true))
       case GrokContinuation.Delivery.MayHaveSent => Nil
+      case GrokContinuation.Delivery.Released    => List("released" -> Json.Bool(true))
     ContinuationRef
       .from(
         GrokContinuation.key,
@@ -54,7 +55,7 @@ private[grok] object GrokContinuation:
   private val version = 1
 
   enum Delivery:
-    case Unsent, MayHaveSent
+    case Unsent, MayHaveSent, Released
 
   enum Context:
     case Cli(history: UUID)
@@ -74,9 +75,10 @@ private[grok] object GrokContinuation:
         case `version` => current(obj).filter(compatible(_, config))
         case _         => None
       ).toRight(HarnessFailure.BadResume)
-      delivery = (ref.version, context, JsonFields.field(obj, "unsent")) match
-        case (`version`, Context.Cli(_) | Context.Stdio(_), Some(Json.Bool(true))) => Delivery.Unsent
-        case _                                                                     => Delivery.MayHaveSent
+      delivery = (ref.version, context, JsonFields.field(obj, "unsent"), JsonFields.field(obj, "released")) match
+        case (`version`, Context.Cli(_) | Context.Stdio(_), _, Some(Json.Bool(true))) => Delivery.Released
+        case (`version`, Context.Cli(_) | Context.Stdio(_), Some(Json.Bool(true)), _) => Delivery.Unsent
+        case _                                                                        => Delivery.MayHaveSent
     yield GrokContinuation(session, context, delivery)
 
   private def legacy(obj: Json.Obj, config: GrokConfig): Option[Context] =

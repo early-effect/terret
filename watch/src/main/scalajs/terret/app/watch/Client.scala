@@ -3,7 +3,7 @@ package terret.app.watch
 import ascent.dom.*
 import ascent.dsl.*
 import ascent.js.AscentApp
-import ascent.{sq, UI, Aria, E, Events, Source}
+import ascent.{sq, UI, Aria, E, Events, Source, Squawk}
 import zio.{Chunk, IO, Scope, Unsafe, UIO, ZIO, ZIOAppDefault}
 
 import scala.annotation.{tailrec, unused}
@@ -297,18 +297,14 @@ object Client extends ZIOAppDefault:
     val follow = pinned.map(live => if live then "live" else "paused")
     val count  = pending.map(value => if value == 0 then "" else s"$value new")
     E.div(
-      ascent.ast.Attr.ReactiveAttr("data-follow", follow.map(ascent.domtypes.AttrValue.Str(_))),
+      live("data-follow", follow),
       mark("data-watch-chrome", ""),
       Events.onSubmit(submitted(inbox, busy, setBusy, report)),
       Events.onKeyDown.sync(onKey),
       Events.onClick(clicked(pinned, pending, login, enroll, inbox, busy, setBusy)),
       Events.onChange.sync(changed),
       E.p(Aria.role("alert"), mark("data-watch-approval", "error"), alert),
-      E.span(
-        ascent.ast.Attr
-          .ReactiveAttr("data-pending", pending.map(value => ascent.domtypes.AttrValue.Str(value.toString))),
-        count,
-      ),
+      E.span(live("data-pending", pending.map(_.toString)), count),
       E.p(Aria.role("status"), login),
       E.p(Aria.role("status"), enroll),
       E.div(mark("data-watch-slot", "")),
@@ -476,6 +472,10 @@ object Client extends ZIOAppDefault:
 
   private def mark(name: String, value: String): ascent.ast.Attr[Any] =
     ascent.ast.Attr.StaticAttr(name, ascent.domtypes.AttrValue.Str(value))
+
+  /** A `data-*` squawk. Those names are not in the attribute catalog. */
+  private def live(name: String, value: Squawk[String]): ascent.ast.Attr[Any] =
+    ascent.ast.Attr.ReactiveAttr(name, value.map(ascent.domtypes.AttrValue.Str(_)))
 
   private def marked(ev: ascent.ast.AscentEvent, name: String): Option[Element] =
     def walk(current: Option[Node]): Option[Element] =

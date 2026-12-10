@@ -3,6 +3,8 @@ package terret.catalog
 import scala.annotation.publicInBinary
 import scala.quoted.*
 
+import zio.json.JsonCodec
+
 /** An absolute executable. The catalog runs it directly, not through a shell. */
 opaque type HelperCommand = String
 
@@ -15,6 +17,8 @@ object HelperCommand:
     else Left(HelperReject.Illegal)
 
   extension (command: HelperCommand) def value: String = command
+
+  given JsonCodec[HelperCommand] = textJson(raw => HelperCommand.from(raw).left.map(_.message), _.value)
 
   @publicInBinary private[terret] def trusted(raw: String): HelperCommand = raw
 

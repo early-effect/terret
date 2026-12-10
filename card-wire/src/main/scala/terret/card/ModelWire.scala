@@ -1,53 +1,42 @@
 package terret.card
 
 import heddle.Schema
-import zio.Chunk
+import terret.catalog.{Alias, Provider, RegisterAuth, SaveAuth, ShownAuth, UpstreamModel, Worker}
+import terret.catalog.IdentitySchema.given
 import zio.json.*
 
-/** The models app's list. `keySaved` is true only when auth is a secret and that secret exists. The secret is not a
-  * field.
-  */
 final case class ModelQuery() derives Schema, JsonCodec
 
+/** One alias an editor may show. Picker names are `Route.names(alias)`. */
 final case class ListedModel(
-    alias: String,
-    baseUrl: String,
-    upstream: String,
-    auth: String,
-    authName: String,
-    keySaved: Boolean,
-    worker: String,
-    names: Chunk[String],
+    alias: Alias,
+    provider: Provider,
+    upstream: UpstreamModel,
+    auth: ShownAuth,
+    worker: Worker,
 ) derives Schema,
       JsonCodec
 
-final case class ModelCatalogView(aliases: Chunk[ListedModel]) derives Schema, JsonCodec
+final case class ModelCatalogView(aliases: zio.Chunk[ListedModel]) derives Schema, JsonCodec
 
-/** A save from the models app or the watch form. `secret` is empty when the editor is not writing a key. */
+/** A save from the models app or the watch form. */
 final case class SaveModel(
-    alias: String,
-    baseUrl: String,
-    upstream: String,
-    auth: String,
-    authName: String,
-    secret: String,
-    worker: String,
+    alias: Alias,
+    provider: Provider,
+    upstream: UpstreamModel,
+    auth: SaveAuth,
+    worker: Worker,
 ) derives Schema,
       JsonCodec
 
-final case class DropModel(alias: String) derives Schema, JsonCodec
+final case class DropModel(alias: Alias) derives Schema, JsonCodec
 
-/** An agent registers an alias. There is no secret. `command` is stored only when `auth` is `provider`. */
+/** An agent registers an alias. There is no secret. */
 final case class RegisterAlias(
-    alias: String,
-    baseUrl: String,
-    upstream: String,
-    auth: String,
-    authName: String,
-    worker: String,
-    command: String,
-    args: Chunk[String],
-    tokenTtlSecs: Option[Long],
-    timeoutSecs: Option[Long],
+    alias: Alias,
+    provider: Provider,
+    upstream: UpstreamModel,
+    auth: RegisterAuth,
+    worker: Worker,
 ) derives Schema,
       JsonCodec

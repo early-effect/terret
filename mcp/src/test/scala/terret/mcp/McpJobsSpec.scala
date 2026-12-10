@@ -24,6 +24,7 @@ import terret.error.TerretError
 import terret.session.{SessionClosure, SessionId}
 import terret.event.{Event, TurnOutcome}
 import terret.harness.{
+  ContinuationRef,
   ContinuationSupport,
   ExecutionSupport,
   Harness,
@@ -82,6 +83,10 @@ object McpJobsSpec extends ZIOSpecDefault:
     "find",
     "call",
     "inspect",
+    "models",
+    "upsert_alias",
+    "delete_alias",
+    "register_alias",
     "gh_pr_list",
     "gh_pr_view",
     "gh_pr_checks",
@@ -1232,6 +1237,7 @@ object McpJobsSpec extends ZIOSpecDefault:
 
   private final class StandIn(inner: InMemory, override val capabilities: HarnessCapabilities) extends Harness:
     def key: HarnessKey                              = inner.key
+    def release(ref: ContinuationRef): UIO[Unit]     = inner.release(ref)
     def open(id: SessionId, request: SessionRequest) = inner.open(id, request)
 
   private def terminal(status: StatusView): Boolean =

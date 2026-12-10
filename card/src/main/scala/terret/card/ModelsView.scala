@@ -8,6 +8,7 @@ import heddle.Endpoint
 import heddle.mcp.apps.ui.*
 import heddle.mcp.apps.{Grant, Shed, UiUri, Visibility}
 import heddle.mcp.client.McpError
+import terret.catalog.{AliasForm, Provider, Route, SaveAuth, ShownAuth}
 import zio.*
 
 /** Edits the alias catalog. Save and delete are app-only, so the model cannot write a key. */
@@ -90,12 +91,12 @@ object ModelsView extends ZIOAppDefault:
           A.id("models"),
           StateAttr.dataState(state).toAttr,
           E.p(A.id("model-status"), status),
-          forEach(aliases)(_.alias) { row =>
+          forEach(aliases)(row => row.alias.value) { row =>
             E.div(
               Face.Row,
-              data("data-alias", row.alias),
-              E.span(Face.Names, row.names.mkString(" ")),
-              E.span(data("data-auth", row.auth), if row.keySaved then "key saved" else row.auth),
+              data("data-alias", row.alias.value),
+              E.span(Face.Names, Route.names(row.alias).mkString(" ")),
+              E.span(data("data-auth", ShownAuth.kind(row.auth)), ShownAuth.words(row.auth)),
               E.button(
                 A.`type`("button"),
                 data("data-control", "delete-alias"),
@@ -133,15 +134,24 @@ object ModelsView extends ZIOAppDefault:
               "Save alias",
               Ev.onClick(_ =>
                 for
-                  a      <- alias.get
-                  b      <- base.get
-                  up     <- upstream.get
-                  kind   <- auth.get
-                  name   <- authName.get
-                  key    <- secret.get
-                  work   <- worker.get
-                  result <- bridge.call(_.upsert_alias)(SaveModel(a, b, up, kind, name, key, work)).either
-                  _      <- remember(result, "could not save")
+                  a    <- alias.get
+                  b    <- base.get
+                  up   <- upstream.get
+                  kind <- auth.get
+                  name <- authName.get
+                  key  <- secret.get
+                  work <- worker.get
+                  _    <- AliasForm.accept(a, b, up, kind, name, key, work) match
+                    case Left(_)      => remember(Left(()), "could not save")
+                    case Right(draft) =>
+                      val form = SaveModel(
+                        draft.alias,
+                        Provider.OpenAi(draft.base),
+                        draft.upstream,
+                        SaveAuth.from(draft.auth, draft.secret),
+                        draft.worker,
+                      )
+                      bridge.call(_.upsert_alias)(form).either.flatMap(remember(_, "could not save"))
                 yield ()
               ),
             ),

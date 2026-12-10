@@ -14,7 +14,7 @@ import terret.hooks.Hooks
 import terret.memory.{InMemory, Script}
 import terret.milestone.Milestones
 import terret.permission.{Ceiling, Permission, PermissionPolicy, SessionTools}
-import terret.session.{CheckpointReceipt, SessionId, SessionIndex, SessionIndexError, SessionRow}
+import terret.session.{CheckpointReceipt, SessionClosure, SessionId, SessionIndex, SessionIndexError, SessionRow}
 import terret.workspace.Workspace
 import zio.json.*
 import zio.json.ast.Json
@@ -533,7 +533,9 @@ object StepUpSpec extends ZIOSpecDefault:
     def get(id: SessionId): IO[SessionIndexError, Option[SessionRow]] =
       rows.get.map(row => Option.when(row.session == id)(row))
 
-    def forget(workspace: Workspace): IO[SessionIndexError, Unit] = ZIO.unit
+    def end(id: SessionId, closure: SessionClosure): IO[SessionIndexError, Unit]      = ZIO.unit
+    def forget(workspace: Workspace): IO[SessionIndexError, Chunk[SavedContinuation]] =
+      ZIO.succeed(Chunk.empty)
 
   private val openAll = OpenJob("/work", Chunk(Permission.ReadWorkspace))
 

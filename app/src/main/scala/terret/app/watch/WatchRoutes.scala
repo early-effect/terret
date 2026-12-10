@@ -5,7 +5,7 @@ import heddle.route.{Handler, PathDsl, Routes}
 import heddle.sse.Sse
 import terret.Terret
 import terret.app.{AuthLog, AuthReason}
-import terret.catalog.{Alias, AliasCatalog, AliasForm}
+import terret.catalog.{Alias, AliasCatalog, AliasForm, AliasRecords}
 import terret.mcp.{McpApprovalQueue, ModelListing}
 import terret.session.SessionId
 import zio.durationInt
@@ -176,7 +176,7 @@ object WatchRoutes:
       ) match
         case Left(_)      => ZIO.succeed(seal(WatchSecurity.notice("alias was not saved", Status.BadRequest)))
         case Right(draft) =>
-          AliasForm
+          AliasRecords
             .store(aliases, draft)
             .foldZIO(
               _ => ZIO.succeed(seal(WatchSecurity.notice("alias was not saved", Status.BadRequest))),

@@ -35,22 +35,34 @@ object SessionViewSpec extends ZIOSpecDefault:
     tests @@ TestAspect.sequential @@ NodeDom.aspect @@ TestAspect.timeout(30.seconds)
 
   private def cases = suite("session view")(
-    test("a host without the capability paints the launch result and makes no resource requests") {
+    test("a host without subscribe reads the session on an interval and on a forwarded update") {
       framed(Offer.Unsupported) { (root, peer) =>
         ZIO.scoped {
           for
             _       <- SessionView.mount(peer.view, root)
             _       <- launch(peer.host)
             _       <- painted(root, "session-state", "Open")
+            initial <- ZIO.succeed(text(root, "liveness"))
+            first   <- peer.reads.take
+            _       <- reply(peer.host, first, SessionPhase.Running)
+            _       <- painted(root, "session-state", "Running")
+            _       <- painted(root, "liveness", "live")
+            _       <- TestClock.adjust(SessionView.pollInterval)
+            next    <- peer.reads.take
+            _       <- reply(peer.host, next, SessionPhase.Completed)
+            _       <- painted(root, "session-state", "Completed")
             _       <- peer.host.send(updated(SessionStates.uri))
+            pushed  <- peer.reads.take
+            _       <- reply(peer.host, pushed, SessionPhase.Running)
+            _       <- painted(root, "session-state", "Running")
             methods <- peer.methods.get
-            label   <- ZIO.succeed(text(root, "liveness"))
             card    <- ZIO.succeed(text(root, "session"))
           yield assertTrue(
-            label.contains(SessionView.NotLive),
+            initial.contains(SessionView.NotLive),
             card.exists(_.contains("SpawnSubagents")),
             card.exists(_.contains("/work")),
-            methods == Chunk("ui/initialize"),
+            methods.contains(Methods.ReadResource),
+            !methods.contains(Methods.SubscribeResource),
           )
         }
       }

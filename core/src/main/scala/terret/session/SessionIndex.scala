@@ -22,6 +22,7 @@ final case class SessionRow(
     model: Option[ModelKey],
     tools: SessionTools,
     continuation: SavedContinuation = SavedContinuation.ProcessLocal,
+    closure: Option[SessionClosure] = None,
 )
 
 enum SessionIndexError:
@@ -38,7 +39,8 @@ trait SessionIndex:
   def publish(row: SessionRow)(onCommit: CheckpointReceipt => UIO[Unit]): IO[SessionIndexError, Unit]
   def checkpoint(id: SessionId, ref: ContinuationRef): IO[SessionIndexError, CheckpointReceipt]
   def get(id: SessionId): IO[SessionIndexError, Option[SessionRow]]
-  def forget(workspace: Workspace): IO[SessionIndexError, Unit]
+  def end(id: SessionId, closure: SessionClosure): IO[SessionIndexError, Unit]
+  def forget(workspace: Workspace): IO[SessionIndexError, Chunk[SavedContinuation]]
 end SessionIndex
 
 object SessionIndex:
@@ -51,8 +53,9 @@ object SessionIndex:
     def checkpoint(id: SessionId, ref: ContinuationRef): IO[SessionIndexError, CheckpointReceipt] =
       ZIO.succeed(CheckpointReceipt.ProcessLocal)
 
-    def get(id: SessionId): IO[SessionIndexError, Option[SessionRow]] = ZIO.none
-    def forget(workspace: Workspace): IO[SessionIndexError, Unit]     = ZIO.unit
+    def get(id: SessionId): IO[SessionIndexError, Option[SessionRow]]                 = ZIO.none
+    def end(id: SessionId, closure: SessionClosure): IO[SessionIndexError, Unit]      = ZIO.unit
+    def forget(workspace: Workspace): IO[SessionIndexError, Chunk[SavedContinuation]] = ZIO.succeed(Chunk.empty)
 
   /** One index owns writes to `path`. A fresh index reads the latest committed file. */
   def file(path: Path): UIO[SessionIndex] =
@@ -72,7 +75,7 @@ object SessionIndex:
   private final case class LegacyPayload(sessionId: String, history: Option[UUID]) derives JsonEncoder
 
   private enum RowFault:
-    case Session, Workspace, Allow, Model, Tools, Row, Duplicate, Continuation
+    case Session, Workspace, Allow, Model, Tools, Row, Duplicate, Continuation, Closure
 
   private final case class Indexed(workspace: Option[Workspace], metadata: Option[SessionRow], raw: Json.Obj)
   private type Rows = VectorMap[SessionId, Indexed]
@@ -114,11 +117,34 @@ object SessionIndex:
         }
         .map(_.get(id).flatMap(_.metadata))
 
-    def forget(workspace: Workspace): IO[SessionIndexError, Unit] =
+    def end(id: SessionId, closure: SessionClosure): IO[SessionIndexError, Unit] =
+      lock.withPermit {
+        for
+          current <- load
+          entry   <- ZIO.fromOption(current.get(id)).orElseFail(SessionIndexError.Unwritable)
+          row     <- ZIO.fromOption(entry.metadata).orElseFail(SessionIndexError.Unwritable)
+          next = row.copy(closure = Some(closure))
+          _ <- commit(current.updated(id, entry.copy(metadata = Some(next), raw = withClosure(entry.raw, closure))))(
+            ZIO.unit
+          )
+        yield ()
+      }
+
+    def forget(workspace: Workspace): IO[SessionIndexError, Chunk[SavedContinuation]] =
       lock.withPermit {
         load.flatMap { current =>
-          val kept = current.filterNot { (_, entry) => entry.workspace.exists(_.path.startsWith(workspace.path)) }
-          if kept.size == current.size then ZIO.unit else commit(kept)(ZIO.unit)
+          val dropped = current.filter { (_, entry) => entry.workspace.exists(_.path.startsWith(workspace.path)) }
+          val kept    = current.filterNot { (id, _) => dropped.contains(id) }
+          val saved   = Chunk.fromIterator(dropped.valuesIterator).flatMap { entry =>
+            entry.metadata match
+              case Some(row) =>
+                row.continuation match
+                  case saved @ SavedContinuation.Saved(_)                         => Chunk(saved)
+                  case SavedContinuation.ProcessLocal | SavedContinuation.Pending => Chunk.empty
+              case None => Chunk.empty
+          }
+          val write = if dropped.isEmpty then ZIO.unit else commit(kept)(ZIO.unit)
+          write.as(saved)
         }
       }
 
@@ -221,15 +247,16 @@ object SessionIndex:
     Json.Obj("sessions" -> Json.Arr(Chunk.fromIterator(rows.valuesIterator.map(_.raw)))).toJson + "\n"
 
   private def stored(row: SessionRow): Json.Obj =
-    val allow = Permission.values.iterator.filter(row.allow.allow.contains).map(p => Json.Str(p.productPrefix))
-    Json.Obj(
+    val allow  = Permission.values.iterator.filter(row.allow.allow.contains).map(p => Json.Str(p.productPrefix))
+    val fields = Chunk(
       "session"      -> Json.Str(row.session.value),
       "workspace"    -> Json.Str(row.workspace.path.toString),
       "allow"        -> Json.Arr(Chunk.fromIterator(allow)),
       "model"        -> row.model.fold[Json](Json.Null)(key => Json.Str(key.value)),
       "tools"        -> storedTools(row.tools),
       "continuation" -> storedContinuation(row.continuation),
-    )
+    ) ++ row.closure.map(closure => "closure" -> Json.Str(closure.productPrefix))
+    Json.Obj(fields)
 
   private def storedTools(tools: SessionTools): Json.Obj = tools match
     case SessionTools.Unset          => Json.Obj("grants" -> Json.Arr(Chunk.empty), "narrowed" -> Json.Bool(false))
@@ -256,6 +283,9 @@ object SessionIndex:
 
   private def field(obj: Json.Obj, name: String): Option[Json] =
     obj.fields.collectFirst { case (key, value) if key == name => value }
+
+  private def withClosure(obj: Json.Obj, closure: SessionClosure): Json.Obj =
+    Json.Obj(obj.fields.filterNot(_._1 == "closure") :+ ("closure" -> Json.Str(closure.productPrefix)))
 
   private def withContinuation(obj: Json.Obj, continuation: SavedContinuation): Json.Obj =
     Json.Obj(
@@ -298,11 +328,14 @@ object SessionIndex:
       allow <- named(found.allow)
       model <- found.model match
         case None        => Right(None)
-        case Some("")    => Left(RowFault.Model)
-        case Some(value) => Right(Some(ModelKey(value)))
-      tools <- toolsOf(found.tools)
-      saved <- continuation
-    yield SessionRow(session, workspace, Ceiling(allow), model, tools, saved)
+        case Some(value) => ModelKey.from(value).left.map(_ => RowFault.Model).map(Some(_))
+      tools   <- toolsOf(found.tools)
+      saved   <- continuation
+      closure <- field(obj, "closure") match
+        case None | Some(Json.Null) => Right(None)
+        case Some(Json.Str(name))   => closureOf(name).map(Some(_))
+        case Some(_)                => Left(RowFault.Closure)
+    yield SessionRow(session, workspace, Ceiling(allow), model, tools, saved, closure)
 
   private def legacyOf(obj: Json.Obj, session: SessionId): Either[RowFault, SavedContinuation] =
     val history = field(obj, "grokHistory") match
@@ -315,6 +348,9 @@ object SessionIndex:
         .map(_ => RowFault.Continuation)
         .map(SavedContinuation.Saved(_))
     }
+
+  private def closureOf(name: String): Either[RowFault, SessionClosure] =
+    SessionClosure.values.find(_.productPrefix == name).toRight(RowFault.Closure)
 
   private def continuationOf(wire: Json): Either[RowFault, SavedContinuation] = wire match
     case obj: Json.Obj =>

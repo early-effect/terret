@@ -26,7 +26,7 @@ import zio.json.*
 import zio.json.ast.Json
 import zio.stream.ZStream
 import zio.test.*
-import zio.{Chunk, Exit, Promise, Ref, Scope, ZIO}
+import zio.{Chunk, Exit, Promise, Ref, Scope, UIO, ZIO}
 
 import scala.annotation.unused
 
@@ -446,6 +446,8 @@ object SessionGhSpec extends ZIOSpecDefault:
     val key          = HarnessKey("probe")
     val capabilities = probeCapabilities
 
+    def release(ref: ContinuationRef): UIO[Unit] = ZIO.unit
+
     def open(id: SessionId, request: SessionRequest): ZIO[Scope, HarnessFailure, HarnessSession] =
       val listen = SessionGhListen(8091)
       for
@@ -473,6 +475,8 @@ object SessionGhSpec extends ZIOSpecDefault:
     val key          = HarnessKey("probe")
     val capabilities = probeCapabilities
 
+    def release(ref: ContinuationRef): UIO[Unit] = ZIO.unit
+
     def open(id: SessionId, request: SessionRequest): ZIO[Scope, HarnessFailure, HarnessSession] =
       for
         conn   <- SessionGhConnection.mint
@@ -495,6 +499,7 @@ object SessionGhSpec extends ZIOSpecDefault:
   private def parked: HarnessSession = new:
     def model                                                                             = None
     def continuation                                                                      = SavedContinuation.Pending
+    def release: UIO[Unit]                                                                = ZIO.unit
     def prepare(@unused ref: TurnRef, @unused prompt: Prompt, @unused output: TurnOutput) =
       ZIO.succeed(new HarnessTurn:
         def stop = ZIO.unit

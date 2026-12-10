@@ -17,7 +17,8 @@ object BearerMintSpec extends ZIOSpecDefault:
           dir     <- scratch
           seen    <- Ref.make(Chunk.empty[Boolean])
           catalog <- AliasCatalog.files(dir)
-          _       <- catalog.upsertProvider(provider(helper, 5))
+          built   <- ZIO.fromEither(provider(helper, 5)).mapError(_ => CatalogFault.Rejected)
+          _       <- catalog.upsertProvider(built)
           mint    <- BearerMint.live(catalog, recording(seen))
           auth = ThinkerAuth.Provider(AuthProviderName("bedrock-sso"))
           first  <- mint.bearer(auth, refresh = false)
@@ -65,7 +66,8 @@ object BearerMintSpec extends ZIOSpecDefault:
         for
           dir     <- scratch
           catalog <- AliasCatalog.files(dir)
-          _       <- catalog.upsertProvider(provider(helper, 1))
+          built   <- ZIO.fromEither(provider(helper, 1)).mapError(_ => CatalogFault.Rejected)
+          _       <- catalog.upsertProvider(built)
           mint    <- BearerMint.live(catalog, stuck)
           fiber   <- mint.bearer(ThinkerAuth.Provider(AuthProviderName("bedrock-sso")), refresh = false).either.fork
           _       <- TestClock.adjust(1.second)
@@ -75,8 +77,8 @@ object BearerMintSpec extends ZIOSpecDefault:
     },
   )
 
-  private def provider(command: HelperCommand, timeout: Long): AuthProvider =
-    AuthProvider(AuthProviderName("bedrock-sso"), command, Chunk.empty, None, timeout)
+  private def provider(command: HelperCommand, timeout: Long): Either[AuthProvider.Reject, AuthProvider] =
+    AuthProvider.from(AuthProviderName("bedrock-sso"), command, Chunk.empty, None, timeout)
 
   private def recording(seen: Ref[Chunk[Boolean]]): TokenCommand = new:
     def run(provider: AuthProvider, refresh: Boolean): IO[MintFault, (Secret, Long)] =

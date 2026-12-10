@@ -435,7 +435,7 @@ object ShellSandboxSpec extends ZIOSpecDefault:
           !TestHome.denied(bare, path),
         )
       },
-      (test("a hidden write outside the workspace does not land") {
+      TestHome.seatbelt(test("a hidden write outside the workspace does not land") {
         ZIO.scoped {
           for
             dirs    <- ZIO.acquireRelease(scratch)(dirs => deleteTree(dirs.root))
@@ -443,8 +443,8 @@ object ShellSandboxSpec extends ZIOSpecDefault:
             result  <- prove(dirs, sandbox)
           yield result
         }
-      } @@ TestAspect.withLiveSystem @@ TestAspect.timeout(30.seconds)).whenZIO(TestHome.open),
-      (test("a hidden write is refused where sandbox-exec is missing") {
+      } @@ TestAspect.withLiveSystem @@ TestAspect.timeout(30.seconds)),
+      TestHome.withoutSeatbelt(test("a hidden write is refused where sandbox-exec is missing") {
         ZIO.scoped {
           for
             dirs    <- ZIO.acquireRelease(scratch)(dirs => deleteTree(dirs.root))
@@ -458,157 +458,159 @@ object ShellSandboxSpec extends ZIOSpecDefault:
             )
           yield assertTrue(ShellWrite.effect(shown) == ShellEffect.ReadOnly) && result
         }
-      } @@ TestAspect.timeout(30.seconds)).when(!ShellSandbox.available),
-      suite("macos sandbox")(
-        test("a nested Desktop grant opens only its configured access while a sibling stays closed") {
-          def writeArgv(path: Path): Chunk[String] =
-            Chunk("/bin/sh", "-c", """printf x > "$1"""", "sh", path.toString)
+      } @@ TestAspect.timeout(30.seconds)),
+      TestHome.seatbelt(
+        suite("macos sandbox")(
+          test("a nested Desktop grant opens only its configured access while a sibling stays closed") {
+            def writeArgv(path: Path): Chunk[String] =
+              Chunk("/bin/sh", "-c", """printf x > "$1"""", "sh", path.toString)
 
-          ZIO.scoped {
-            for
-              home <- ZIO.acquireRelease(TestHome.scratch("personal-live"))(TestHome.delete)
-              work      = home.resolve("work")
-              desktop   = home.resolve("Desktop")
-              shared    = desktop.resolve("shared")
-              note      = shared.resolve("note.txt")
-              sibling   = desktop.resolve("private.txt")
-              marker    = shared.resolve("marker.txt")
-              dataAlias = Path.of("/System/Volumes/Data").resolve(Path.of("/").relativize(note))
-              readNote  = Chunk("/bin/cat", note.toString)
-              bounds    = ShellBounds(work, Chunk(work), Chunk(work), network = false, writable = true)
-              readOnly  = bounds.copy(reads = bounds.reads :+ shared)
-              readWrite = bounds.copy(writes = bounds.writes :+ shared)
-              _ <- TestHome.lay {
-                Files.createDirectory(work)
-                Files.createDirectories(shared)
-              }
-              _            <- write(note, "shared")
-              _            <- write(sibling, "private")
-              sandbox      <- ShellSandbox.make(home)
-              profile      <- sandbox.profile(bounds)
-              deniedRoot   <- sandbox.run(Chunk("/usr/bin/stat", desktop.toString), bounds)
-              defaultRead  <- sandbox.run(readNote, bounds)
-              hasDataAlias <- ZIO.attemptBlocking(Files.exists(dataAlias)).orDie
-              aliasRead    <- sandbox.run(Chunk("/bin/cat", dataAlias.toString), bounds).when(hasDataAlias)
-              grantedRead  <- sandbox.run(readNote, readOnly)
-              deniedWrite  <- sandbox.run(writeArgv(marker), readOnly)
-              absent       <- missing(marker)
-              grantedWrite <- sandbox.run(writeArgv(marker), readWrite)
-              written      <- text(marker)
-              siblingRead  <- sandbox.run(Chunk("/bin/cat", sibling.toString), readWrite)
-              siblingWrite <- sandbox.run(writeArgv(sibling), readWrite)
-              kept         <- text(sibling)
-            yield
-              val lines        = profile.split('\n')
-              val missingRules = personalRoots(home).flatMap { path =>
-                Chunk(denySub("file-read*", path), denySub("file-write*", path)).filterNot(lines.contains(_))
-              }
-              assertTrue(
-                missingRules.isEmpty,
-                TestHome.denied(deniedRoot, desktop),
-                TestHome.denied(defaultRead, note),
-                aliasRead.forall(TestHome.denied(_, dataAlias)),
-                grantedRead.code == 0,
-                grantedRead.stdout == "shared",
-                TestHome.denied(deniedWrite, marker),
-                absent,
-                grantedWrite.code == 0,
-                written == "x",
-                TestHome.denied(siblingRead, sibling),
-                TestHome.denied(siblingWrite, sibling),
-                kept == "private",
+            ZIO.scoped {
+              for
+                home <- ZIO.acquireRelease(TestHome.scratch("personal-live"))(TestHome.delete)
+                work      = home.resolve("work")
+                desktop   = home.resolve("Desktop")
+                shared    = desktop.resolve("shared")
+                note      = shared.resolve("note.txt")
+                sibling   = desktop.resolve("private.txt")
+                marker    = shared.resolve("marker.txt")
+                dataAlias = Path.of("/System/Volumes/Data").resolve(Path.of("/").relativize(note))
+                readNote  = Chunk("/bin/cat", note.toString)
+                bounds    = ShellBounds(work, Chunk(work), Chunk(work), network = false, writable = true)
+                readOnly  = bounds.copy(reads = bounds.reads :+ shared)
+                readWrite = bounds.copy(writes = bounds.writes :+ shared)
+                _ <- TestHome.lay {
+                  Files.createDirectory(work)
+                  Files.createDirectories(shared)
+                }
+                _            <- write(note, "shared")
+                _            <- write(sibling, "private")
+                sandbox      <- ShellSandbox.make(home)
+                profile      <- sandbox.profile(bounds)
+                deniedRoot   <- sandbox.run(Chunk("/usr/bin/stat", desktop.toString), bounds)
+                defaultRead  <- sandbox.run(readNote, bounds)
+                hasDataAlias <- ZIO.attemptBlocking(Files.exists(dataAlias)).orDie
+                aliasRead    <- sandbox.run(Chunk("/bin/cat", dataAlias.toString), bounds).when(hasDataAlias)
+                grantedRead  <- sandbox.run(readNote, readOnly)
+                deniedWrite  <- sandbox.run(writeArgv(marker), readOnly)
+                absent       <- missing(marker)
+                grantedWrite <- sandbox.run(writeArgv(marker), readWrite)
+                written      <- text(marker)
+                siblingRead  <- sandbox.run(Chunk("/bin/cat", sibling.toString), readWrite)
+                siblingWrite <- sandbox.run(writeArgv(sibling), readWrite)
+                kept         <- text(sibling)
+              yield
+                val lines        = profile.split('\n')
+                val missingRules = personalRoots(home).flatMap { path =>
+                  Chunk(denySub("file-read*", path), denySub("file-write*", path)).filterNot(lines.contains(_))
+                }
+                assertTrue(
+                  missingRules.isEmpty,
+                  TestHome.denied(deniedRoot, desktop),
+                  TestHome.denied(defaultRead, note),
+                  aliasRead.forall(TestHome.denied(_, dataAlias)),
+                  grantedRead.code == 0,
+                  grantedRead.stdout == "shared",
+                  TestHome.denied(deniedWrite, marker),
+                  absent,
+                  grantedWrite.code == 0,
+                  written == "x",
+                  TestHome.denied(siblingRead, sibling),
+                  TestHome.denied(siblingWrite, sibling),
+                  kept == "private",
+                )
+            }
+          } @@ TestAspect.timeout(30.seconds),
+          test("a tagged deny default still allows a workspace command and refuses an outside read") {
+            ZIO.scoped {
+              for
+                dirs    <- ZIO.acquireRelease(scratch)(dirs => deleteTree(dirs.root))
+                sandbox <- ShellSandbox.make(FileRoots.home)
+                hidden = dirs.outside.resolve("hidden.txt")
+                _ <- ZIO.attemptBlocking(Files.writeString(hidden, "secret")).orDie
+                bounds = ShellBounds(
+                  dirs.workspace,
+                  Chunk(dirs.workspace),
+                  Chunk.empty,
+                  network = false,
+                  writable = false,
+                )
+                profile <- sandbox.profile(bounds)
+                allowed <- sandbox.run(Chunk("/bin/sh", "-c", "printf ok"), bounds)
+                denied  <- sandbox.run(Chunk("/bin/cat", hidden.toString), bounds)
+              yield assertTrue(
+                profile.contains("(deny default (with message \"" + DenialTag.probe.text + "\"))"),
+                profile.contains("(allow process*)"),
+                allowed.code == 0 && allowed.stdout == "ok",
+                TestHome.denied(denied, hidden),
+                !denied.stdout.contains("secret"),
               )
-          }
-        } @@ TestAspect.timeout(30.seconds),
-        test("a tagged deny default still allows a workspace command and refuses an outside read") {
-          ZIO.scoped {
-            for
-              dirs    <- ZIO.acquireRelease(scratch)(dirs => deleteTree(dirs.root))
-              sandbox <- ShellSandbox.make(FileRoots.home)
-              hidden = dirs.outside.resolve("hidden.txt")
-              _ <- ZIO.attemptBlocking(Files.writeString(hidden, "secret")).orDie
-              bounds = ShellBounds(
-                dirs.workspace,
-                Chunk(dirs.workspace),
-                Chunk.empty,
-                network = false,
-                writable = false,
-              )
-              profile <- sandbox.profile(bounds)
-              allowed <- sandbox.run(Chunk("/bin/sh", "-c", "printf ok"), bounds)
-              denied  <- sandbox.run(Chunk("/bin/cat", hidden.toString), bounds)
-            yield assertTrue(
-              profile.contains("(deny default (with message \"" + DenialTag.probe.text + "\"))"),
-              profile.contains("(allow process*)"),
-              allowed.code == 0 && allowed.stdout == "ok",
-              TestHome.denied(denied, hidden),
-              !denied.stdout.contains("secret"),
-            )
-          }
-        } @@ TestAspect.timeout(30.seconds),
-        test("openssl.cnf is readable and a neighbor under /private/etc is not") {
-          val probe = Path.of("/private/etc/ssl", "terret-tls-" + UUID.randomUUID.toString)
-          val pass  = Path.of("/private/etc/master.passwd")
-          ZIO.scoped {
-            ZIO
-              .acquireRelease(ZIO.attemptBlocking(Files.exists(probe)).orDie) { existed =>
-                ZIO.attemptBlocking {
-                  if !existed && Files.exists(probe) then Files.deleteIfExists(probe)
-                }.ignore
-              }
-              .flatMap { existed =>
-                for
-                  dirs    <- ZIO.acquireRelease(scratch)(dirs => deleteTree(dirs.root))
-                  sandbox <- ShellSandbox.make(FileRoots.home)
-                  bounds = ShellBounds(
-                    dirs.workspace,
-                    Chunk(dirs.workspace),
-                    Chunk(dirs.workspace),
-                    network = false,
-                    writable = true,
-                  )
-                  profile  <- sandbox.profile(bounds)
-                  read     <- sandbox.run(Chunk("/bin/cat", "/private/etc/ssl/openssl.cnf"), bounds)
-                  alias    <- sandbox.run(Chunk("/bin/cat", "/etc/ssl/openssl.cnf"), bounds)
-                  wrote    <- sandbox.run(Chunk("/usr/bin/touch", probe.toString), bounds)
-                  neighbor <- sandbox.run(Chunk("/bin/cat", pass.toString), bounds)
-                  left     <- ZIO.attemptBlocking(Files.exists(probe)).orDie
-                yield
-                  val lines = profile.split('\n')
-                  assertTrue(
-                    !existed,
-                    lines.contains(readSub("/private/etc/ssl")),
-                    lines.contains(readSub("/etc/ssl")),
-                    !lines.contains(writeSub("/private/etc/ssl")),
-                    !lines.contains(writeSub("/etc/ssl")),
-                  ) && assertTrue(
-                    !lines.contains(readSub("/private/etc")),
-                    !lines.contains(readSub("/etc")),
-                    !profile.contains("master.passwd"),
-                    read.code == 0,
-                  ) && assertTrue(
-                    read.stdout.nonEmpty,
-                    alias.code == 0,
-                    alias.stdout == read.stdout,
-                    TestHome.denied(wrote, probe),
-                  ) && assertTrue(
-                    !left,
-                    TestHome.denied(neighbor, pass),
-                    neighbor.stdout.isEmpty,
-                  )
-              }
-          }
-        } @@ TestAspect.timeout(30.seconds),
-        test("git --version, a quoted echo, and an outside write are separate argv") {
-          ZIO.scoped {
-            for
-              dirs    <- ZIO.acquireRelease(scratch)(dirs => deleteTree(dirs.root))
-              sandbox <- ShellSandbox.make(FileRoots.home)
-              result  <- separateArgv(dirs, sandbox)
-            yield result
-          }
-        } @@ TestAspect.timeout(30.seconds),
-      ).whenZIO(TestHome.open),
+            }
+          } @@ TestAspect.timeout(30.seconds),
+          test("openssl.cnf is readable and a neighbor under /private/etc is not") {
+            val probe = Path.of("/private/etc/ssl", "terret-tls-" + UUID.randomUUID.toString)
+            val pass  = Path.of("/private/etc/master.passwd")
+            ZIO.scoped {
+              ZIO
+                .acquireRelease(ZIO.attemptBlocking(Files.exists(probe)).orDie) { existed =>
+                  ZIO.attemptBlocking {
+                    if !existed && Files.exists(probe) then Files.deleteIfExists(probe)
+                  }.ignore
+                }
+                .flatMap { existed =>
+                  for
+                    dirs    <- ZIO.acquireRelease(scratch)(dirs => deleteTree(dirs.root))
+                    sandbox <- ShellSandbox.make(FileRoots.home)
+                    bounds = ShellBounds(
+                      dirs.workspace,
+                      Chunk(dirs.workspace),
+                      Chunk(dirs.workspace),
+                      network = false,
+                      writable = true,
+                    )
+                    profile  <- sandbox.profile(bounds)
+                    read     <- sandbox.run(Chunk("/bin/cat", "/private/etc/ssl/openssl.cnf"), bounds)
+                    alias    <- sandbox.run(Chunk("/bin/cat", "/etc/ssl/openssl.cnf"), bounds)
+                    wrote    <- sandbox.run(Chunk("/usr/bin/touch", probe.toString), bounds)
+                    neighbor <- sandbox.run(Chunk("/bin/cat", pass.toString), bounds)
+                    left     <- ZIO.attemptBlocking(Files.exists(probe)).orDie
+                  yield
+                    val lines = profile.split('\n')
+                    assertTrue(
+                      !existed,
+                      lines.contains(readSub("/private/etc/ssl")),
+                      lines.contains(readSub("/etc/ssl")),
+                      !lines.contains(writeSub("/private/etc/ssl")),
+                      !lines.contains(writeSub("/etc/ssl")),
+                    ) && assertTrue(
+                      !lines.contains(readSub("/private/etc")),
+                      !lines.contains(readSub("/etc")),
+                      !profile.contains("master.passwd"),
+                      read.code == 0,
+                    ) && assertTrue(
+                      read.stdout.nonEmpty,
+                      alias.code == 0,
+                      alias.stdout == read.stdout,
+                      TestHome.denied(wrote, probe),
+                    ) && assertTrue(
+                      !left,
+                      TestHome.denied(neighbor, pass),
+                      neighbor.stdout.isEmpty,
+                    )
+                }
+            }
+          } @@ TestAspect.timeout(30.seconds),
+          test("git --version, a quoted echo, and an outside write are separate argv") {
+            ZIO.scoped {
+              for
+                dirs    <- ZIO.acquireRelease(scratch)(dirs => deleteTree(dirs.root))
+                sandbox <- ShellSandbox.make(FileRoots.home)
+                result  <- separateArgv(dirs, sandbox)
+              yield result
+            }
+          } @@ TestAspect.timeout(30.seconds),
+        )
+      ),
     )
   end spec
 

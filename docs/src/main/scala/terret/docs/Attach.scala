@@ -9,20 +9,27 @@ import zio.{ConfigProvider, ZIO}
 object Attach extends DocSpec:
   def doc = page("Attach")(
     md"""
-The process listens on HTTP at `127.0.0.1`, port 8080, path `/mcp`. `terret.app.Main` listens on
-HTTP by default. Point a host at `http://127.0.0.1:8080/mcp`.
+Attaching is how a host reaches the Terret process. The usual way is HTTP on this machine.
 
-HTTP, including the local listener, refuses `/mcp` unless header `x-terret-key` matches the
-configured key. There is one key. The [Config](config.html) page covers how to set it. A missing
-source on HTTP logs the error and exits non-zero.
+The process listens at `127.0.0.1`, port 8080, path `/mcp`. `terret.app.Main` listens on
+HTTP by default. Point the host at `http://127.0.0.1:8080/mcp`.
+
+```text
+http://127.0.0.1:8080/mcp
+x-terret-key: <the key from terret.conf>
+```
+
+The **key** is a shared secret in that header. HTTP refuses `/mcp` unless the header matches
+the configured key. There is one key. The [Config](config.html) page covers how to set it. A
+missing source on HTTP logs the error and exits non-zero.
 
 Warp's local agent reads `.warp/.mcp.json` in the project or in the home directory. The file names
 that URL. A bind on `0.0.0.0` or `::` is not an address a local client can open. The file uses
 `127.0.0.1` instead. An IPv6 address is written in brackets.
 
-Stdio is the other listen mode. It offers the same jobs and trusts the owner of the pipe.
-`events/subscribe` on that pipe stays forbidden.
-Optional [MCP passkey step-up](security.html) applies to mutating tools on either transport.
+**Stdio** is the other listen mode. The host starts Terret and talks over the pipe. It offers the
+same jobs and trusts the owner of the pipe. `events/subscribe` on that pipe stays forbidden.
+Optional [passkey step-up](security.html) applies to mutating tools on either transport.
 """,
     exampleZIO {
       ZIO

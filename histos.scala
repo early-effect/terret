@@ -24,6 +24,7 @@ object build extends HistosBuild:
     val core            = ship
       .parent(Jvm)(scala3)
       .in(path"core")
+      .roots(identitySources)
       .scalac(
         ScalacFlag.Deprecation,
         ScalacFlag.Feature,
@@ -105,7 +106,7 @@ object build extends HistosBuild:
     )
     val card = module("card", Js)(scala3)
       .in(path"card")
-      .roots(domTests, cardWire(Js))
+      .roots(domTests, cardWire(Js), identitySources)
       .scalac(
         ScalacFlag.Deprecation,
         ScalacFlag.Feature,
@@ -118,8 +119,6 @@ object build extends HistosBuild:
       .jsModule(JsModuleKind.NoModule)
       .jsEnv(JsEnv.Node)
       .jsOptimize(JsOptimize.Full)
-      // Node. The default test job does not install Node, so name this suite to run it.
-      .lane(TestLane.Verify)
     // Each document links one main. `card` holds both views and their tests.
     val sessionCard = module("sessionCard", Js)(scala3)
       .dependsOn(card)
@@ -127,7 +126,6 @@ object build extends HistosBuild:
       .jsVersion(JsVersion("1.23.0"))
       .jsModule(JsModuleKind.NoModule)
       .jsOptimize(JsOptimize.Full)
-      .lane(TestLane.Verify)
       .main(MainClass("terret.card.SessionView"))
     val modelsCard = module("modelsCard", Js)(scala3)
       .dependsOn(card)
@@ -135,7 +133,6 @@ object build extends HistosBuild:
       .jsVersion(JsVersion("1.23.0"))
       .jsModule(JsModuleKind.NoModule)
       .jsOptimize(JsOptimize.Full)
-      .lane(TestLane.Verify)
       .main(MainClass("terret.card.ModelsView"))
     val watch = module("watch", Jvm, Js)(scala3)
       .in(path"watch")
@@ -161,8 +158,6 @@ object build extends HistosBuild:
       .jsModule(JsModuleKind.NoModule)
       .jsEnv(JsEnv.Node)
       .jsOptimize(JsOptimize.Full)
-      // Node. The default test job does not install Node, so name this suite to run it.
-      .lane(TestLane.Verify)
       .runPlatform(Js)
       .main(MainClass("terret.app.watch.Client"))
     val mcp = module("mcp", Jvm)(scala3)
@@ -225,6 +220,8 @@ object build extends HistosBuild:
       .testDependencies(zioTest, zioTestSbt)
       .note(PluginId("dev.earlyeffect.specular"), NoteKey("library"), shipNote(library.released.revision))
     Projects.scalafmt
+      .verify(VerifyTask.InProcess(JobName("test"), VerifyRun.Tests(TestSelection())))
+      .projectTasksIn(TaskProjection.Together)
       .runnerTools(RunnerTools(Some(NodeFloor(25)), None, None))
       .organization(organization"rocks.earlyeffect")
       .license(License(license"Apache-2.0", MetadataUri("https://www.apache.org/licenses/LICENSE-2.0.txt")))
@@ -258,6 +255,10 @@ object build extends HistosBuild:
 
   private def cardWire(platform: Platform): ScopedRoot =
     ScopedRoot(RepoPath("card-wire/src/main/scala"), SourceSet.Main, PlatformSelection.only(platform), RootKind.Sources)
+
+  /** Pure identity types. `core` publishes them. `card` compiles the same sources for Scala.js. */
+  private val identitySources: ScopedRoot =
+    ScopedRoot(RepoPath("identity/src/main/scala"), SourceSet.Main, PlatformSelection.All, RootKind.Sources)
 
   override def services =
     BuildServices.default

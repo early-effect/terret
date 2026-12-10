@@ -53,56 +53,58 @@ object GitGrantSpec extends ZIOSpecDefault:
           )
       }
     },
-    test("a relocated worktree profile grants its checkout and Git data but not neighboring checkouts") {
-      io(TestHome.prepare()) *> withRoot { root =>
-        val worktreeRoot = root.resolve("checkouts")
-        val other        = worktreeRoot.resolve("other")
-        val home         = root.resolve("home")
-        for
-          tree     <- linked(root, Some(worktreeRoot))
-          _        <- io(Files.createDirectory(home))
-          _        <- git(tree.main, Chunk("worktree", "add", "-q", other.toString, "-b", "other"))
-          otherGit <- readAdmin(other)
-          bound    <- SessionSandboxes.fresh(home, Some(tree.project), worktreeRoot = Some(worktreeRoot)).open
-          fallback <- SessionSandboxes.fresh(home, Some(tree.project)).open
-          bounds = ShellBounds(tree.work, Chunk(tree.work), Chunk(tree.work), network = false, writable = true)
-          profile     <- bound.sandbox.profile(bounds)
-          readOnly    <- bound.sandbox.profile(bounds.copy(writes = Chunk.empty, writable = false))
-          unrelocated <- fallback.sandbox.profile(bounds)
-        yield
-          val lines      = profile.split('\n')
-          val quietLines = readOnly.split('\n')
-          val objects    = tree.common.resolve("objects")
-          val commonHead = tree.common.resolve("HEAD")
-          val excluded   =
-            Chunk(
-              root,
-              worktreeRoot,
-              other,
-              tree.project,
-              tree.main,
-              tree.common,
-              tree.common.resolve("worktrees"),
-              otherGit,
+    TestHome.seatbelt(
+      test("a relocated worktree profile grants its checkout and Git data but not neighboring checkouts") {
+        io(TestHome.prepare()) *> withRoot { root =>
+          val worktreeRoot = root.resolve("checkouts")
+          val other        = worktreeRoot.resolve("other")
+          val home         = root.resolve("home")
+          for
+            tree     <- linked(root, Some(worktreeRoot))
+            _        <- io(Files.createDirectory(home))
+            _        <- git(tree.main, Chunk("worktree", "add", "-q", other.toString, "-b", "other"))
+            otherGit <- readAdmin(other)
+            bound    <- SessionSandboxes.fresh(home, Some(tree.project), worktreeRoot = Some(worktreeRoot)).open
+            fallback <- SessionSandboxes.fresh(home, Some(tree.project)).open
+            bounds = ShellBounds(tree.work, Chunk(tree.work), Chunk(tree.work), network = false, writable = true)
+            profile     <- bound.sandbox.profile(bounds)
+            readOnly    <- bound.sandbox.profile(bounds.copy(writes = Chunk.empty, writable = false))
+            unrelocated <- fallback.sandbox.profile(bounds)
+          yield
+            val lines      = profile.split('\n')
+            val quietLines = readOnly.split('\n')
+            val objects    = tree.common.resolve("objects")
+            val commonHead = tree.common.resolve("HEAD")
+            val excluded   =
+              Chunk(
+                root,
+                worktreeRoot,
+                other,
+                tree.project,
+                tree.main,
+                tree.common,
+                tree.common.resolve("worktrees"),
+                otherGit,
+              )
+            assertTrue(
+              lines.contains(read(tree.work)),
+              lines.contains(write(tree.work)),
+              lines.contains(read(tree.admin)),
+              lines.contains(write(tree.admin)),
+              lines.contains(read(objects)),
+              lines.contains(write(objects)),
+              lines.contains(read(commonHead)),
+              !lines.contains(write(commonHead)),
+              excluded.forall(path => !lines.exists(_.endsWith(s"(subpath \"$path\"))"))),
+              quietLines.contains(read(tree.admin)),
+              quietLines.contains(read(objects)),
+              !quietLines.contains(write(tree.admin)),
+              !quietLines.contains(write(objects)),
+              !unrelocated.split('\n').contains(read(tree.admin)),
             )
-          assertTrue(
-            lines.contains(read(tree.work)),
-            lines.contains(write(tree.work)),
-            lines.contains(read(tree.admin)),
-            lines.contains(write(tree.admin)),
-            lines.contains(read(objects)),
-            lines.contains(write(objects)),
-            lines.contains(read(commonHead)),
-            !lines.contains(write(commonHead)),
-            excluded.forall(path => !lines.exists(_.endsWith(s"(subpath \"$path\"))"))),
-            quietLines.contains(read(tree.admin)),
-            quietLines.contains(read(objects)),
-            !quietLines.contains(write(tree.admin)),
-            !quietLines.contains(write(objects)),
-            !unrelocated.split('\n').contains(read(tree.admin)),
-          )
+        }
       }
-    }.when(ShellSandbox.available),
+    ),
     test("without WriteWorkspace the shared git data is readable and not writable") {
       withRoot { root =>
         for

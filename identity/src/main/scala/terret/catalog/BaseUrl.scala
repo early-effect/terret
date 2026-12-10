@@ -5,6 +5,8 @@ import scala.quoted.*
 
 import java.net.URI
 
+import zio.json.JsonCodec
+
 /** An OpenAI-compatible origin. Public hosts are `https`. Loopback may be `http`, for a model running on this machine.
   */
 opaque type BaseUrl = String
@@ -17,6 +19,8 @@ object BaseUrl:
     else parse(raw)
 
   extension (url: BaseUrl) def value: String = url
+
+  given JsonCodec[BaseUrl] = textJson(raw => BaseUrl.from(raw).left.map(_.message), _.value)
 
   @publicInBinary private[terret] def trusted(raw: String): BaseUrl = raw
 

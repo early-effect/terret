@@ -28,6 +28,10 @@ object AcpAuthStrategy:
     !id.isBlank && !id.exists(ch => Character.isISOControl(ch))
 end AcpAuthStrategy
 
+private[grok] final case class Headless(headless: Boolean) derives JsonEncoder
+
+private[grok] final case class Authenticate(methodId: String, @jsonField("_meta") meta: Headless) derives JsonEncoder
+
 private[grok] object AcpAuth:
   private val requestId = Json.Str("terret-auth-1")
   private val preferred = Chunk("cached_token", "xai.api_key")
@@ -56,7 +60,7 @@ private[grok] object AcpAuth:
       .mapError(error => HarnessFailure.Protocol(ProtocolFault.Adapter(error.message)))
       .flatMap { selected =>
         ZIO.foreachDiscard(selected) { id =>
-          val params = Json.Obj("methodId" -> Json.Str(id), "_meta" -> Json.Obj("headless" -> Json.Bool(true)))
+          val params = Authenticate(id, Headless(true))
           pipe.write(Wire.request(requestId, "authenticate", params)) *> AcpTurn.await(pipe, requestId).unit
         }
       }

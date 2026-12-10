@@ -4,6 +4,7 @@ import terret.harness.{HarnessFailure, ProtocolFault}
 import terret.model.ModelKey
 import terret.permission.{Ceiling, PermissionPolicy}
 import terret.workspace.Workspace
+import zio.json.*
 import zio.json.ast.Json
 import zio.{Chunk, Scope, ZIO, ZLayer}
 
@@ -82,3 +83,9 @@ object AcpOpen:
     if config.approval == GrokApproval.Always then List("_meta" -> Json.Obj("yoloMode" -> Json.Bool(true)))
     else Nil
 end AcpOpen
+
+private[grok] final case class PromptText(@jsonField("type") kind: String, text: String) derives JsonEncoder
+
+private[grok] final case class SessionPrompt(sessionId: String, prompt: Chunk[PromptText]) derives JsonEncoder
+
+private[grok] final case class SessionRef(sessionId: String) derives JsonEncoder

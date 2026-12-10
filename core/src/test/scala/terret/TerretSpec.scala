@@ -522,6 +522,48 @@ object TerretSpec extends ZIOSpecDefault:
         )
       }
     },
+    test("close stays closed across restart and releases the continuation once") {
+      ZIO.scoped {
+        for
+          dir      <- scratch
+          root     <- workspace("/work")
+          opens    <- Ref.make(Chunk.empty[SessionId])
+          attaches <- Ref.make(Chunk.empty[SessionId])
+          releases <- Ref.make(Chunk.empty[SavedContinuation])
+          path    = dir.resolve(SessionIndex.FileName)
+          adapter = Learned(HarnessKey("learned"), opens, attaches, releases = releases)
+          id <- ZIO.scoped {
+            for
+              index   <- SessionIndex.file(path)
+              terret  <- Terret.make(adapter, TerretConfig.closed, Hooks.identity, index = index)
+              session <- terret.open(root)
+              _       <- terret.run(session.id, Prompt("learn")).runDrain
+              _       <- terret.close(session.id)
+            yield session.id
+          }
+          index   <- SessionIndex.file(path)
+          row     <- index.get(id)
+          resumed <- ZIO.scoped {
+            for
+              terret  <- Terret.make(adapter, TerretConfig.closed, Hooks.identity, index = index)
+              status  <- terret.status(id)
+              refused <- terret.open(root, resume = Some(id.value)).either
+              ran     <- terret.run(id, Prompt("again")).runCollect.either
+            yield (status, refused, ran)
+          }
+          (status, refused, ran) = resumed
+          seen     <- releases.get
+          attached <- attaches.get
+        yield assertTrue(
+          row.flatMap(_.closure).contains(SessionClosure.Shutdown),
+          status.closure.contains(SessionClosure.Shutdown),
+          refused == Left(TerretError.SessionClosed(id, SessionClosure.Shutdown)),
+          ran == Left(TerretError.SessionClosed(id, SessionClosure.Shutdown)),
+          attached.isEmpty,
+          seen.nonEmpty,
+        )
+      }
+    },
     test("a late provider checkpoint continues after restart without exposing its provider id") {
       ZIO.scoped {
         for
@@ -529,8 +571,9 @@ object TerretSpec extends ZIOSpecDefault:
           root     <- workspace("/work")
           opens    <- Ref.make(Chunk.empty[SessionId])
           attaches <- Ref.make(Chunk.empty[SessionId])
-          path    = dir.resolve(SessionIndex.FileName)
-          adapter = Learned(HarnessKey("learned"), opens, attaches)
+          path = dir.resolve(SessionIndex.FileName)
+          releases <- Ref.make(Chunk.empty[SavedContinuation])
+          adapter = Learned(HarnessKey("learned"), opens, attaches, releases = releases)
           original <- ZIO.scoped {
             for
               index   <- SessionIndex.file(path)
@@ -581,7 +624,14 @@ object TerretSpec extends ZIOSpecDefault:
           opened   <- Ref.make(Chunk.empty[SessionId])
           attached <- Ref.make(Chunk.empty[SessionId])
           root     <- workspace("/work")
-          adapter = Learned(HarnessKey("learned"), opened, attached, closing.succeed(()) *> release.await)
+          recorded <- Ref.make(Chunk.empty[SavedContinuation])
+          adapter = Learned(
+            HarnessKey("learned"),
+            opened,
+            attached,
+            closing.succeed(()) *> release.await,
+            recorded,
+          )
           terret  <- Terret.make(adapter, TerretConfig.closed, Hooks.identity)
           session <- terret.open(root)
           _       <- ZIO.addFinalizer(release.succeed(()))
@@ -603,7 +653,7 @@ object TerretSpec extends ZIOSpecDefault:
           index = new SessionIndex:
             def publish(row: SessionRow)(onCommit: CheckpointReceipt => UIO[Unit]): IO[SessionIndexError, Unit] =
               staging.succeed(row.session) *> ZIO.never
-            export SessionIndex.empty.{checkpoint, forget, get}
+            export SessionIndex.empty.{checkpoint, end, forget, get}
           terret  <- Terret.make(memory, TerretConfig.closed, Hooks.identity, index = index)
           root    <- workspace("/work")
           attempt <- terret.open(root).forkScoped
@@ -623,10 +673,11 @@ object TerretSpec extends ZIOSpecDefault:
           attaches <- Ref.make(Chunk.empty[SessionId])
           entered  <- Promise.make[Nothing, Unit]
           released <- Promise.make[Nothing, Unit]
-          adapter = Learned(HarnessKey("learned"), opens, attaches)
+          recorded <- Ref.make(Chunk.empty[SavedContinuation])
+          adapter = Learned(HarnessKey("learned"), opens, attaches, releases = recorded)
           first <- Ref.make(true)
           parked = new Harness:
-            export adapter.{key, capabilities, open}
+            export adapter.{key, capabilities, open, release}
             override def attach(id: SessionId, request: SessionRequest, ref: ContinuationRef) =
               ZIO.ifZIO(first.getAndSet(false))(
                 ZIO.acquireRelease(entered.succeed(()))(_ => released.succeed(())) *> ZIO.never,
@@ -867,6 +918,7 @@ object TerretSpec extends ZIOSpecDefault:
       opens: Ref[Chunk[SessionId]],
       attaches: Ref[Chunk[SessionId]],
       closeFirst: UIO[Unit] = ZIO.unit,
+      releases: Ref[Chunk[SavedContinuation]],
   ) extends Harness:
     val capabilities = HarnessCapabilities(
       ExecutionSupport.Restricted,
@@ -875,6 +927,9 @@ object TerretSpec extends ZIOSpecDefault:
       ContinuationSupport.Durable,
       ReplaySupport.RetainedOnly,
     )
+
+    def release(ref: ContinuationRef): UIO[Unit] =
+      releases.update(_ :+ SavedContinuation.Saved(ref))
 
     def open(id: SessionId, request: SessionRequest): ZIO[Scope, HarnessFailure, HarnessSession] =
       opens.update(_ :+ id).as(binding(SavedContinuation.Pending, "first"))
@@ -889,8 +944,9 @@ object TerretSpec extends ZIOSpecDefault:
       else ZIO.fail(HarnessFailure.BadResume)
 
     private def binding(saved: SavedContinuation, label: String): HarnessSession = new:
-      def model                                                                                              = None
-      def continuation                                                                                       = saved
+      def model              = None
+      def continuation       = saved
+      def release: UIO[Unit] = releases.update(_ :+ saved)
       def prepare(ref: TurnRef, prompt: Prompt, output: TurnOutput): ZIO[Scope, HarnessFailure, HarnessTurn] =
         ZIO.addFinalizer(closeFirst.when(ref.epoch == 1L)).as {
           new HarnessTurn:

@@ -54,7 +54,7 @@ object TokenCommand:
     private def start(provider: AuthProvider, refresh: Boolean): IO[MintFault, Process] =
       ZIO
         .attemptBlocking {
-          val builder = new ProcessBuilder((provider.command.value +: provider.args.toList)*)
+          val builder = new ProcessBuilder((provider.command.value +: provider.args.map(_.value).toList)*)
           builder.redirectError(ProcessBuilder.Redirect.INHERIT)
           builder.redirectInput(ProcessBuilder.Redirect.INHERIT)
           loginFlag(builder.environment(), refresh)

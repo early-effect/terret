@@ -12,6 +12,7 @@ import terret.catalog.{
   MintFault,
   Provider,
   Resolution,
+  Route,
   Secret,
   ThinkerAuth,
 }
@@ -46,7 +47,7 @@ object ProxyRoutes:
     else
       catalog.list
         .map { rows =>
-          val data = rows.flatMap(_.names).map[Json] { name =>
+          val data = rows.flatMap(row => Route.names(row.alias)).map[Json] { name =>
             Json.Obj("id" -> Json.Str(name), "object" -> Json.Str("model"), "owned_by" -> Json.Str("terret"))
           }
           Response.json(Json.Obj("object" -> Json.Str("list"), "data" -> Json.Arr(data)).toJson)

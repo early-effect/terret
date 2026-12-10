@@ -50,6 +50,8 @@ final class InMemory private (
       .orElseFail(HarnessFailure.BadResume)
       .flatMap(ref => bind(id, request, ref))
 
+  def release(ref: ContinuationRef): UIO[Unit] = ZIO.unit
+
   override def attach(
       id: SessionId,
       request: SessionRequest,
@@ -64,6 +66,7 @@ final class InMemory private (
       new HarnessSession:
         def model: Option[ModelKey]         = request.model
         def continuation: SavedContinuation = SavedContinuation.Saved(ref)
+        def release: UIO[Unit]              = ZIO.unit
         def prepare(turn: TurnRef, prompt: Prompt, output: TurnOutput): ZIO[Scope, HarnessFailure, HarnessTurn] =
           for
             gate    <- Promise.make[Nothing, Unit]

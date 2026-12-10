@@ -65,7 +65,8 @@ object WatchSecurity:
       case None        => "style-src 'self'"
     s"default-src 'self'; script-src 'self'; $style; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
 
-  /** `/mcp` checks `x-terret-key`. `/v1` checks the bearer door key. Every other tunnel path requires the Access JWT. */
+  /** `/mcp` checks `x-terret-key`. `/v1` checks the bearer door key. Every other tunnel path requires the Access JWT.
+    */
   def mcp(request: Request): Boolean =
     request.path.segments.headOption.contains("mcp")
 

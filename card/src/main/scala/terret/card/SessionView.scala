@@ -21,6 +21,10 @@ import zio.json.ast.Json
   */
 object SessionView extends ZIOAppDefault:
   val NotLive = "not live"
+
+  /** How often a host that did not advertise subscribe is read. A notification still refreshes immediately. */
+  private[card] val pollInterval: Duration = 1.second
+
   case object MissingRoot
 
   private val open =
@@ -97,24 +101,23 @@ object SessionView extends ZIOAppDefault:
           }
         }
         .forkScoped
-      _ <- ZIO.when(bridge.offersResourceSubscribe) {
+      _ <-
         val follow = opened.await.flatMap { launched =>
-          ZIO
-            .scoped {
-              ZIO.acquireReleaseInterruptible(bridge.subscribeResource(SessionStates.uri))(
-                bridge.unsubscribeResource(SessionStates.uri).ignore.unlessZIO(offline.isDone).unit
-              ) *> {
-                val refresh = bridge.readResource(SessionStates.uri).flatMap(decode).flatMap { snapshot =>
-                  val found = snapshot.sessions.find(_.session == launched.session)
-                  shown.set(afterRead(launched, found)) *> liveness.set("live")
-                }
-                refresh *> (updates.take *> refresh).forever
+          val refresh = bridge.readResource(SessionStates.uri).flatMap(decode).flatMap { snapshot =>
+            val found = snapshot.sessions.find(_.session == launched.session)
+            shown.set(afterRead(launched, found)) *> liveness.set("live")
+          }
+          val loop =
+            if bridge.offersResourceSubscribe then
+              ZIO.scoped {
+                ZIO.acquireReleaseInterruptible(bridge.subscribeResource(SessionStates.uri))(
+                  bridge.unsubscribeResource(SessionStates.uri).ignore.unlessZIO(offline.isDone).unit
+                ) *> (refresh *> (updates.take *> refresh).forever)
               }
-            }
-            .catchAll(_ => liveness.set(NotLive))
+            else refresh *> (updates.take.raceFirst(ZIO.sleep(pollInterval)) *> refresh).forever
+          loop.catchAll(_ => liveness.set(NotLive))
         }
         follow.raceFirst(stopped.await).forkScoped
-      }
     yield ()
 
   private def view(shown: Squawk[CardBody], liveness: Squawk[String], onCancel: String => UIO[Unit]): UI[Any] =

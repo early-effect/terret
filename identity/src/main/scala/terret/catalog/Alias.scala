@@ -3,6 +3,8 @@ package terret.catalog
 import scala.annotation.publicInBinary
 import scala.quoted.*
 
+import zio.json.JsonCodec
+
 /** One picker segment. `drive` and `run` are route words, so they are not aliases. */
 opaque type Alias = String
 
@@ -15,6 +17,8 @@ object Alias:
     else Left(AliasReject.Illegal)
 
   extension (alias: Alias) def value: String = alias
+
+  given JsonCodec[Alias] = textJson(raw => Alias.from(raw).left.map(_.message), _.value)
 
   @publicInBinary private[terret] def trusted(raw: String): Alias = raw
 

@@ -89,21 +89,23 @@ object SbtGrantSpec extends ZIOSpecDefault:
           } *> SbtGrant.decide(home).either.map(got => assertTrue(got == Left(JdkRefuse.Outside)))
         }
       },
-      suite("macos sandbox")(
-        test("current/bin/tool runs, and a sibling under sdks is denied") {
-          withHome[SandboxError, TestResult]: home =>
-            ZIO.scoped:
-              ShellSandbox
-                .make(home)
-                .flatMap: sandbox =>
-                  for
-                    tree <- toolTree(home)
-                    bounds = ShellBounds(tree.work, Chunk(tree.work), Chunk.empty, network = false, writable = false)
-                    ran     <- sandbox.run(Chunk(tree.bin.toString), bounds)
-                    sibling <- sandbox.run(Chunk("/bin/cat", tree.sibling.toString), bounds)
-                  yield assertTrue(ran.code == 0, ran.stdout == "ok", TestHome.denied(sibling, tree.sibling))
-        } @@ TestAspect.timeout(30.seconds)
-      ).whenZIO(TestHome.open),
+      TestHome.seatbelt(
+        suite("macos sandbox")(
+          test("current/bin/tool runs, and a sibling under sdks is denied") {
+            withHome[SandboxError, TestResult]: home =>
+              ZIO.scoped:
+                ShellSandbox
+                  .make(home)
+                  .flatMap: sandbox =>
+                    for
+                      tree <- toolTree(home)
+                      bounds = ShellBounds(tree.work, Chunk(tree.work), Chunk.empty, network = false, writable = false)
+                      ran     <- sandbox.run(Chunk(tree.bin.toString), bounds)
+                      sibling <- sandbox.run(Chunk("/bin/cat", tree.sibling.toString), bounds)
+                    yield assertTrue(ran.code == 0, ran.stdout == "ok", TestHome.denied(sibling, tree.sibling))
+          } @@ TestAspect.timeout(30.seconds)
+        )
+      ),
     )
 
   private final case class ToolTree(work: Path, bin: Path, sibling: Path)

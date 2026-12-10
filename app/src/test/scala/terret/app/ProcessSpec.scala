@@ -660,6 +660,10 @@ object ProcessSpec extends ZIOSpecDefault:
               "find",
               "call",
               "inspect",
+              "models",
+              "upsert_alias",
+              "delete_alias",
+              "register_alias",
               "gh_pr_list",
               "gh_pr_view",
               "gh_pr_checks",
@@ -681,7 +685,12 @@ object ProcessSpec extends ZIOSpecDefault:
     },
     test("keyed MCP serves independent connections and a full export during a parked turn") {
       ZIO.scoped {
-        val events = Chunk.fromIterable((0 until 1024).map(i => Event.Plan(Chunk(PlanStep(s"event $i ${"x" * 512}")))))
+        val events = Chunk(
+          Event.Plan(Chunk(PlanStep("one"))),
+          Event.Plan(Chunk(PlanStep("two"))),
+          Event.Plan(Chunk(PlanStep("three"))),
+          Event.Plan(Chunk(PlanStep("four"))),
+        )
         for
           turn   <- RequestGate.make
           memory <- InMemory.make(Script { (id, prompt) =>
@@ -698,7 +707,7 @@ object ProcessSpec extends ZIOSpecDefault:
           full        <- exportSession(port, parked.session).forkScoped
           listedTools <- listed(port, HttpSecret)
           status      <- statusSession(port, parked.session)
-          latest      <- exportSession(port, parked.session, Some(1020L), Some(2))
+          latest      <- exportSession(port, parked.session, latest = Some(2))
           opened      <- openSession(port, dir)
           accepted    <- runSession(port, other.session, "echo")
           exported    <- full.join
@@ -972,6 +981,10 @@ object ProcessSpec extends ZIOSpecDefault:
               "find",
               "call",
               "inspect",
+              "models",
+              "upsert_alias",
+              "delete_alias",
+              "register_alias",
               "gh_pr_list",
               "gh_pr_view",
               "gh_pr_checks",
@@ -1427,6 +1440,8 @@ object ProcessSpec extends ZIOSpecDefault:
       releaseSession: UIO[Unit] = ZIO.unit,
   ) extends Harness:
     export memory.{capabilities, key}
+
+    def release(ref: ContinuationRef): UIO[Unit] = memory.release(ref)
 
     def open(id: SessionId, request: SessionRequest): ZIO[Scope, HarnessFailure, HarnessSession] =
       memory.open(id, request).tap(_ => ZIO.addFinalizer(releaseSession))

@@ -9,7 +9,22 @@ import heddle.mcp.events.{Events, WebhookTransport}
 import heddle.mcp.protocol.{Implementation, ResourceContents, ToolName}
 import terret.Terret
 import terret.card.{DropModel, ModelQuery, RegisterAlias, SaveModel}
-import terret.catalog.{AliasCatalog, AuthProvider, AuthProviderName, CredentialName, HelperCommand}
+import terret.catalog.{
+  Alias,
+  AliasCatalog,
+  AuthProvider,
+  AuthProviderName,
+  BaseUrl,
+  CredentialName,
+  HelperCommand,
+  Provider,
+  RegisterAuth,
+  SaveAuth,
+  Secret,
+  ShownAuth,
+  UpstreamModel,
+  Worker,
+}
 import terret.config.TerretConfig
 import terret.hooks.Hooks
 import terret.memory.{InMemory, Script}
@@ -25,13 +40,11 @@ import java.nio.file.{Files, Path}
 object ModelsAppSpec extends ZIOSpecDefault:
   private val secret = "sk-terret-test-secret"
   private val save   = SaveModel(
-    alias = "sol",
-    baseUrl = "http://127.0.0.1:9/v1",
-    upstream = "gpt-6.2-sol",
-    auth = "secret",
-    authName = "openai",
-    secret = secret,
-    worker = "",
+    alias = Alias("sol"),
+    provider = Provider.OpenAi(BaseUrl("http://127.0.0.1:9/v1")),
+    upstream = UpstreamModel("gpt-6.2-sol"),
+    auth = SaveAuth.Secret(CredentialName("openai"), Secret.from(secret).toOption),
+    worker = Worker.Unset,
   )
 
   def spec = suite("models app")(
@@ -43,7 +56,7 @@ object ModelsAppSpec extends ZIOSpecDefault:
           name     <- ZIO.fromEither(ToolName.from("upsert_alias")).mapError(_.toString)
           saved    <- StepUpSupport.send(mcp, name, args, 1L, Json.Obj())
           stored   <- catalog.readCredential(CredentialName("openai")).mapError(_.toString)
-          dropArgs <- ZIO.fromEither(obj(DropModel("sol")))
+          dropArgs <- ZIO.fromEither(obj(DropModel(Alias("sol"))))
           dropName <- ZIO.fromEither(ToolName.from("delete_alias")).mapError(_.toString)
           dropped  <- StepUpSupport.send(mcp, dropName, dropArgs, 2L, Json.Obj())
           after    <- catalog.list.mapError(_.toString)
@@ -62,11 +75,11 @@ object ModelsAppSpec extends ZIOSpecDefault:
             delete.flatMap(_.meta).flatMap(_.get(StepUp.ApprovalKey)).isEmpty,
           ) && assertTrue(
             StepUpSupport.challengeOf(saved).isEmpty,
-            saved.toJson.contains("drive/run/sol"),
+            saved.toJson.contains(""""alias":"sol""""),
             !saved.toJson.contains(secret),
             stored.map(_.wire).contains(secret),
             StepUpSupport.challengeOf(dropped).isEmpty,
-            !dropped.toJson.contains("drive/run/sol"),
+            !dropped.toJson.contains(""""alias":"sol""""),
             after.isEmpty,
             html.exists(page => page.contains("id=\"app\"") && page.contains("<title>Models</title>")),
             html.forall(page => !page.contains(secret) && !page.contains("x-terret-key")),
@@ -74,94 +87,85 @@ object ModelsAppSpec extends ZIOSpecDefault:
       }
     },
     test("register_alias is model-visible, records a token command, and stores no secret") {
-      val form = RegisterAlias(
-        alias = "gpt-6.2-sol-bedrock",
-        baseUrl = "https://bedrock-mantle.us-east-1.api.aws/openai/v1",
-        upstream = "openai.gpt-6.2-sol",
-        auth = "provider",
-        authName = "bedrock-sso-us-east-1",
-        worker = "",
-        command = "/Users/russ/.dsh/bin/dsh-bedrock-token",
-        args = Chunk("--json", "--region", "us-east-1"),
-        tokenTtlSecs = Some(3600),
-        timeoutSecs = Some(300),
-      )
-      val again = form.copy(
-        alias = "local-sol",
-        baseUrl = "http://127.0.0.1:9/v1",
-        command = "",
-        args = Chunk.empty,
-        tokenTtlSecs = None,
-        timeoutSecs = None,
-      )
-      connected { (session, mcp, catalog) =>
-        for
-          tools     <- session.listTools
-          args      <- ZIO.fromEither(obj(form))
-          name      <- ZIO.fromEither(ToolName.from("register_alias")).mapError(_.toString)
-          saved     <- StepUpSupport.send(mcp, name, args, 1L, Json.Obj())
-          reuseArgs <- ZIO.fromEither(obj(again))
-          reused    <- StepUpSupport.send(mcp, name, reuseArgs, 2L, Json.Obj())
-          held      <- catalog.readProvider(AuthProviderName("bedrock-sso-us-east-1")).mapError(_.toString)
-          listed    <- catalog.list.mapError(_.toString)
-        yield
-          val register = tools.find(_.name.value == "register_alias")
-          val ui       = register.map(tool => UiMeta.decodeTool(tool.meta)._1)
-          assertTrue(
-            ui.exists(row => row.resourceUri.isEmpty && row.visibility == Visibility.ModelAndApp),
-            register.flatMap(_.meta).flatMap(_.get(StepUp.ApprovalKey)).isEmpty,
-            StepUpSupport.challengeOf(saved).isEmpty,
-            saved.toJson.contains("drive/run/gpt-6.2-sol-bedrock"),
-            !saved.toJson.contains("dsh-bedrock-token"),
-            !saved.toJson.contains("sk-"),
-            StepUpSupport.challengeOf(reused).isEmpty,
-            reused.toJson.contains("drive/run/local-sol"),
-            held.contains(
-              AuthProvider(
-                AuthProviderName("bedrock-sso-us-east-1"),
-                HelperCommand("/Users/russ/.dsh/bin/dsh-bedrock-token"),
-                Chunk("--json", "--region", "us-east-1"),
-                Some(3600),
-                300,
-              )
-            ),
-            listed.map(_.alias.value).toSet == Set("gpt-6.2-sol-bedrock", "local-sol"),
-            listed.forall(row => !row.keySaved),
-          )
+      ZIO.fromEither(bedrock).flatMap { spec =>
+        val defined = register(
+          Alias("gpt-6.2-sol-bedrock"),
+          BaseUrl("https://bedrock-mantle.us-east-1.api.aws/openai/v1"),
+          UpstreamModel("openai.gpt-6.2-sol"),
+          RegisterAuth.Define(spec),
+        )
+        val again = register(
+          Alias("local-sol"),
+          BaseUrl("http://127.0.0.1:9/v1"),
+          UpstreamModel("openai.gpt-6.2-sol"),
+          RegisterAuth.Existing(AuthProviderName("bedrock-sso-us-east-1")),
+        )
+        connected { (session, mcp, catalog) =>
+          for
+            tools     <- session.listTools
+            args      <- ZIO.fromEither(obj(defined))
+            name      <- ZIO.fromEither(ToolName.from("register_alias")).mapError(_.toString)
+            saved     <- StepUpSupport.send(mcp, name, args, 1L, Json.Obj())
+            reuseArgs <- ZIO.fromEither(obj(again))
+            reused    <- StepUpSupport.send(mcp, name, reuseArgs, 2L, Json.Obj())
+            held      <- catalog.readProvider(AuthProviderName("bedrock-sso-us-east-1")).mapError(_.toString)
+            listed    <- catalog.list.mapError(_.toString)
+          yield
+            val tool = tools.find(_.name.value == "register_alias")
+            val ui   = tool.map(item => UiMeta.decodeTool(item.meta)._1)
+            assertTrue(
+              ui.exists(row => row.resourceUri.isEmpty && row.visibility == Visibility.ModelAndApp),
+              tool.flatMap(_.meta).flatMap(_.get(StepUp.ApprovalKey)).isEmpty,
+              StepUpSupport.challengeOf(saved).isEmpty,
+              saved.toJson.contains(""""alias":"gpt-6.2-sol-bedrock""""),
+              !saved.toJson.contains("dsh-bedrock-token"),
+              !saved.toJson.contains("sk-"),
+              StepUpSupport.challengeOf(reused).isEmpty,
+              reused.toJson.contains(""""alias":"local-sol""""),
+              held == Some(spec),
+              listed.map(_.alias.value).toSet == Set("gpt-6.2-sol-bedrock", "local-sol"),
+              listed.forall { case row =>
+                row.auth match
+                  case ShownAuth.Secret(_, _) => false
+                  case _                      => true
+              },
+            )
+        }
       }
     },
-    test("register_alias rejects a secret, a bad token command, and a missing provider") {
-      val form = RegisterAlias(
-        alias = "gpt-6.2-sol-bedrock",
-        baseUrl = "https://bedrock-mantle.us-east-1.api.aws/openai/v1",
-        upstream = "openai.gpt-6.2-sol",
-        auth = "provider",
-        authName = "bedrock-sso-us-east-1",
-        worker = "",
-        command = "/Users/russ/.dsh/bin/dsh-bedrock-token",
-        args = Chunk("--json", "--region", "us-east-1"),
-        tokenTtlSecs = Some(3600),
-        timeoutSecs = Some(300),
-      )
-      connected { (_, mcp, catalog) =>
-        for
-          name     <- ZIO.fromEither(ToolName.from("register_alias")).mapError(_.toString)
-          secret   <- sendForm(mcp, name, form.copy(auth = "secret", authName = "openai", command = ""), 1L)
-          stray    <- sendForm(mcp, name, form.copy(auth = "none", authName = "", command = "/usr/bin/true"), 2L)
-          relative <- sendForm(mcp, name, form.copy(command = "dsh-bedrock-token"), 3L)
-          timeout  <- sendForm(mcp, name, form.copy(timeoutSecs = Some(0)), 4L)
-          missing  <- sendForm(mcp, name, form.copy(command = "", args = Chunk.empty), 5L)
-          after    <- catalog.list.mapError(_.toString)
-          held     <- catalog.readProvider(AuthProviderName("bedrock-sso-us-east-1")).mapError(_.toString)
-        yield assertTrue(
-          rejected(secret),
-          rejected(stray),
-          rejected(relative),
-          rejected(timeout),
-          rejected(missing),
-          after.isEmpty,
-          held.isEmpty,
+    test("register_alias rejects a bad token command and a missing provider") {
+      ZIO.fromEither(bedrock).flatMap { spec =>
+        val defined = register(
+          Alias("gpt-6.2-sol-bedrock"),
+          BaseUrl("https://bedrock-mantle.us-east-1.api.aws/openai/v1"),
+          UpstreamModel("openai.gpt-6.2-sol"),
+          RegisterAuth.Define(spec),
         )
+        val missing = register(
+          Alias("gpt-6.2-sol-bedrock"),
+          BaseUrl("https://bedrock-mantle.us-east-1.api.aws/openai/v1"),
+          UpstreamModel("openai.gpt-6.2-sol"),
+          RegisterAuth.Existing(AuthProviderName("bedrock-sso-us-east-1")),
+        )
+        connected { (_, mcp, catalog) =>
+          for
+            name     <- ZIO.fromEither(ToolName.from("register_alias")).mapError(_.toString)
+            encoded  <- ZIO.fromEither(obj(defined))
+            secret   <- sendJson(mcp, name, replace(encoded, "auth", Json.Str("secret")), 1L)
+            relative <- sendJson(mcp, name, replace(encoded, "command", Json.Str("dsh-bedrock-token")), 2L)
+            timeout  <- sendJson(mcp, name, replace(encoded, "timeoutSecs", Json.Num(0)), 3L)
+            absent   <- sendForm(mcp, name, missing, 4L)
+            after    <- catalog.list.mapError(_.toString)
+            held     <- catalog.readProvider(AuthProviderName("bedrock-sso-us-east-1")).mapError(_.toString)
+          yield assertTrue(
+            failed(secret),
+            failed(relative),
+            failed(timeout),
+            rejected(absent),
+            after.isEmpty,
+            held.isEmpty,
+          )
+        }
       }
     },
     test("an empty query lists nothing and does not invent a secret") {
@@ -175,6 +179,39 @@ object ModelsAppSpec extends ZIOSpecDefault:
       }
     },
   ) @@ TestAspect.timeout(60.seconds)
+
+  private def register(alias: Alias, base: BaseUrl, upstream: UpstreamModel, auth: RegisterAuth): RegisterAlias =
+    RegisterAlias(alias, Provider.OpenAi(base), upstream, auth, Worker.Unset)
+
+  private val bedrock: Either[AuthProvider.Reject, AuthProvider] =
+    AuthProvider.from(
+      AuthProviderName("bedrock-sso-us-east-1"),
+      HelperCommand("/Users/russ/.dsh/bin/dsh-bedrock-token"),
+      Chunk("--json", "--region", "us-east-1"),
+      Some(3600),
+      300,
+    )
+
+  private def sendJson(
+      mcp: Mcp[CardEnv],
+      name: ToolName,
+      args: Json.Obj,
+      id: Long,
+  ): ZIO[CardEnv, String, Json.Obj] =
+    StepUpSupport.send(mcp, name, args, id, Json.Obj())
+
+  private def replace(obj: Json.Obj, key: String, value: Json): Json.Obj =
+    def walk(json: Json): Json = json match
+      case found: Json.Obj =>
+        Json.Obj(found.fields.map((name, child) => if name == key then (name, value) else (name, walk(child))))
+      case Json.Arr(values) => Json.Arr(values.map(walk))
+      case other            => other
+    walk(obj) match
+      case found: Json.Obj => found
+      case other           => Json.Obj("value" -> other)
+
+  private def failed(body: Json.Obj): Boolean =
+    body.get("isError").contains(Json.Bool(true))
 
   private def sendForm(
       mcp: Mcp[CardEnv],

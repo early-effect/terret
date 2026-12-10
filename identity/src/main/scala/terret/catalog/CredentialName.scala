@@ -3,6 +3,8 @@ package terret.catalog
 import scala.annotation.publicInBinary
 import scala.quoted.*
 
+import zio.json.JsonCodec
+
 /** The name of a secret. The catalog row stores this, not the secret. */
 opaque type CredentialName = String
 
@@ -15,6 +17,8 @@ object CredentialName:
     else Left(CredentialReject.Illegal)
 
   extension (name: CredentialName) def value: String = name
+
+  given JsonCodec[CredentialName] = textJson(raw => CredentialName.from(raw).left.map(_.message), _.value)
 
   @publicInBinary private[terret] def trusted(raw: String): CredentialName = raw
 

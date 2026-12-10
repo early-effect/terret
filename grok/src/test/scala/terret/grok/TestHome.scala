@@ -1,7 +1,8 @@
 package terret.grok
 
 import terret.proc.{DirTree, WritableTmp}
-import zio.{Console, UIO, ZIO}
+import zio.test.Spec
+import zio.{UIO, ZIO}
 
 import java.io.IOException
 import java.nio.charset.StandardCharsets
@@ -9,9 +10,6 @@ import java.nio.file.{Files, Path}
 
 /** Absolute real scratch directory. `decide` refuses a relative home. */
 object TestHome:
-  /** The outer seatbelt refused `sandbox-exec` before the profile applied. */
-  val NestedRefused: String = "nested sandbox-exec refused the profile (sandbox_apply)"
-
   def prepare(): Unit = WritableTmp.install()
 
   def scratch(prefix: String): ZIO[Any, IOException, Path] =
@@ -41,18 +39,17 @@ object TestHome:
     text.contains(path.toString) &&
     (text.contains("Operation not permitted") || text.contains("deny("))
 
-  /** True only when a nested `sandbox-exec` applies a profile. Otherwise the caller ignores the suite. */
+  /** True when a nested `sandbox-exec` applies a profile. */
   def open: UIO[Boolean] =
-    val present = ShellSandbox.available
-    ShellSandbox.skipReason(present) match
-      case Some(reason) => skip(reason).as(false)
-      case None         =>
-        applied.flatMap { ok =>
-          if ok then ZIO.succeed(true) else skip(NestedRefused).as(false)
-        }
+    if ShellSandbox.available then applied else ZIO.succeed(false)
 
-  private def skip(reason: String): UIO[Unit] =
-    Console.printLineError(s"SKIP macos sandbox: $reason").orDie
+  /** Kernel cases. Empty where a nested profile cannot be applied. */
+  def seatbelt[R, E](spec: Spec[R, E]): Spec[R, E] =
+    Spec.scoped[R](open.map(if _ then spec else Spec.empty))
+
+  /** The refusal path. Empty where `sandbox-exec` is installed. */
+  def withoutSeatbelt[R, E](spec: Spec[R, E]): Spec[R, E] =
+    if ShellSandbox.available then Spec.empty else spec
 
   private def applied: UIO[Boolean] =
     ZIO
