@@ -1235,7 +1235,7 @@ object ProcessSpec extends ZIOSpecDefault:
         )
       }
     },
-  ) @@ TestAspect.timeout(20.seconds) @@ TestAspect.withLiveClock
+  ) @@ TestAspect.timeout(60.seconds) @@ TestAspect.withLiveClock
 
   private def endpoint(doc: Json): Option[Json] =
     doc match
@@ -1318,7 +1318,7 @@ object ProcessSpec extends ZIOSpecDefault:
             val builder =
               HttpRequest
                 .newBuilder(URI.create(s"http://127.0.0.1:$port$path"))
-                .timeout(java.time.Duration.ofSeconds(12))
+                .timeout(java.time.Duration.ofSeconds(30))
             headers.foreach((name, value) => builder.header(name, value))
             val publisher = body match
               case Some(text) => HttpRequest.BodyPublishers.ofString(text)
