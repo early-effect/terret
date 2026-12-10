@@ -349,7 +349,16 @@ object WatchEnrollmentSpec extends ZIOSpecDefault:
     },
     test("watch displays enrollment state and removes the action when origins are missing") {
       def page(state: EnrollmentState) =
-        WatchPage.render(Chunk.empty, None, Chunk.empty, WatchQuery.default, None, "test-token", Chunk.empty, state)
+        WatchPage.render(
+          Chunk.empty,
+          None,
+          Chunk.empty,
+          WatchQuery.default.copy(view = WatchView.Account),
+          None,
+          "test-token",
+          Chunk.empty,
+          state,
+        )
       for
         empty    <- page(EnrollmentState.Empty)
         enrolled <- page(EnrollmentState.Enrolled)

@@ -7,6 +7,7 @@ import terret.Terret
 import terret.app.{AuthLog, AuthReason}
 import terret.catalog.{Alias, AliasCatalog, AliasForm, AliasRecords}
 import terret.mcp.{McpApprovalQueue, ModelListing}
+import terret.model.ModelCatalog
 import terret.session.SessionId
 import zio.durationInt
 import zio.stream.ZStream
@@ -22,13 +23,14 @@ object WatchRoutes:
       enrollment: ZIO[Any, Nothing, EnrollmentState] = ZIO.succeed(EnrollmentState.Disabled),
       approvals: Option[McpApprovalQueue] = None,
       aliases: AliasCatalog = AliasCatalog.empty,
+      catalog: ModelCatalog = ModelCatalog.empty,
   ): Routes[AuthLog & WatchViewer, Nothing] =
     import PathDsl.*
     import heddle.route.string
     assets ++ Routes(
       Method.GET / "watch" -> Handler.fromFunctionZIO(request =>
         identified {
-          enrollment.flatMap(state => page(terret, steer, csrf, state, approvals, aliases, None, request))
+          enrollment.flatMap(state => page(terret, steer, csrf, state, approvals, aliases, catalog, None, request))
         }
       ),
       Method.POST / "watch" / "open"   -> Handler.fromFunctionZIO(request => identified { open(steer, csrf, request) }),
@@ -40,7 +42,9 @@ object WatchRoutes:
       ),
       (Method.GET / "watch" / string("id")).handle((id, request) =>
         identified {
-          enrollment.flatMap(state => page(terret, steer, csrf, state, approvals, aliases, Some(id), request))
+          enrollment.flatMap(state =>
+            page(terret, steer, csrf, state, approvals, aliases, catalog, Some(id), request)
+          )
         }
       ),
       (Method.GET / "watch" / string("id") / "events").handle((id, request) =>
@@ -82,6 +86,7 @@ object WatchRoutes:
       enrollment: EnrollmentState,
       approvals: Option[McpApprovalQueue],
       aliases: AliasCatalog,
+      catalog: ModelCatalog,
       id: Option[String],
       request: Request,
   )(using WatchViewer): ZIO[AuthLog, Nothing, Response] =
@@ -89,7 +94,8 @@ object WatchRoutes:
       case Left(_)      => ZIO.succeed(WatchSecurity.seal(WatchSecurity.badQuery, hsts = true))
       case Right(query) =>
         id match
-          case None      => render(terret, csrf, enrollment, approvals, aliases, None, Chunk.empty, None, query)
+          case None =>
+            render(terret, csrf, enrollment, approvals, aliases, catalog, None, Chunk.empty, None, query)
           case Some(raw) =>
             SessionId.from(raw) match
               case Left(_)        => deny(request)
@@ -113,6 +119,7 @@ object WatchRoutes:
                                 enrollment,
                                 approvals,
                                 aliases,
+                                catalog,
                                 Some(raw),
                                 rows,
                                 stream,
@@ -129,6 +136,7 @@ object WatchRoutes:
       enrollment: EnrollmentState,
       approvals: Option[McpApprovalQueue],
       aliases: AliasCatalog,
+      catalog: ModelCatalog,
       selected: Option[String],
       feedRows: Chunk[WatchRow],
       stream: Option[String],
@@ -143,6 +151,12 @@ object WatchRoutes:
       listed  <- aliases.list.either
       models = listed.fold(_ => Chunk.empty, found => ModelListing.view(found).aliases)
       note   = listed.fold(_ => Some("catalog unreadable"), _ => None)
+      choices <-
+        if query.view == WatchView.Sessions then ModelDiscovery.sessionModels(aliases, catalog)
+        else ZIO.succeed(Chunk.empty)
+      editor <-
+        if query.view == WatchView.Models then ModelDiscovery.form(aliases, catalog, query)
+        else ZIO.succeed(ModelForm.empty)
       body <- WatchPage.render(
         rows,
         selected,
@@ -158,6 +172,8 @@ object WatchRoutes:
         approvals = pending,
         models = models,
         catalogNote = note,
+        sessionModels = choices,
+        form = editor,
       )
     yield WatchSecurity.seal(WatchSecurity.html(WatchPage.document(body, nonce, query), nonce), hsts = true)
 
@@ -165,8 +181,10 @@ object WatchRoutes:
       WatchViewer
   ): ZIO[AuthLog, Nothing, Response] =
     mutate(csrf, request) { form =>
+      val named = text(form, "alias")
+      val model = text(form, "upstream")
       AliasForm.accept(
-        text(form, "alias"),
+        if named.nonEmpty then named else ModelLists.slug(model),
         text(form, "baseUrl"),
         text(form, "upstream"),
         text(form, "auth"),
@@ -180,7 +198,7 @@ object WatchRoutes:
             .store(aliases, draft)
             .foldZIO(
               _ => ZIO.succeed(seal(WatchSecurity.notice("alias was not saved", Status.BadRequest))),
-              _ => ZIO.succeed(back(None, WatchForm.keys(form))),
+              _ => ZIO.succeed(modelsBack(WatchForm.keys(form))),
             )
     }
 
@@ -195,7 +213,7 @@ object WatchRoutes:
             .delete(alias)
             .foldZIO(
               _ => ZIO.succeed(seal(WatchSecurity.notice("alias was not deleted", Status.BadRequest))),
-              _ => ZIO.succeed(back(None, WatchForm.keys(form))),
+              _ => ZIO.succeed(modelsBack(WatchForm.keys(form))),
             )
     }
 
@@ -351,6 +369,14 @@ object WatchRoutes:
 
   private def back(id: Option[String], keys: Keys): Response =
     seal(Response.redirect(WatchQuery.path(id, WatchQuery.default.copy(keys = keys)), Status.SeeOther))
+
+  private def modelsBack(keys: Keys): Response =
+    seal(
+      Response.redirect(
+        WatchQuery.path(None, WatchQuery.default.copy(keys = keys, view = WatchView.Models)),
+        Status.SeeOther,
+      )
+    )
 
   private def seal(response: Response): Response =
     WatchSecurity.seal(response, hsts = true)

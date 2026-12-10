@@ -157,8 +157,18 @@ object Process:
           (login, setup) = browser
           auth           = WatchAuth(config.access.nonEmpty, login, csrf, enrollment.policy.origins)
           routes         = HttpStepUp.watch(
-            WatchRoutes.routes(app.terret, streams, steer, csrf, enrollment.state, app.approvals, app.aliases),
+            WatchRoutes.routes(
+              app.terret,
+              streams,
+              steer,
+              csrf,
+              enrollment.state,
+              app.approvals,
+              app.aliases,
+              app.known,
+            ),
             enrollment.policy,
+            login.map(_.site).toSet,
           ) ++ WatchEnrollment.routes(enrollment, csrf)
           watch = decisions.fold(routes)(controls => routes ++ controls.routes(streams, csrf))
         yield (Ingress.tunnel(served, watch, WatchRoutes.assets, key, auth), watchPort, setup)
@@ -291,7 +301,7 @@ object Process:
           )
         )
         .mapError(ProcessError.Mcp(_))
-    yield Prepared(served, terret, key, approvals, aliases)
+    yield Prepared(served, terret, key, approvals, aliases, catalog)
 
   private def classifier(config: ProcessConfig): ULayer[StepUpClassifier] =
     val settings = config.passkey.mcpStepUp
@@ -410,6 +420,7 @@ object Process:
       key: Option[EventsKey],
       approvals: Option[McpApprovalQueue],
       aliases: AliasCatalog,
+      known: ModelCatalog,
   )
 
   private final case class Running(app: Prepared, env: ZEnvironment[Gate])

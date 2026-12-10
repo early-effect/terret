@@ -6,6 +6,7 @@ import terret.Terret
 import terret.app.AuthLog
 import terret.config.TerretConfig
 import terret.event.{CallId, Event, ToolCall, ToolName, TurnOutcome}
+import terret.transcript.Entry
 import terret.hooks.Hooks
 import terret.memory.{InMemory, Script}
 import terret.prompt.Prompt
@@ -51,6 +52,25 @@ object WatchSpec extends ZIOSpecDefault:
         WatchQuery.searchCss(WatchQuery.default.copy(q = Some("""</style><script>"""))).exists { css =>
           !css.contains("</style>") && !css.contains("<script>")
         }
+      )
+    },
+    test("view, source, region, and host round-trip, and a spaced region is refused") {
+      val query = WatchQuery.default.copy(
+        view = WatchView.Models,
+        source = ModelSource.Other,
+        region = Some("us-west-2"),
+        host = Some("llama.example"),
+        layout = Layout.Tools,
+      )
+      val parsed = WatchQuery.parse(heddle.http.QueryParams.decode(WatchQuery.render(query)))
+      val spaced = WatchQuery.parse(heddle.http.QueryParams.of("region" -> "us east"))
+      assertTrue(
+        parsed == Right(query),
+        spaced == Left(WatchQueryError.Bad("region")),
+        ModelLists.awsArgv("us east").isLeft,
+        ModelLists.awsArgv("us-east-1") == Right(
+          List("aws", "bedrock", "list-inference-profiles", "--region", "us-east-1", "--output", "json")
+        ),
       )
     },
     test("an oversized or unknown query is refused without the value") {
@@ -172,6 +192,34 @@ object WatchSpec extends ZIOSpecDefault:
           !phone(body).contains("data-composer")
         )
       }
+    },
+    test("the tools layout shows the program a call would run") {
+      val rows = WatchFeed.shape(
+        Chunk(
+          Entry(
+            0,
+            Event.ToolStarted(
+              ToolCall(CallId("c1"), ToolName("execute"), Json.Obj("command" -> Json.Str("echo hello")))
+            ),
+          ),
+          Entry(
+            1,
+            Event.ToolStarted(ToolCall(CallId("c2"), ToolName("read"), Json.Obj("path" -> Json.Str("/work/A.scala")))),
+          ),
+        ),
+        WatchQuery.default,
+      )
+      val query = WatchQuery.default.copy(layout = Layout.Tools)
+      for
+        html <- WatchPage.render(Chunk.empty, Some("s"), rows, query, None, "token", Chunk.empty)
+      yield assertTrue(
+        html.contains("data-layout=\"tools\""),
+        html.contains("data-tool-code=\"c1\""),
+        html.contains("echo hello"),
+        html.contains("data-tool-input=\"c2\""),
+        html.contains("/work/A.scala"),
+        !html.contains("data-models=\"catalog\""),
+      )
     },
     test("layout, output, and keys are in the markup") {
       ZIO.scoped {

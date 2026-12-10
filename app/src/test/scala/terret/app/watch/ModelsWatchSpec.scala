@@ -30,13 +30,14 @@ object ModelsWatchSpec extends ZIOSpecDefault:
           csrf    <- CsrfTokens.make
           token   <- csrf.issue(Viewer)
           routes  <- wired(aliases, csrf)
-          before  <- body(routes, Request.get("/watch"))
+          before  <- body(routes, Request.get("/watch?view=models"))
           saved   <- bodyResponse(routes, post("/watch/models", token, fields*))
-          after   <- body(routes, Request.get("/watch"))
+          after   <- body(routes, Request.get("/watch?view=models"))
           deleted <- bodyResponse(routes, post("/watch/models/delete", token, "alias" -> "sol"))
-          gone    <- body(routes, Request.get("/watch"))
+          gone    <- body(routes, Request.get("/watch?view=models"))
         yield assertTrue(
-          before.contains("action=\"/watch/models\""),
+          before.contains("data-source-choice=\"xai\""),
+          before.contains("a key is missing"),
           before.contains("data-models=\"catalog\""),
           !before.contains(secret),
           !before.contains("drive/run/sol"),

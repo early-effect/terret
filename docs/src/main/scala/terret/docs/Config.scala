@@ -266,10 +266,11 @@ There is one key. Set one source, not both.
 | `key.account` | `TERRET_KEY_ACCOUNT` | Login keychain account name, used with `key.service`. |
 
 HTTP, including the local listener, refuses `/mcp` unless `x-terret-key` matches that key. The
-same match is the event subscriber's principal: `key:` plus the first 8 hex characters of the
-SHA-256. A missing source on HTTP logs the error and exits non-zero. Stdio trusts the owner of
-the pipe. `events/subscribe` on that pipe stays forbidden. The key is not logged. `TERRET_KEY` in
-the process environment is not a source.
+same key is `Authorization: Bearer` on `/v1`. [Models](models.html#the-model-router) is that
+router. The same match is the event subscriber's principal: `key:` plus the first 8 hex characters
+of the SHA-256. A missing source on HTTP logs the error and exits non-zero. Stdio trusts the owner
+of the pipe and does not serve `/v1`. `events/subscribe` on that pipe stays forbidden. The key is
+not logged. `TERRET_KEY` in the process environment is not a source.
 """
     ),
     md"""

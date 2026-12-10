@@ -53,13 +53,17 @@ keys.
 | `tool` | unset | Keep rows for that tool. |
 | `status` | unset | Keep rows for that status. |
 | `q` | unset | A search string. It is CSS-escaped into a nonce'd style, so it cannot close the style element. |
-| `layout` | `tree` | `tree`, `timeline`, or `panel`. |
+| `layout` | `tree` | `tree`, `timeline`, `panel`, or `tools`. `tools` lists each tool call and the program an execute, bash, or terminal call would run. |
 | `output` | `64k` | `20`, `64k`, or `full`. |
 | `inactive` | `show` | `show` or `hide`. |
 | `keys` | `vim` | `vim` or `plain`. The page client uses this table for keyboard navigation. |
 | `open` | empty | Row ids whose details are expanded. |
 | `gone` | empty | Closed, retired, or revoked session ids hidden from the list. |
 | `row` | unset | The row the page scrolls to. |
+| `view` | `sessions` | `sessions`, `models`, or `account`. Sessions is the feed. Models is the alias editor. Account is passkeys and sign out. |
+| `source` | `xai` | On the models view: `xai`, `bedrock`, or `other`. |
+| `region` | unset | Bedrock region. One token, no spaces. Absent uses a stored region, or `us-east-1`. |
+| `host` | unset | The host named for any other OpenAI-compatible server. |
 
 A row's details control is a GET link that adds or removes that id in `open`. Child rows stay
 under their parent. Text, tool names, and statuses are redacted before they are written into the
@@ -114,9 +118,11 @@ separately. See [Security](security.html#mcp-passkey-step-up) for inline clients
     md"""
 ## Steering
 
-Steering is POST, on the tunnel listener only. Each request requires a fresh passkey assertion
-in `x-terret-step-up`, plus the synchronizer token in the form field `csrf`. A request without
-an assertion returns 403 with `approval_required` and a single-use challenge. The challenge binds
+Steering is POST, on the tunnel listener only. On the configured watch origin, each request requires a
+fresh passkey assertion in `x-terret-step-up`, plus the synchronizer token in the form field `csrf`.
+A loopback host that is not that origin accepts the same forms with the synchronizer token and no
+assertion. A request on the configured origin without an assertion returns 403 with `approval_required`
+and a single-use challenge. The challenge binds
 `watch_mutation` to the method, path, rendered query, and UTF-8 form body, including `csrf`.
 The [Security](security.html) page specifies the header and assertion format.
 
@@ -244,7 +250,9 @@ origins, no browser permissions, and a script pinned by the published hash.
     ),
     section("Models")(
       md"""
-`GET /watch` includes the alias editor. `POST /watch/models` saves one alias.
+`GET /watch?view=models` is the alias editor. `GET /watch` is the session list and does not include that form.
+`POST /watch/models` saves one alias. The model, worker, region, and host controls are combos: typing filters the suggestions, and a value that is not suggested is posted when the same parser accepts it.
+xAI lists `GET https://api.x.ai/v1/models` with a key already stored for an xAI alias. Bedrock lists `aws bedrock list-inference-profiles` for the chosen region and saves `https://bedrock-mantle.<region>.api.aws/openai/v1` against a stored Bedrock token provider. Any other OpenAI-compatible host is named in `host`, then listed at `GET <base>/models`. A loopback host is `http`. Any other host is `https`. A 401 uses a secret or env already stored for that base. The alias name is the model id when that id is one segment.
 `POST /watch/models/delete` deletes one alias and leaves the credential it named. Both are
 form posts. They use the same CSRF token as the other watch forms, and they do not ask for a
 passkey. The page lists `sol`, `drive/sol`, and `drive/run/sol` for an alias named `sol`. It

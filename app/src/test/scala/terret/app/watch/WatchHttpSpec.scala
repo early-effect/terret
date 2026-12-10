@@ -4,7 +4,7 @@ import heddle.http.{Body, Form, MediaType, Method, Request, Response}
 import heddle.route.{Handler, PathDsl, Routes}
 import slayer.*
 import terret.Terret
-import terret.app.{AccessActor, AccessGate, AccessJwt, AuthLog, Ingress}
+import terret.app.{AccessActor, AccessGate, AccessJwt, AuthLog, Ingress, WatchOrigin}
 import terret.mcp.{EventsKey, HttpStepUp}
 import heddle.mcp.approval.{ChallengeStore, WebAuthnFault, WebAuthnVerifier}
 import heddle.oauth.passkey.{PasskeyPolicy, UserVerification}
@@ -20,7 +20,7 @@ import zio.{Chunk, IO, Ref, ZIO, ZLayer}
 
 object WatchHttpSpec extends ZIOSpecDefault:
   private enum Fault:
-    case MissingChallenge, MissingKey
+    case MissingChallenge, MissingKey, Origin
 
   def spec = suite("watch http")(
     test("a cross-site post is refused before the handler") {
@@ -133,6 +133,7 @@ object WatchHttpSpec extends ZIOSpecDefault:
             watch = HttpStepUp.watch(
               WatchRoutes.routes(terret, streams, steer, csrf),
               PasskeyPolicy("localhost", Set.empty, UserVerification.Required),
+              Set("http://127.0.0.1:8081"),
             )
             routes = Ingress.tunnel(
               Routes.empty,
@@ -177,7 +178,11 @@ object WatchHttpSpec extends ZIOSpecDefault:
             steer   <- ZIO.service[Steer]
             key     <- watchKey
             policy = PasskeyPolicy("watch.example", Set("https://watch.example"), UserVerification.Preferred)
-            watch  = HttpStepUp.watch(WatchRoutes.routes(terret, streams, steer, csrf), policy)
+            watch  = HttpStepUp.watch(
+              WatchRoutes.routes(terret, streams, steer, csrf),
+              policy,
+              Set("http://127.0.0.1:8081"),
+            )
             routes = Ingress.tunnel(
               Routes.empty,
               watch,
@@ -228,6 +233,123 @@ object WatchHttpSpec extends ZIOSpecDefault:
         }
         .provide(stubbed[Steer], AccessGate.open, AuthLog.live, ChallengeStore.memory, verifier)
     },
+    test("a loopback host that is not the login origin serves watch without a passkey") {
+      ZIO
+        .scoped {
+          for
+            memory  <- InMemory.make(Script.echo)
+            terret  <- Terret.make(memory, TerretConfig.closed, Hooks.identity)
+            space   <- ZIO.fromEither(Workspace.from("/work"))
+            session <- terret.open(space)
+            streams <- WatchStreams.make
+            csrf    <- CsrfTokens.make
+            seen    <- Ref.make(Option.empty[String])
+            _       <- stub[Steer](_.send(any[SessionId], any[String], any[String]))((_, text: String, _) =>
+              seen.set(Some(text))
+            )
+            steer    <- ZIO.service[Steer]
+            origin   <- ZIO.fromEither(WatchOrigin.from("https://watch.example")).orElseFail(Fault.Origin)
+            sessions <- WatchSessions.make.mapError(_ => Fault.Origin)
+            login  = new BrowserLogin(origin, sessions, None, None, None)
+            policy = PasskeyPolicy(origin.authority, Set(origin.value), UserVerification.Required)
+            key <- watchKey
+            watch = HttpStepUp.watch(
+              WatchRoutes.routes(terret, streams, steer, csrf),
+              policy,
+              Set(origin.value),
+            )
+            routes = Ingress.tunnel(
+              Routes.empty,
+              watch,
+              WatchRoutes.assets,
+              key,
+              WatchAuth(true, Some(login), csrf, policy.origins),
+            )
+            page       <- routes(Request.get("/watch").withHeader("Host", LoopbackHost))
+            modelsPage <- routes(Request.get("/watch?view=models").withHeader("Host", LoopbackHost))
+            token <- csrf.issue(WatchAuth.Loopback)
+            sent  <- routes(
+              formPost(
+                s"/watch/${session.id.value}/run",
+                LoopbackHost,
+                s"http://$LoopbackHost",
+                "csrf"   -> token,
+                "prompt" -> "hello",
+              )
+            )
+            loginPage <- routes(Request.get("/watch/login").withHeader("Host", LoopbackHost))
+            jwt <- routes(Request.get("/watch").withHeader("Host", LoopbackHost).withHeader(AccessActor.Header, Owner))
+            doubled <- routes(Request.get("/watch").withHeader("Host", LoopbackHost).addHeader("Host", PublicHost))
+            style   <- routes(Request.get("/watch.css").withHeader("Host", LoopbackHost))
+            public  <- routes(
+              formPost(s"/watch/${session.id.value}/run", PublicHost, origin.value, "csrf" -> token, "prompt" -> "nope")
+                .withHeader(AccessActor.Header, Owner)
+            )
+            got <- seen.get
+          yield assertTrue(
+            page.status.code == 200,
+            page.header("Location").isEmpty,
+            page.body.text.exists(body =>
+              body.contains("data-mode-choice=\"sessions\"") && !body.contains("data-models=\"catalog\"")
+            ),
+            modelsPage.body.text.exists(body =>
+              body.contains("data-models=\"catalog\"") && body.contains("a key is missing")
+            ),
+            page.body.text.forall(!_.contains("Sign in with a passkey")),
+          ) && assertTrue(
+            sent.status.code == 303,
+            sent.body.text.forall(!_.contains("approval_required")),
+            got.contains("hello"),
+            loginPage.status.code == 303,
+            loginPage.header("Location").contains("/watch"),
+          ) && assertTrue(
+            jwt.status.code == 401,
+            jwt.body.text.exists(_.contains("access denied")),
+            doubled.status.code == 401,
+            style.status.code == 200,
+            public.status.code == 403,
+            public.body.text.exists(_.contains("approval_required")),
+          )
+        }
+        .provide(
+          stubbed[Steer],
+          AccessGate.open,
+          AuthLog.live,
+          ChallengeStore.memory,
+          WebAuthnVerifier.notConfigured,
+        )
+    },
+    test("a loopback host that is the login origin still redirects to login") {
+      ZIO
+        .scoped {
+          for
+            memory   <- InMemory.make(Script.echo)
+            terret   <- Terret.make(memory, TerretConfig.closed, Hooks.identity)
+            streams  <- WatchStreams.make
+            csrf     <- CsrfTokens.make
+            steer    <- Steer.make(terret, Chunk.empty)
+            origin   <- ZIO.fromEither(WatchOrigin.from(s"http://$LoopbackHost")).orElseFail(Fault.Origin)
+            sessions <- WatchSessions.make.mapError(_ => Fault.Origin)
+            login  = new BrowserLogin(origin, sessions, None, None, None)
+            policy = PasskeyPolicy("localhost", Set(origin.value), UserVerification.Required)
+            key <- watchKey
+            watch = HttpStepUp.watch(
+              WatchRoutes.routes(terret, streams, steer, csrf),
+              policy,
+              Set(origin.value),
+            )
+            routes = Ingress.tunnel(
+              Routes.empty,
+              watch,
+              WatchRoutes.assets,
+              key,
+              WatchAuth(false, Some(login), csrf, policy.origins),
+            )
+            page <- routes(Request.get("/watch").withHeader("Host", LoopbackHost))
+          yield assertTrue(page.status.code == 303, page.header("Location").contains("/watch/login"))
+        }
+        .provide(AccessGate.open, AuthLog.live, ChallengeStore.memory, WebAuthnVerifier.notConfigured)
+    },
     test("the local listener does not serve a watch post") {
       for
         hits <- Ref.make(0)
@@ -271,9 +393,19 @@ object WatchHttpSpec extends ZIOSpecDefault:
   private def watchKey: IO[Fault, EventsKey] =
     ZIO.fromOption(EventsKey.from("watch-test-key")).orElseFail(Fault.MissingKey)
 
-  private val Owner  = "watch-fixture-owner"
-  private val Actor  = AccessJwt.viewer(Owner)
-  private val viewer = ZLayer.succeed[WatchViewer](WatchViewer.Access(Actor))
+  private val Owner        = "watch-fixture-owner"
+  private val Actor        = AccessJwt.viewer(Owner)
+  private val LoopbackHost = "127.0.0.1:8081"
+  private val PublicHost   = "watch.example"
+  private val viewer       = ZLayer.succeed[WatchViewer](WatchViewer.Access(Actor))
+
+  private def formPost(path: String, host: String, origin: String, fields: (String, String)*): Request =
+    Request
+      .post(path, Body.form(Form(fields*)))
+      .withHeader("Host", host)
+      .withHeader("Origin", origin)
+      .withHeader("Sec-Fetch-Site", "same-origin")
+      .withHeader("Content-Type", "application/x-www-form-urlencoded")
 
   private def posted(path: String): Request =
     Request

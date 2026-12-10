@@ -81,14 +81,83 @@ object WatchAssets:
     #page {
       display: grid;
       grid-template-columns: 18rem minmax(0, 1fr);
-      grid-template-rows: auto minmax(0, 1fr) auto;
+      grid-template-rows: auto auto auto minmax(0, 1fr) auto;
       height: 100dvh;
+    }
+    [data-mode="switch"] {
+      grid-column: 1 / -1;
+      grid-row: 1;
+      display: flex;
+      align-items: center;
+      gap: 0.75rem;
+      padding: 0.55rem 0.9rem;
+      border-bottom: 1px solid var(--line);
+      background: var(--bg);
+    }
+    [data-mode-links] { display: flex; gap: 0.35rem; flex-wrap: wrap; }
+    [data-mode-choice] {
+      padding: 0.35rem 0.7rem;
+      border-radius: 999px;
+      color: var(--ink);
+      text-decoration: none;
+    }
+    [data-mode-choice][data-on="true"] { background: var(--raised); }
+    [data-mode-menu] { display: none; }
+    [data-approval-banner] { grid-column: 1 / -1; grid-row: 2; padding: 0.75rem 1rem 0; }
+    #models, [data-account] {
+      grid-column: 1 / -1;
+      padding: 1rem 1.25rem 2rem;
+    }
+    [data-source] { display: flex; gap: 0.4rem; flex-wrap: wrap; }
+    [data-source-choice] {
+      padding: 0.35rem 0.7rem;
+      border-radius: 999px;
+      color: var(--ink);
+      text-decoration: none;
+      border: 1px solid var(--line);
+    }
+    [data-source-choice][data-on="true"] { background: var(--raised); }
+    [data-combo] { position: relative; display: grid; gap: 0.25rem; }
+    [data-combo-list] {
+      position: absolute;
+      z-index: 3;
+      top: 100%;
+      left: 0;
+      right: 0;
+      display: grid;
+      max-height: 14rem;
+      overflow: auto;
+      background: var(--raised);
+      border: 1px solid var(--line);
+      border-radius: 10px;
+    }
+    [data-combo-list][hidden] { display: none; }
+    [data-combo-option] {
+      text-align: left;
+      background: transparent;
+      border: 0;
+      padding: 0.4rem 0.65rem;
+    }
+    [data-combo-option][hidden] { display: none; }
+    [data-allow] { display: flex; flex-wrap: wrap; gap: 0.45rem 0.8rem; align-items: center; }
+    [data-tool-card] {
+      display: grid;
+      gap: 0.35rem;
+      padding: 0.75rem 0.85rem;
+      border: 1px solid var(--line);
+      border-radius: 12px;
+    }
+    [data-tool-code], [data-tool-input] {
+      margin: 0;
+      white-space: pre-wrap;
+      font-family: var(--mono);
+      font-size: 0.85rem;
     }
     [data-chrome="phone"] { display: none; }
     [data-chrome="desk"] { display: contents; }
     [data-chrome-part="sidebar"] {
       grid-column: 1;
-      grid-row: 1 / span 3;
+      grid-row: 3 / span 2;
       display: flex;
       flex-direction: column;
       gap: 0.35rem;
@@ -100,7 +169,7 @@ object WatchAssets:
     }
     [data-chrome-part="main"] {
       grid-column: 2;
-      grid-row: 1;
+      grid-row: 3;
       display: flex;
       flex-direction: column;
       gap: 0.55rem;
@@ -109,7 +178,7 @@ object WatchAssets:
     }
     #feed {
       grid-column: 2;
-      grid-row: 2;
+      grid-row: 4;
       min-width: 0;
       min-height: 0;
       overflow: auto;
@@ -118,7 +187,7 @@ object WatchAssets:
     #feed[data-follow="paused"] { box-shadow: inset 0 2px 0 var(--warn); }
     [data-composer="live"] {
       grid-column: 2;
-      grid-row: 3;
+      grid-row: 5;
       display: grid;
       gap: 0.7rem;
       min-width: 0;
@@ -688,6 +757,9 @@ object WatchAssets:
       letter-spacing: -0.03em;
     }
     @media (max-width: 720px) {
+      [data-mode-links] { display: none; }
+      [data-mode-menu] { display: block; }
+      [data-mode-menu][open] [data-mode-links] { display: flex; flex-direction: column; }
       [data-chrome="phone"] {
         display: flex;
         flex-direction: column;
@@ -717,7 +789,8 @@ object WatchAssets:
         border-radius: 16px 16px 0 0;
       }
       textarea { min-height: 3.25rem; }
-      [data-control="new-session"] { position: sticky; bottom: 0; }
+      [data-composer="live"]:has([data-steer="open"][open]) { max-height: none; }
+      [data-control="new-session"] { position: static; }
       [data-chrome-part="picker"] { width: 100%; min-height: 2.75rem; }
       [data-chrome-part="toolbar"] { flex-wrap: wrap; }
       [data-chrome-part="chips"] { flex-wrap: wrap; overflow: visible; }
