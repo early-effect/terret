@@ -83,74 +83,58 @@ object HooksGrantSpec extends ZIOSpecDefault:
         } *> refused(home, HooksRefuse.Dangling)
       }
     },
-    suite("macos sandbox")(
-      test("a hook file can be read and executed, a write is denied, and a sibling under .config is denied") {
-        withHome[SandboxError, TestResult] { home =>
-          ZIO.scoped {
-            ShellSandbox.make(home).flatMap { sandbox =>
-              for
-                tree <- hookTree(home)
-                bounds = ShellBounds(tree.work, Chunk(tree.work), Chunk(tree.work), network = false, writable = true)
-                text    <- sandbox.profile(bounds)
-                read    <- sandbox.run(Chunk("/bin/cat", tree.hook.toString), bounds)
-                ran     <- sandbox.run(Chunk(tree.hook.toString), bounds)
-                wrote   <- sandbox.run(overwrite(tree.hook), bounds)
-                body    <- ZIO.attemptBlocking(Files.readString(tree.hook)).orDie
-                sibling <- sandbox.run(Chunk("/bin/cat", tree.other.toString), bounds)
-                linked  <- sandbox.run(Chunk("/bin/cat", tree.leak.toString), bounds)
-                fresh   <- sandbox.run(Chunk("/usr/bin/touch", tree.planted.toString), bounds)
-                planted <- ZIO.attemptBlocking(Files.exists(tree.planted)).orDie
-              yield
-                val lines      = text.split('\n')
-                val readHooks  = readSub(tree.hooks.toString)
-                val writeHooks = writeSub(tree.hooks.toString)
-                val readConfig = readSub(tree.config.toString)
-                val readOther  = readSub(tree.otherDir.toString)
-                assertTrue(
-                  read.code == 0,
-                  read.stdout.contains("printf ok"),
-                  ran.code == 0,
-                  ran.stdout == "ok",
-                ) && assertTrue(
-                  TestHome.denied(wrote, tree.hook),
-                  body.contains("printf ok"),
-                  !body.contains("pwned"),
-                  TestHome.denied(sibling, tree.other),
-                ) && assertTrue(
-                  !sibling.stdout.contains("secret"),
-                  TestHome.denied(linked, tree.leak),
-                  !linked.stdout.contains("secret"),
-                  TestHome.denied(fresh, tree.planted),
-                ) && assertTrue(
-                  !planted,
-                  lines.contains(readHooks),
-                  !lines.contains(writeHooks),
-                  !lines.contains(readConfig),
-                ) && assertTrue(!lines.contains(readOther), lines.contains("(allow process*)"))
+    TestHome.seatbelt(
+      suite("macos sandbox")(
+        test("a hook file can be read and executed, a write is denied, and a sibling under .config is denied") {
+          withHome[SandboxError, TestResult] { home =>
+            ZIO.scoped {
+              ShellSandbox.make(home).flatMap { sandbox =>
+                for
+                  tree <- hookTree(home)
+                  bounds = ShellBounds(tree.work, Chunk(tree.work), Chunk(tree.work), network = false, writable = true)
+                  text    <- sandbox.profile(bounds)
+                  read    <- sandbox.run(Chunk("/bin/cat", tree.hook.toString), bounds)
+                  ran     <- sandbox.run(Chunk(tree.hook.toString), bounds)
+                  wrote   <- sandbox.run(overwrite(tree.hook), bounds)
+                  body    <- ZIO.attemptBlocking(Files.readString(tree.hook)).orDie
+                  sibling <- sandbox.run(Chunk("/bin/cat", tree.other.toString), bounds)
+                  linked  <- sandbox.run(Chunk("/bin/cat", tree.leak.toString), bounds)
+                  fresh   <- sandbox.run(Chunk("/usr/bin/touch", tree.planted.toString), bounds)
+                  planted <- ZIO.attemptBlocking(Files.exists(tree.planted)).orDie
+                yield
+                  val lines      = text.split('\n')
+                  val readHooks  = readSub(tree.hooks.toString)
+                  val writeHooks = writeSub(tree.hooks.toString)
+                  val readConfig = readSub(tree.config.toString)
+                  val readOther  = readSub(tree.otherDir.toString)
+                  assertTrue(
+                    read.code == 0,
+                    read.stdout.contains("printf ok"),
+                    ran.code == 0,
+                    ran.stdout == "ok",
+                  ) && assertTrue(
+                    TestHome.denied(wrote, tree.hook),
+                    body.contains("printf ok"),
+                    !body.contains("pwned"),
+                    TestHome.denied(sibling, tree.other),
+                  ) && assertTrue(
+                    !sibling.stdout.contains("secret"),
+                    TestHome.denied(linked, tree.leak),
+                    !linked.stdout.contains("secret"),
+                    TestHome.denied(fresh, tree.planted),
+                  ) && assertTrue(
+                    !planted,
+                    lines.contains(readHooks),
+                    !lines.contains(writeHooks),
+                    !lines.contains(readConfig),
+                  ) && assertTrue(!lines.contains(readOther), lines.contains("(allow process*)"))
+              }
             }
           }
-        }
-      } @@ TestAspect.timeout(30.seconds)
-    ).when(macPresent),
+        } @@ TestAspect.timeout(30.seconds)
+      )
+    ),
   )
-
-  private val macPresent: Boolean =
-    val binary = ShellSandbox.available
-    val apply  = binary && applies
-    if !binary then System.err.println("SKIP macos sandbox: sandbox-exec is missing")
-    else if !apply then System.err.println("SKIP macos sandbox: sandbox_apply is not permitted")
-    apply
-
-  /** This session's seatbelt can refuse `sandbox_apply`. The kernel case runs only where a profile can be applied. */
-  private def applies: Boolean =
-    try
-      val profile = "(version 1)\n(allow default)\n"
-      val process = new ProcessBuilder("/usr/bin/sandbox-exec", "-p", profile, "/bin/echo", "ok").start()
-      val code    = process.waitFor()
-      process.getInputStream.close()
-      process.getErrorStream.close()
-      code == 0
-    catch case _: IOException | _: SecurityException => false
 
   private final case class Laid(hooks: Path, config: Path, otherDir: Path)
 

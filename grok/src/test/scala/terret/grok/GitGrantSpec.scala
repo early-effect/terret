@@ -102,7 +102,7 @@ object GitGrantSpec extends ZIOSpecDefault:
             !unrelocated.split('\n').contains(read(tree.admin)),
           )
       }
-    }.when(ShellSandbox.available),
+    },
     test("without WriteWorkspace the shared git data is readable and not writable") {
       withRoot { root =>
         for

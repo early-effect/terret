@@ -12,10 +12,10 @@ object RootTraversalSpec extends ZIOSpecDefault:
     suite("root traversal profiles")(
       test("root and ancestor symlink chains grant only literal and final subtrees") {
         prove("")
-      }.when(ShellSandbox.available),
+      },
       test("a future descendant retains the complete traversal without granting its parents") {
         prove("future/nested")
-      }.when(ShellSandbox.available),
+      },
     )
 
   private def prove(suffix: String) =

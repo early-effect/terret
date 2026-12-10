@@ -156,114 +156,117 @@ object CacheDirSpec extends ZIOSpecDefault:
           }
         }
       },
-      suite("macos sandbox")(
-        test("a cache directory is writable and a sibling cache is denied") {
-          withYard[SandboxError, TestResult]: yard =>
-            ZIO.scoped:
-              ShellSandbox
-                .make(yard.home)
-                .flatMap: sandbox =>
-                  for
-                    tree <- cacheTree(yard.home)
-                    bounds = ShellBounds(
-                      tree.work,
-                      Chunk(tree.work),
-                      Chunk(tree.work),
-                      network = false,
-                      writable = true,
+      TestHome.seatbelt(
+        suite("macos sandbox")(
+          test("a cache directory is writable and a sibling cache is denied") {
+            withYard[SandboxError, TestResult]: yard =>
+              ZIO.scoped:
+                ShellSandbox
+                  .make(yard.home)
+                  .flatMap: sandbox =>
+                    for
+                      tree <- cacheTree(yard.home)
+                      bounds = ShellBounds(
+                        tree.work,
+                        Chunk(tree.work),
+                        Chunk(tree.work),
+                        network = false,
+                        writable = true,
+                      )
+                      roots   <- CacheDir.decide(yard.home)
+                      text    <- sandbox.profile(bounds)
+                      wrote   <- sandbox.run(Chunk("/usr/bin/touch", tree.marker.toString), bounds)
+                      sibling <- sandbox.run(Chunk("/usr/bin/touch", tree.other.toString), bounds)
+                      exists  <- ZIO.attemptBlocking(Files.exists(tree.marker)).orDie
+                      leaked  <- ZIO.attemptBlocking(Files.exists(tree.other)).orDie
+                    yield roots.find(_.root.text.endsWith("/Library/Caches/Coursier")) match
+                      case None       => assertTrue(false)
+                      case Some(root) =>
+                        val parent      = root.root.text.stripSuffix("/Coursier")
+                        val library     = parent.stripSuffix("/Caches")
+                        val lines       = text.split('\n')
+                        val readRoot    = s"(allow file-read* (subpath \"${root.root.text}\"))"
+                        val writeRoot   = s"(allow file-write* (subpath \"${root.root.text}\"))"
+                        val readParent  = s"(allow file-read* (subpath \"$parent\"))"
+                        val writeParent = s"(allow file-write* (subpath \"$parent\"))"
+                        val writeLib    = s"(allow file-write* (subpath \"$library\"))"
+                        assertTrue(
+                          wrote.code == 0,
+                          exists,
+                          TestHome.denied(sibling, tree.other),
+                          !leaked,
+                        ) && assertTrue(
+                          lines.contains(readRoot),
+                          lines.contains(writeRoot),
+                          !lines.contains(readParent),
+                          !lines.contains(writeParent),
+                        ) && assertTrue(!lines.contains(writeLib))
+          } @@ TestAspect.timeout(30.seconds),
+          test("a cache write is denied without WriteWorkspace") {
+            withYard[SandboxError, TestResult]: yard =>
+              ZIO.scoped:
+                ShellSandbox
+                  .make(yard.home)
+                  .flatMap: sandbox =>
+                    for
+                      tree <- cacheTree(yard.home)
+                      bounds = ShellBounds(tree.work, Chunk(tree.work), Chunk.empty, network = false, writable = false)
+                      text   <- sandbox.profile(bounds)
+                      wrote  <- sandbox.run(Chunk("/usr/bin/touch", tree.marker.toString), bounds)
+                      exists <- ZIO.attemptBlocking(Files.exists(tree.marker)).orDie
+                    yield
+                      val lines    = text.split('\n')
+                      val readRoot = s"(allow file-read* (subpath \"${tree.root.toString}\"))"
+                      val starts   = "(allow file-write* (subpath"
+                      val writes   = lines.exists(line => line.startsWith(starts) && line.contains("Coursier"))
+                      assertTrue(TestHome.denied(wrote, tree.marker), !exists, lines.contains(readRoot), !writes)
+          } @@ TestAspect.timeout(30.seconds),
+          test("maven settings and ivy credentials are not readable") {
+            withYard[SandboxError, TestResult]: yard =>
+              ZIO.scoped:
+                ShellSandbox
+                  .make(yard.home)
+                  .flatMap: sandbox =>
+                    for
+                      _    <- laySecrets(yard.home)
+                      work <- ZIO.attemptBlocking(Files.createDirectories(yard.home.resolve("work"))).orDie
+                      bounds = ShellBounds(work, Chunk(work), Chunk.empty, network = false, writable = false)
+                      m2     = yard.home.resolve(".m2")
+                      ivy    = yard.home.resolve(".ivy2")
+                      note    <- sandbox.run(Chunk("/bin/cat", m2.resolve("note").toString), bounds)
+                      hidden  <- sandbox.run(Chunk("/bin/cat", m2.resolve("settings.xml").toString), bounds)
+                      ivyNote <- sandbox.run(Chunk("/bin/cat", ivy.resolve("note").toString), bounds)
+                      creds   <- sandbox.run(Chunk("/bin/cat", ivy.resolve(".credentials").toString), bounds)
+                    yield assertTrue(
+                      note.code == 0,
+                      note.stdout == "plain",
+                      TestHome.denied(hidden, m2.resolve("settings.xml")),
+                      !hidden.stdout.contains("secret"),
+                    ) && assertTrue(
+                      ivyNote.code == 0,
+                      ivyNote.stdout == "plain",
+                      TestHome.denied(creds, ivy.resolve(".credentials")),
+                      !creds.stdout.contains("secret"),
                     )
-                    roots   <- CacheDir.decide(yard.home)
-                    text    <- sandbox.profile(bounds)
-                    wrote   <- sandbox.run(Chunk("/usr/bin/touch", tree.marker.toString), bounds)
-                    sibling <- sandbox.run(Chunk("/usr/bin/touch", tree.other.toString), bounds)
-                    exists  <- ZIO.attemptBlocking(Files.exists(tree.marker)).orDie
-                    leaked  <- ZIO.attemptBlocking(Files.exists(tree.other)).orDie
-                  yield roots.find(_.root.text.endsWith("/Library/Caches/Coursier")) match
-                    case None       => assertTrue(false)
-                    case Some(root) =>
-                      val parent      = root.root.text.stripSuffix("/Coursier")
-                      val library     = parent.stripSuffix("/Caches")
-                      val lines       = text.split('\n')
-                      val readRoot    = s"(allow file-read* (subpath \"${root.root.text}\"))"
-                      val writeRoot   = s"(allow file-write* (subpath \"${root.root.text}\"))"
-                      val readParent  = s"(allow file-read* (subpath \"$parent\"))"
-                      val writeParent = s"(allow file-write* (subpath \"$parent\"))"
-                      val writeLib    = s"(allow file-write* (subpath \"$library\"))"
-                      assertTrue(
-                        wrote.code == 0,
-                        exists,
-                        TestHome.denied(sibling, tree.other),
-                        !leaked,
-                      ) && assertTrue(
-                        lines.contains(readRoot),
-                        lines.contains(writeRoot),
-                        !lines.contains(readParent),
-                        !lines.contains(writeParent),
-                      ) && assertTrue(!lines.contains(writeLib))
-        } @@ TestAspect.timeout(30.seconds),
-        test("a cache write is denied without WriteWorkspace") {
-          withYard[SandboxError, TestResult]: yard =>
-            ZIO.scoped:
-              ShellSandbox
-                .make(yard.home)
-                .flatMap: sandbox =>
-                  for
-                    tree <- cacheTree(yard.home)
-                    bounds = ShellBounds(tree.work, Chunk(tree.work), Chunk.empty, network = false, writable = false)
-                    text   <- sandbox.profile(bounds)
-                    wrote  <- sandbox.run(Chunk("/usr/bin/touch", tree.marker.toString), bounds)
-                    exists <- ZIO.attemptBlocking(Files.exists(tree.marker)).orDie
-                  yield
-                    val lines    = text.split('\n')
-                    val readRoot = s"(allow file-read* (subpath \"${tree.root.toString}\"))"
-                    val starts   = "(allow file-write* (subpath"
-                    val writes   = lines.exists(line => line.startsWith(starts) && line.contains("Coursier"))
-                    assertTrue(TestHome.denied(wrote, tree.marker), !exists, lines.contains(readRoot), !writes)
-        } @@ TestAspect.timeout(30.seconds),
-        test("maven settings and ivy credentials are not readable") {
-          withYard[SandboxError, TestResult]: yard =>
-            ZIO.scoped:
-              ShellSandbox
-                .make(yard.home)
-                .flatMap: sandbox =>
-                  for
-                    _    <- laySecrets(yard.home)
-                    work <- ZIO.attemptBlocking(Files.createDirectories(yard.home.resolve("work"))).orDie
-                    bounds = ShellBounds(work, Chunk(work), Chunk.empty, network = false, writable = false)
-                    m2     = yard.home.resolve(".m2")
-                    ivy    = yard.home.resolve(".ivy2")
-                    note    <- sandbox.run(Chunk("/bin/cat", m2.resolve("note").toString), bounds)
-                    hidden  <- sandbox.run(Chunk("/bin/cat", m2.resolve("settings.xml").toString), bounds)
-                    ivyNote <- sandbox.run(Chunk("/bin/cat", ivy.resolve("note").toString), bounds)
-                    creds   <- sandbox.run(Chunk("/bin/cat", ivy.resolve(".credentials").toString), bounds)
-                  yield assertTrue(
-                    note.code == 0,
-                    note.stdout == "plain",
-                    TestHome.denied(hidden, m2.resolve("settings.xml")),
-                    !hidden.stdout.contains("secret"),
-                  ) && assertTrue(
-                    ivyNote.code == 0,
-                    ivyNote.stdout == "plain",
-                    TestHome.denied(creds, ivy.resolve(".credentials")),
-                    !creds.stdout.contains("secret"),
-                  )
-        } @@ TestAspect.timeout(30.seconds),
-        test("maven settings cannot be overwritten when the cache is writable") {
-          withYard[SandboxError, TestResult]: yard =>
-            ZIO.scoped:
-              ShellSandbox
-                .make(yard.home)
-                .flatMap: sandbox =>
-                  for
-                    _    <- laySecrets(yard.home)
-                    work <- ZIO.attemptBlocking(Files.createDirectories(yard.home.resolve("work"))).orDie
-                    bounds = ShellBounds(work, Chunk(work), Chunk(work), network = false, writable = true)
-                    target = yard.home.resolve(".m2").resolve("settings.xml")
-                    wrote <- sandbox.run(Chunk("/bin/sh", "-c", "printf pwned > \"$1\"", "sh", target.toString), bounds)
-                    body  <- ZIO.attemptBlocking(Files.readString(target)).orDie
-                  yield assertTrue(TestHome.denied(wrote, target), body == "secret")
-        } @@ TestAspect.timeout(30.seconds),
-      ).whenZIO(TestHome.open),
+          } @@ TestAspect.timeout(30.seconds),
+          test("maven settings cannot be overwritten when the cache is writable") {
+            withYard[SandboxError, TestResult]: yard =>
+              ZIO.scoped:
+                ShellSandbox
+                  .make(yard.home)
+                  .flatMap: sandbox =>
+                    for
+                      _    <- laySecrets(yard.home)
+                      work <- ZIO.attemptBlocking(Files.createDirectories(yard.home.resolve("work"))).orDie
+                      bounds = ShellBounds(work, Chunk(work), Chunk(work), network = false, writable = true)
+                      target = yard.home.resolve(".m2").resolve("settings.xml")
+                      wrote <- sandbox
+                        .run(Chunk("/bin/sh", "-c", "printf pwned > \"$1\"", "sh", target.toString), bounds)
+                      body <- ZIO.attemptBlocking(Files.readString(target)).orDie
+                    yield assertTrue(TestHome.denied(wrote, target), body == "secret")
+          } @@ TestAspect.timeout(30.seconds),
+        )
+      ),
     )
 
   private final case class Yard(root: Path, home: Path)
