@@ -612,15 +612,11 @@ object ProcessSpec extends ZIOSpecDefault:
           !ProcessError.Access(AccessConfigError.Owner).render.contains("@"),
         )
     },
-    test("subscriptions sit beside the pid file") {
+    test("subscriptions live in the state directory") {
+      val dir = Path.of("target", "state")
       assertTrue(
-        Subscriptions.file == Subscriptions.beside(PidFile.defaultPath),
-        Subscriptions.beside(Path.of("target", "state", "server.pid")) ==
-          Path.of("target", "state", "subscriptions.json"),
-        Subscriptions.beside(Path.of("server.pid")) == Path.of(
-          ".terret",
-          "subscriptions.json",
-        ),
+        Subscriptions.file == Subscriptions.in(SessionFiles.defaultDirectory),
+        Subscriptions.in(dir) == dir.resolve("subscriptions.json"),
       )
     },
     test("the Warp file names the local HTTP endpoint") {

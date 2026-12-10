@@ -12,9 +12,6 @@ import terret.app.{
   ProcessError,
   ProcessHarness,
   RootSetting,
-  ServiceConfig,
-  ServiceError,
-  SupervisorChoice,
   WarpLocal,
 }
 import terret.config.CommandBudget
@@ -58,9 +55,8 @@ Environment variables override the file. The file overrides the defaults. A dott
 environment variable: `terret.journal.limit` is `TERRET_JOURNAL_LIMIT`.
 
 Paths in the file are absolute and normalized. A `~` is not expanded, in a value or in
-`--config`. `~/work` is a relative path and is rejected. The launch script exports no `TERRET_*`
-variables. It sets `PATH` and `JAVA_HOME`, then `exec`s terret. `examples/terret-serve` is that
-script. `examples/terret.conf` is a filled-in file.
+`--config`. `~/work` is a relative path and is rejected. The start command exports no `TERRET_*`
+variables. `examples/terret.conf` is a filled-in file.
 
 Nothing in this config is a secret. The events key is not a file value and not an environment
 variable of the start script. `key.service` and `key.account` name the keychain item. Unset grants
@@ -69,8 +65,6 @@ stay denied: `mcp`, `network`, and `gh` are empty unless the file or the environ
 
 After a change, stop `./histos run app` and start it again. The new process reads the file and,
 when the watch listener binds, prints `http://127.0.0.1:8081/watch` unless `watch.port` is set.
-`./histos run app -- restart` is the in-process supervisor. With `supervisor` left at `none` it
-does not call launchd.
 
 ```hocon
 terret {
@@ -110,7 +104,6 @@ terret {
     # file = "/absolute/passkeys.json"
   }
   # sessions.retireAfter = "7 days"
-  supervisor = none
 }
 ```
 
@@ -312,18 +305,13 @@ A reverse proxy must preserve the browser's `Host`, including any non-default po
 the verification rules.
 """
     ),
-    section("Models and supervisor")(
+    section("Models")(
       md"""
 | Key | Env | Default | Meaning |
 | --- | --- | --- | --- |
 | `grok.config` | `TERRET_GROK_CONFIG` | `user.home` joined with `.grok/config.toml` | Source TOML for local Grok launches and model lookup. `[model.<name>]` tables name the models `open` may request. An empty path is rejected. A `~` written in the setting is literal. |
 | `grok.idleTimeout` | `TERRET_GROK_IDLE_TIMEOUT` | `15 minutes` | Positive finite duration for an idle local ACP stdio process. For example, `30 seconds`. Invalid values fail startup. |
-| `supervisor` | `TERRET_SUPERVISOR` | `none` | `launchd`, `foreground`, or `none`. `none` does not call a service manager. |
-| `launchd.labels` | `TERRET_LAUNCHD_LABELS` | unset | Comma-separated launchd job labels. There is no built-in job label. `launchd` also needs `launchd.plistDir`. |
-| `foreground.command` | | unset | One executable path for the `foreground` supervisor. |
-| `pidFile` | | the default pid path | Written when the server starts. `subscriptions.json` is stored beside it. |
-| `state` | `TERRET_STATE` | the pid file's directory | Absolute directory for `sessions.json` and the `grok-history/` directory. The state directory is mode 0700 and the index is mode 0600. The index holds the workspace, effective allow list, model, MCP grant, and isolated history identity. A bad row is skipped. |
-| `restart.pace`, `restart.exit`, `restart.port`, `restart.listen` | | 250 ms, 20 s, 20 s, 2 min | Restart waits. |
+| `state` | `TERRET_STATE` | `user.home` joined with `.terret` | Absolute directory for `sessions.json`, `subscriptions.json`, and the `grok-history/` directory. A relative path is rejected. The state directory is mode 0700 and the index is mode 0600. The index holds the workspace, effective allow list, model, MCP grant, and isolated history identity. A bad row is skipped. |
 
 For local `Cli` and `AcpStdio` launches, Terret decodes the source and writes a mode 0600
 `config.toml` in a mode 0700 `GROK_HOME`. The [Jobs page](jobs.html) describes the local Grok
@@ -390,7 +378,7 @@ the continuation. A store that cannot be resumed is removed, with one log line, 
 is `BadResume` without spawning. `AcpWebSocket` uses the remote server's own configuration and does
 not create a local home. See [Jobs](jobs.html) for the session lifecycle.
 
-Restart and launchd install steps are on the [Operations](operations.html) page. Milestone and
+Start and the tunnel are on the [Operations](operations.html) page. Milestone and
 activity events are on the [Events](events.html) page.
 """
     ),
@@ -847,15 +835,6 @@ See [Models](models.html).
       assertTrue(
         loaded == Left(ProcessError.Access(AccessConfigError.SamePort(8080)))
       )
-    },
-    exampleValue(ServiceConfig.load(ServiceConfig.defaultRaw).map(_.supervisor))
-      .assert { supervisor =>
-        assertTrue(supervisor == Right(SupervisorChoice.None))
-      },
-    exampleValue(
-      ServiceConfig.load(ServiceConfig.defaultRaw.copy(supervisor = "launchd"))
-    ).assert { loaded =>
-      assertTrue(loaded == Left(ServiceError.LabelsMissing))
     },
   )
 

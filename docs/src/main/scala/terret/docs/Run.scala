@@ -1,7 +1,7 @@
 package terret.docs
 
 import specular.*
-import terret.app.{Command, Invocation, Listen, ProcessConfig, ProcessHarness, WarpLocal}
+import terret.app.{Command, CommandError, Invocation, Listen, ProcessConfig, ProcessHarness, WarpLocal}
 import terret.dsh.DshConfig
 import terret.grok.GrokConfig
 import zio.Chunk
@@ -74,7 +74,7 @@ and the only auth cases a save or a registration can be.
 Grok is the default harness: command `grok`, transport `AcpStdio`, approval `Ask`. **ACP** is
 Grok's agent protocol. For a local Grok launch, `open` can select a model from your Grok config,
 including a model on this machine or a Bedrock model that logs in through a helper command.
-See [Models](config.html#models-and-supervisor). Set `terret.harness = dsh` for the dsh adapter.
+See [Models](config.html#models). Set `terret.harness = dsh` for the dsh adapter.
 
 Terret is named for the ring a rein passes through: a guide between the host and the harness.
 
@@ -118,7 +118,7 @@ dep"rocks.earlyeffect::terret-app:<terret ship>"
       assertTrue(parsed == Right(Invocation(Command.Serve, None)))
     },
     exampleValue(Command.parse(Chunk("restart"))).assert { parsed =>
-      assertTrue(parsed == Right(Invocation(Command.Restart, None)))
+      assertTrue(parsed == Left(CommandError.Unknown("restart")))
     },
   )
 

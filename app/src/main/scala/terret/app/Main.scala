@@ -15,22 +15,20 @@ object Main extends ZIOAppDefault:
   def run =
     ZIOAppArgs.getArgs.flatMap { args =>
       Command.parse(args) match
-        case Left(error)                                => report(error.render)
-        case Right(Invocation(Command.Serve, config))   => serve(config)
-        case Right(Invocation(Command.Restart, config)) => restart(config)
+        case Left(error)                              => report(error.render)
+        case Right(Invocation(Command.Serve, config)) => serve(config)
     }
 
   private def serve(configPath: Option[String]) =
     val served =
       for
         loaded <- ConfigFile.load(configPath)
-        _      <- PidFile.write(loaded.service.pidFile).mapError(AppFailure.Service(_))
         gate   <- MilestoneGate.make
         state  <- ZIO
-          .fromEither(SessionFiles.directory(loaded.process.state, loaded.service.pidFile))
+          .fromEither(SessionFiles.directory(loaded.process.state))
           .mapError(AppFailure.Process(_))
         config = loaded.process.copy(
-          subscriptions = Subscriptions.beside(loaded.service.pidFile),
+          subscriptions = Subscriptions.in(state),
           state = Some(state),
         )
         _ <- Process
@@ -46,27 +44,9 @@ object Main extends ZIOAppDefault:
       _ => ZIO.succeed(ExitCode.success),
     )
 
-  private def restart(configPath: Option[String]) =
-    val ran =
-      for
-        loaded <- ConfigFile.load(configPath)
-        plan   <- ZIO
-          .fromEither(Restart.plan(loaded.process.listen, loaded.service.budget))
-          .mapError(AppFailure.Restart(_))
-        _ <- Restart
-          .run(plan)
-          .provide(Supervisor.layer(loaded.service), Liveness.layer(loaded.service.pidFile), PortProbe.live)
-          .mapError(AppFailure.Restart(_))
-        _ <- ZIO.consoleWith(_.printLine(s"terret listening on ${plan.host}:${plan.port}")).ignore
-      yield ()
-    ran.foldZIO(
-      error => report(error.render),
-      _ => ZIO.succeed(ExitCode.success),
-    )
-
   private def report(message: String): UIO[ExitCode] =
     // Returning ExitCode.failure is not enough: a recovered failure is a successful fiber, and the process
-    // exits 0. launchd KeepAlive with SuccessfulExit=false then leaves it down. exit forces the status.
+    // exits 0. exit forces the status.
     ZIO.consoleWith(_.printLineError(message)).orDie *>
       exit(ExitCode.failure).as(ExitCode.failure)
 
@@ -106,13 +86,9 @@ end Main
 
 enum AppFailure:
   case Process(error: ProcessError)
-  case Service(error: ServiceError)
-  case Restart(error: RestartFailure)
   case Sandbox(error: SandboxError)
 
   def render: String = this match
     case Process(error) => error.render
-    case Service(error) => error.render
-    case Restart(error) => error.render
     case Sandbox(error) => error.explain("shell")
 end AppFailure
