@@ -10,36 +10,38 @@ object RootAliasSpec extends ZIOSpecDefault:
   def spec =
     TestHome.prepare()
     suite("root aliases")(
-      TestHome.seatbelt(test("a granted root retains both spellings and its readlink literal without granting neighbors") {
-        ZIO.scoped {
-          for
-            root    <- ZIO.acquireRelease(TestHome.scratch("root-alias-profile"))(remove)
-            dirs    <- fixture(root)
-            sandbox <- ShellSandbox.make(dirs.home)
-            profile <- sandbox.profile(dirs.bounds)
-            quiet   <- sandbox.profile(dirs.readOnly)
-          yield
-            val lines      = profile.split('\n')
-            val quietLines = quiet.split('\n')
-            val neighbors  = Chunk(root, dirs.home, dirs.workspace, dirs.sibling)
-            assertTrue(
-              profile.startsWith("(version 1)\n(deny default (with message \"" + DenialTag.probe.text + "\"))\n"),
-              lines.contains(readSub(dirs.alias)),
-              lines.contains(readSub(dirs.target)),
-              lines.contains(writeSub(dirs.alias)),
-              lines.contains(writeSub(dirs.target)),
-              lines.contains(data(dirs.alias)),
-            ) && assertTrue(
-              quietLines.contains(readSub(dirs.alias)),
-              quietLines.contains(readSub(dirs.target)),
-              quietLines.contains(data(dirs.alias)),
-              !quietLines.contains(writeSub(dirs.alias)),
-              !quietLines.contains(writeSub(dirs.target)),
-              neighbors.forall(path => !lines.contains(readSub(path)) && !lines.contains(writeSub(path))),
-              neighbors.forall(path => !quietLines.contains(readSub(path)) && !quietLines.contains(writeSub(path))),
-            )
+      TestHome.seatbelt(
+        test("a granted root retains both spellings and its readlink literal without granting neighbors") {
+          ZIO.scoped {
+            for
+              root    <- ZIO.acquireRelease(TestHome.scratch("root-alias-profile"))(remove)
+              dirs    <- fixture(root)
+              sandbox <- ShellSandbox.make(dirs.home)
+              profile <- sandbox.profile(dirs.bounds)
+              quiet   <- sandbox.profile(dirs.readOnly)
+            yield
+              val lines      = profile.split('\n')
+              val quietLines = quiet.split('\n')
+              val neighbors  = Chunk(root, dirs.home, dirs.workspace, dirs.sibling)
+              assertTrue(
+                profile.startsWith("(version 1)\n(deny default (with message \"" + DenialTag.probe.text + "\"))\n"),
+                lines.contains(readSub(dirs.alias)),
+                lines.contains(readSub(dirs.target)),
+                lines.contains(writeSub(dirs.alias)),
+                lines.contains(writeSub(dirs.target)),
+                lines.contains(data(dirs.alias)),
+              ) && assertTrue(
+                quietLines.contains(readSub(dirs.alias)),
+                quietLines.contains(readSub(dirs.target)),
+                quietLines.contains(data(dirs.alias)),
+                !quietLines.contains(writeSub(dirs.alias)),
+                !quietLines.contains(writeSub(dirs.target)),
+                neighbors.forall(path => !lines.contains(readSub(path)) && !lines.contains(writeSub(path))),
+                neighbors.forall(path => !quietLines.contains(readSub(path)) && !quietLines.contains(writeSub(path))),
+              )
+          }
         }
-      }),
+      ),
       TestHome.seatbelt(
         test("both root spellings create in the target but cannot escape or write with read-only bounds") {
           ZIO.scoped {

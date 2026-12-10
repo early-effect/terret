@@ -9,14 +9,16 @@ import java.nio.file.{Files, Path}
 object RootTraversalSpec extends ZIOSpecDefault:
   def spec =
     TestHome.prepare()
-    TestHome.seatbelt(suite("root traversal profiles")(
-      test("root and ancestor symlink chains grant only literal and final subtrees") {
-        prove("")
-      },
-      test("a future descendant retains the complete traversal without granting its parents") {
-        prove("future/nested")
-      },
-    ))
+    TestHome.seatbelt(
+      suite("root traversal profiles")(
+        test("root and ancestor symlink chains grant only literal and final subtrees") {
+          prove("")
+        },
+        test("a future descendant retains the complete traversal without granting its parents") {
+          prove("future/nested")
+        },
+      )
+    )
 
   private def prove(suffix: String) =
     ZIO.scoped {
