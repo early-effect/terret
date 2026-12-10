@@ -244,7 +244,7 @@ object AliasCatalog:
 
   private object EmptyCatalog extends AliasCatalog:
     def list: IO[CatalogFault, Chunk[RedactedAlias]]          = ZIO.succeed(Chunk.empty)
-    def providers: IO[CatalogFault, Chunk[AuthProvider]]     = ZIO.succeed(Chunk.empty)
+    def providers: IO[CatalogFault, Chunk[AuthProvider]]      = ZIO.succeed(Chunk.empty)
     def resolve(picker: String): IO[CatalogFault, Resolution] =
       ZIO.succeed(Route.parse(picker).fold(_ => Resolution.IllFormed, _ => Resolution.Unknown))
     def upsert(row: AliasRow): IO[CatalogFault, Unit] =
