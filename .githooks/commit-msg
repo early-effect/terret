@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
-# Reject co-author trailers and agent attribution in commit messages.
+# Reject co-author trailers, forbidden names, and agent attribution in commit messages.
 set -euo pipefail
 
 msg_file=${1:?commit-msg: message file required}
 
 if hit=$(grep -n -E -i \
+  -e 'cursor' \
+  -e 'grok' \
   -e '^[[:space:]]*(co-authored-by|co-developed-by)[[:space:]]*:' \
   -e '(co-authored-by|co-developed-by|assisted-by|generated-by|made[- ]with).*(claude|cursor|copilot|chatgpt|openai|anthropic|gemini|devin|codeium|windsurf|aider|codex|tabnine|junie|cursoragent|github-copilot|gpt-[0-9]|grok)' \
   -e '(generated|written) (with|by) \[?(claude|cursor|copilot|chatgpt|gemini|codex|grok)' \
