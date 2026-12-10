@@ -5,6 +5,7 @@ import ascent.dsl.*
 import ascent.html.Html
 import terret.Terret
 import terret.card.{ListedModel, SessionFace}
+import terret.catalog.{Route, ShownAuth}
 import terret.event.TurnOutcome
 import terret.mcp.McpApprovalQueue.Pending
 import terret.mcp.SessionReading
@@ -99,7 +100,8 @@ object WatchPage:
     val ended    = endedIds(rows)
     val tools    = feedRows.flatMap(_.tool).distinct
     val statuses = feedRows.flatMap(_.status).distinct
-    el("div", "id" -> "page")(
+    E.div(
+      A.id("page"),
       phone(shown, selected, query, tools, statuses, ended),
       desk(shown, selected, query, tools, statuses, ended),
       modelsSection(models, catalogNote, query, csrf),
@@ -115,7 +117,8 @@ object WatchPage:
       statuses: Chunk[String],
       ended: Set[String],
   ): UI[Any] =
-    el("div", "data-chrome" -> "phone")(
+    E.div(
+      data("data-chrome", "phone"),
       brand,
       emptySessions(rows),
       picker(rows, selected, query),
@@ -130,27 +133,31 @@ object WatchPage:
       statuses: Chunk[String],
       ended: Set[String],
   ): UI[Any] =
-    el("div", "data-chrome" -> "desk")(
-      el("nav", "data-chrome-part" -> "sidebar")(
+    E.div(
+      data("data-chrome", "desk"),
+      E.nav(
+        data("data-chrome-part", "sidebar"),
         brand,
         emptySessions(rows),
         sessionLinks(rows, selected, query),
       ),
-      el("div", "data-chrome-part" -> "main")(
-        toolbar(selected, query, tools, statuses, ended, compact = false)
+      E.div(
+        data("data-chrome-part", "main"),
+        toolbar(selected, query, tools, statuses, ended, compact = false),
       ),
     )
 
   private def picker(rows: Chunk[Listed], selected: Option[String], query: WatchQuery): UI[Any] =
-    el("select", "data-chrome-part" -> "picker")(
-      rows.map { row =>
+    E.select(
+      data("data-chrome-part", "picker"),
+      group(rows.map { row =>
         val id = row.session.id.value
-        option(WatchQuery.path(Some(id), query), id == selected.getOrElse(""), label(row))
-      }*
+        option(WatchQuery.path(Some(id), query), selected.contains(id), label(row))
+      }),
     )
 
   private def sessionLinks(rows: Chunk[Listed], selected: Option[String], query: WatchQuery): UI[Any] =
-    frag(rows.map { row =>
+    group(rows.map { row =>
       val id      = row.session.id.value
       val session = row.session
       val model   = session.model.fold("default")(_.value)
@@ -159,46 +166,51 @@ object WatchPage:
       val reason  = session.state match
         case SessionState.Settled(outcome) if !words.ended => TurnOutcome.detail(outcome)
         case _                                             => None
-      el("div", "data-session-card" -> id)(
-        el(
-          "a",
-          "href"          -> WatchQuery.path(Some(id), query),
-          "data-session"  -> id,
-          "data-selected" -> (if selected.contains(id) then "true" else "false"),
-          "data-state"    -> words.key,
-        )(
-          el("span", "data-session-state" -> words.key)(t(words.pill)),
-          el("span", "data-session-id" -> id)(t(id)),
-          el("span", "data-session-meta" -> "path")(t(session.workspace.path.toString)),
-          words.note.fold(frag())(note => el("span", "data-session-note" -> id)(t(note))),
-          reason.fold(frag())(text => el("span", "data-session-reason" -> id)(t(text))),
+      E.div(
+        data("data-session-card", id),
+        E.a(
+          A.href(WatchQuery.path(Some(id), query)),
+          data("data-session", id),
+          data("data-selected", if selected.contains(id) then "true" else "false"),
+          data("data-state", words.key),
+          E.span(data("data-session-state", words.key), words.pill),
+          E.span(data("data-session-id", id), id),
+          E.span(data("data-session-meta", "path"), session.workspace.path.toString),
+          words.note.fold(UI.Empty)(note => E.span(data("data-session-note", id), note)),
+          reason.fold(UI.Empty)(why => E.span(data("data-session-reason", id), why)),
         ),
         sessionFacts(id, session, model),
       )
-    }*)
+    })
 
   private def controls(selected: Option[String], query: WatchQuery, ended: Set[String], compact: Boolean): UI[Any] =
-    val layouts = el("span", "data-segment" -> "layout")(
-      Chunk(Layout.Tree, Layout.Timeline, Layout.Panel).map { layout =>
-        link(
-          selected,
-          query.copy(layout = layout),
-          layout.wire,
-          "data-layout-choice" -> layout.wire,
-          "data-on"            -> flag(query.layout == layout),
-        )
-      }*
+    val layouts = E.span(
+      data("data-segment", "layout"),
+      group(
+        Chunk(Layout.Tree, Layout.Timeline, Layout.Panel).map { layout =>
+          link(
+            selected,
+            query.copy(layout = layout),
+            layout.wire,
+            "data-layout-choice" -> layout.wire,
+            "data-on"            -> flag(query.layout == layout),
+          )
+        }
+      ),
     )
-    val sizes = el("span", "data-segment" -> "output")(
-      Chunk(OutputSize.Lines, OutputSize.Kb64, OutputSize.Full).map { size =>
-        link(
-          selected,
-          query.copy(output = size),
-          size.wire,
-          "data-output-choice" -> size.wire,
-          "data-on"            -> flag(query.output == size),
-        )
-      }*
+    val sizes = E.span(
+      data("data-segment", "output"),
+      group(
+        Chunk(OutputSize.Lines, OutputSize.Kb64, OutputSize.Full).map { size =>
+          link(
+            selected,
+            query.copy(output = size),
+            size.wire,
+            "data-output-choice" -> size.wire,
+            "data-on"            -> flag(query.output == size),
+          )
+        }
+      ),
     )
     val thinking = link(
       selected,
@@ -222,7 +234,8 @@ object WatchPage:
       "clear inactive",
       "data-control" -> "clear-inactive",
     )
-    val keys = el("span", "data-keys" -> "switch")(
+    val keys = E.span(
+      data("data-keys", "switch"),
       link(
         selected,
         query.copy(keys = Keys.Vim),
@@ -238,18 +251,17 @@ object WatchPage:
         "data-on"          -> flag(query.keys == Keys.Plain),
       ),
     )
-    val search = el(
-      "input",
-      "data-search" -> "q",
-      "value"       -> query.q.getOrElse(""),
-      "type"        -> "search",
-      "aria-label"  -> "Search the feed",
-      "placeholder" -> "Search",
-    )()
+    val search = E.input(
+      data("data-search", "q"),
+      A.value(query.q.getOrElse("")),
+      A.`type`("search"),
+      Aria.ariaLabel("Search the feed"),
+      A.placeholder("Search"),
+    )
     val view =
-      if compact then frag(thinking, inactive, clear, keys)
-      else frag(layouts, sizes, thinking, inactive, clear, keys)
-    frag(el("div", "data-controls" -> "view")(view), search)
+      if compact then group(Seq(thinking, inactive, clear, keys))
+      else group(Seq(layouts, sizes, thinking, inactive, clear, keys))
+    fragment(E.div(data("data-controls", "view"), view), search)
 
   /** Chips follow the jump control so an open filter wraps under the whole control row. */
   private def toolbar(
@@ -260,11 +272,12 @@ object WatchPage:
       ended: Set[String],
       compact: Boolean,
   ): UI[Any] =
-    el("div", "data-chrome-part" -> "toolbar")(
+    E.div(
+      data("data-chrome-part", "toolbar"),
       controls(selected, query, ended, compact),
-      el("details", "data-filter" -> "events")(el("summary")(t("Filter"))),
+      E.details(data("data-filter", "events"), E.summary("Filter")),
       jump,
-      el("div", "data-chrome-part" -> "chips")(chips(selected, query, tools, statuses)),
+      E.div(data("data-chrome-part", "chips"), chips(selected, query, tools, statuses)),
     )
 
   private def chips(
@@ -306,7 +319,7 @@ object WatchPage:
       Option.when(toolChips.nonEmpty)(chipGroup("tool", "Tool", toolChips)),
       Option.when(statusChips.nonEmpty)(chipGroup("status", "Status", statusChips)),
     ).flatten
-    frag(groups*)
+    group(groups)
 
   private def feed(
       rows: Chunk[WatchRow],
@@ -314,72 +327,73 @@ object WatchPage:
       query: WatchQuery,
       stream: Option[String],
   ): UI[Any] =
-    val attrs = List(
-      "id"            -> "feed",
-      "data-feed"     -> query.layout.wire,
-      "data-layout"   -> query.layout.wire,
-      "data-output"   -> query.output.wire,
-      "data-keys"     -> query.keys.wire,
-      "data-follow"   -> "live",
-      "data-scroller" -> "feed",
-    ) ++ stream.map(value => "data-stream" -> value)
     val placed =
       if rows.isEmpty && query.layout != Layout.Panel then
-        el("p", "data-empty" -> "feed")(
-          t(if selected.isEmpty then "No session selected." else "Nothing in this view.")
+        E.p(
+          data("data-empty", "feed"),
+          if selected.isEmpty then "No session selected." else "Nothing in this view.",
         )
       else
         query.layout match
           case Layout.Tree     => tree(rows, selected, query)
-          case Layout.Timeline => frag(rows.map(one(_, selected, query, frag()))*)
+          case Layout.Timeline => group(rows.map(one(_, selected, query, UI.Empty)))
           case Layout.Panel    => panel(rows, selected, query)
-    el("div", attrs*)(placed)
+    val marks =
+      List(
+        data("data-feed", query.layout.wire),
+        data("data-layout", query.layout.wire),
+        data("data-output", query.output.wire),
+        data("data-keys", query.keys.wire),
+        data("data-follow", "live"),
+        data("data-scroller", "feed"),
+      ) ++ stream.toList.map(value => data("data-stream", value))
+    E.div(A.id("feed"), marks, placed)
 
   private def tree(rows: Chunk[WatchRow], selected: Option[String], query: WatchQuery): UI[Any] =
     val ids   = rows.map(_.id).toSet
     val roots = rows.filter(row => row.parent.forall(parent => !ids.contains(parent))).sortBy(_.index)
-    frag(roots.map(node(rows, _, selected, query))*)
+    group(roots.map(node(rows, _, selected, query)))
 
   private def node(rows: Chunk[WatchRow], row: WatchRow, selected: Option[String], query: WatchQuery): UI[Any] =
     val kids = rows.filter(_.parent.contains(row.id)).map(node(rows, _, selected, query))
-    one(row, selected, query, frag(kids*))
+    one(row, selected, query, group(kids))
 
   private def panel(rows: Chunk[WatchRow], selected: Option[String], query: WatchQuery): UI[Any] =
     val current = query.row.flatMap(id => rows.find(_.id == id)).orElse(rows.headOption)
-    frag(
-      frag(rows.map { row =>
+    fragment(
+      group(rows.map { row =>
         link(selected, query.copy(row = Some(row.id)), kindLabel(row.kind), "data-row-link" -> row.id)
-      }*),
-      el("section", "data-panel" -> "detail")(
+      }),
+      E.section(
+        data("data-panel", "detail"),
         current match
-          case None      => t("Select an event")
-          case Some(row) => frag(t(kindLabel(row.kind)), el("div", "data-detail" -> row.id)(t(row.text)))
+          case None      => text("Select an event")
+          case Some(row) =>
+            fragment(text(kindLabel(row.kind)), E.div(data("data-detail", row.id), row.text)),
       ),
     )
 
   private def one(row: WatchRow, selected: Option[String], query: WatchQuery, kids: UI[Any]): UI[Any] =
-    el(
-      "article",
-      "data-row"    -> row.id,
-      "data-kind"   -> row.kind.wire,
-      "data-parent" -> row.parent.getOrElse(""),
-      "data-text"   -> row.text,
-      "data-open"   -> (if query.open.contains(row.id) then "true" else "false"),
-      "data-tool"   -> row.tool.getOrElse(""),
-      "data-status" -> row.status.getOrElse(""),
-    )(
-      el("header")(t(kindLabel(row.kind))),
-      el(
-        "a",
-        "href"               -> WatchQuery.path(selected, WatchQuery.toggleOpen(query, row.id)),
-        "data-detail-toggle" -> row.id,
-      )(t("details")),
-      el("div", "data-detail" -> row.id)(t(row.text)),
+    E.article(
+      data("data-row", row.id),
+      data("data-kind", row.kind.wire),
+      data("data-parent", row.parent.getOrElse("")),
+      data("data-text", row.text),
+      data("data-open", if query.open.contains(row.id) then "true" else "false"),
+      data("data-tool", row.tool.getOrElse("")),
+      data("data-status", row.status.getOrElse("")),
+      E.header(kindLabel(row.kind)),
+      E.a(
+        A.href(WatchQuery.path(selected, WatchQuery.toggleOpen(query, row.id))),
+        data("data-detail-toggle", row.id),
+        "details",
+      ),
+      E.div(data("data-detail", row.id), row.text),
       kids,
     )
 
   private val jump: UI[Any] =
-    el("button", "type" -> "button", "data-jump" -> "latest", "data-pending" -> "0")(t("latest"))
+    E.button(A.`type`("button"), data("data-jump", "latest"), data("data-pending", "0"), "latest")
 
   private def composer(
       selected: Option[String],
@@ -390,39 +404,53 @@ object WatchPage:
       showLogout: Boolean,
       approvals: Option[Chunk[Pending]],
   ): UI[Any] =
-    el("div", "data-composer" -> "live")(
-      approvals.fold(frag()) { pending =>
-        el("section", "data-approval-stream" -> "/watch/mcp/approvals/events", "aria-label" -> "MCP approvals")(
+    E.div(
+      data("data-composer", "live"),
+      approvals.fold(UI.Empty) { pending =>
+        E.section(
+          data("data-approval-stream", "/watch/mcp/approvals/events"),
+          Aria.ariaLabel("MCP approvals"),
           approvalList(pending, csrf),
-          el("p", "data-watch-mcp-error" -> "", "role" -> "alert")(),
+          E.p(data("data-watch-mcp-error", ""), Aria.role("alert")),
         )
       },
       passkeys(enrollment, csrf),
       if showLogout then
-        el("form", "method" -> "post", "action" -> "/watch/logout", "data-watch-auth-form" -> "")(
-          el("input", "type" -> "hidden", "name" -> "csrf", "value" -> csrf)(),
-          el("button", "type" -> "submit")(t("Sign out")),
+        E.form(
+          A.method("post"),
+          A.action("/watch/logout"),
+          data("data-watch-auth-form", ""),
+          E.input(A.`type`("hidden"), A.name("csrf"), A.value(csrf)),
+          E.button(A.`type`("submit"), "Sign out"),
         )
-      else frag(),
-      selected.fold(frag()) { id =>
-        el("div", "data-steer" -> "turn")(
-          el("div", "data-actions" -> "turn")(
+      else UI.Empty,
+      selected.fold(UI.Empty) { id =>
+        E.div(
+          data("data-steer", "turn"),
+          E.div(
+            data("data-actions", "turn"),
             form(s"/watch/$id/cancel", query, csrf)(
-              el("button", "type" -> "submit", "data-control" -> "cancel")(t("Stop"))
+              E.button(A.`type`("submit"), data("data-control", "cancel"), "Stop")
             ),
             form(s"/watch/$id/resume", query, csrf)(
-              el("button", "type" -> "submit", "data-control" -> "resume")(t("Resume"))
+              E.button(A.`type`("submit"), data("data-control", "resume"), "Resume")
             ),
           ),
           form(s"/watch/$id/run", query, csrf)(
-            el("label", "data-field-label" -> "prompt")(
-              t("Prompt"),
-              el("textarea", "name" -> "prompt", "data-prompt" -> "send")(),
+            E.label(
+              data("data-field-label", "prompt"),
+              "Prompt",
+              E.textarea(A.name("prompt"), data("data-prompt", "send")),
             ),
-            el("div", "data-actions" -> "send")(
-              el("button", "type" -> "submit", "name" -> "mode", "value" -> "send")(t("Send")),
-              el("button", "type" -> "submit", "name" -> "mode", "value" -> "stop", "data-control" -> "stop-send")(
-                t("Stop and send")
+            E.div(
+              data("data-actions", "send"),
+              E.button(A.`type`("submit"), A.name("mode"), A.value("send"), "Send"),
+              E.button(
+                A.`type`("submit"),
+                A.name("mode"),
+                A.value("stop"),
+                data("data-control", "stop-send"),
+                "Stop and send",
               ),
             ),
           ),
@@ -433,28 +461,32 @@ object WatchPage:
     )
 
   private def approvalList(rows: Chunk[Pending], csrf: String): UI[Any] =
-    val heading = if rows.isEmpty then Chunk.empty else Chunk(el("h2")(t("Pending MCP approvals")))
+    val heading = if rows.isEmpty then Chunk.empty else Chunk(E.h2("Pending MCP approvals"))
     val cards   = rows.map { row =>
       val approve = McpDecision.Approve.path(row.id)
       val deny    = McpDecision.Deny.path(row.id)
-      el("article", "data-mcp-approval" -> row.id)(
-        el("strong")(t(row.tool)),
-        el("p")(t(row.target)),
-        el("p")(t(row.arguments)),
-        el("small")(
-          t("Requested "),
-          el("time", "datetime" -> row.createdAt.toString)(t(row.createdAt.toString)),
-          t(" · Expires "),
-          el("time", "datetime" -> row.expiresAt.toString)(t(row.expiresAt.toString)),
+      E.article(
+        data("data-mcp-approval", row.id),
+        E.strong(row.tool),
+        E.p(row.target),
+        E.p(row.arguments),
+        E.small(
+          "Requested ",
+          E.time(A.dateTime(row.createdAt.toString), row.createdAt.toString),
+          " · Expires ",
+          E.time(A.dateTime(row.expiresAt.toString), row.expiresAt.toString),
         ),
-        el("form", "method" -> "post", "action" -> approve, "data-watch-mcp-form" -> "")(
-          el("input", "type" -> "hidden", "name" -> "csrf", "value" -> csrf)(),
-          el("button", "type" -> "submit")(t("Approve (Touch ID)")),
-          el("button", "type" -> "submit", "formaction" -> deny)(t("Deny")),
+        E.form(
+          A.method("post"),
+          A.action(approve),
+          data("data-watch-mcp-form", ""),
+          E.input(A.`type`("hidden"), A.name("csrf"), A.value(csrf)),
+          E.button(A.`type`("submit"), "Approve (Touch ID)"),
+          E.button(A.`type`("submit"), A.formAction(deny), "Deny"),
         ),
       )
     }
-    el("div", "id" -> "mcp-approvals", "aria-live" -> "polite")((heading ++ cards)*)
+    E.div(A.id("mcp-approvals"), Aria.ariaLive("polite"), group(heading ++ cards))
 
   private[watch] def passkeys(state: EnrollmentState, csrf: String): UI[Any] =
     val message = state match
@@ -462,13 +494,16 @@ object WatchPage:
       case EnrollmentState.Empty    => "No passkeys enrolled."
       case EnrollmentState.Enrolled => "Passkeys are enrolled. Approve additional enrollment with an existing passkey."
     val control = state match
-      case EnrollmentState.Disabled                         => frag()
+      case EnrollmentState.Disabled                         => UI.Empty
       case EnrollmentState.Empty | EnrollmentState.Enrolled =>
-        el("button", "type" -> "button", "data-enroll-passkey" -> "", "disabled" -> "disabled")(t("Enroll passkey"))
-    el("section", "aria-label" -> "Passkeys", "data-watch-passkeys" -> "", "data-csrf" -> csrf)(
+        E.button(A.`type`("button"), data("data-enroll-passkey", ""), A.disabled(true), "Enroll passkey")
+    E.section(
+      Aria.ariaLabel("Passkeys"),
+      data("data-watch-passkeys", ""),
+      data("data-csrf", csrf),
       control,
-      el("span", "data-passkey-state" -> "")(t(message)),
-      el("span", "data-passkey-feedback" -> "", "role" -> "status")(),
+      E.span(data("data-passkey-state", ""), message),
+      E.span(data("data-passkey-feedback", ""), Aria.role("status")),
     )
 
   private def modelsSection(
@@ -477,19 +512,16 @@ object WatchPage:
       query: WatchQuery,
       csrf: String,
   ): UI[Any] =
-    el(
-      "section",
-      "id"          -> "models",
-      "data-models" -> "catalog",
-      "class"       -> ModelsStyle.Section.className,
-      "aria-label"  -> "Models",
-    )(
-      el("h2")(t("Models")),
-      note match
-        case Some(text) => el("p", "data-models" -> "note")(t(text))
-        case None       => frag(),
-      frag(rows.map(modelRow(query, csrf, _))*),
-      el("div", "class" -> ModelsStyle.Form.className)(
+    E.section(
+      A.id("models"),
+      data("data-models", "catalog"),
+      ModelsStyle.Section,
+      Aria.ariaLabel("Models"),
+      E.h2("Models"),
+      note.fold(UI.Empty)(words => E.p(data("data-models", "note"), words)),
+      group(rows.map(modelRow(query, csrf, _))),
+      E.div(
+        ModelsStyle.Form,
         form("/watch/models", query, csrf)(
           field("alias", "Alias", "text"),
           field("baseUrl", "Base URL", "url"),
@@ -498,26 +530,31 @@ object WatchPage:
           field("authName", "Auth name", "text"),
           field("secret", "Secret", "password"),
           field("worker", "Worker", "text"),
-          el("button", "type" -> "submit", "data-control" -> "save-alias")(t("Save alias")),
-        )
+          E.button(A.`type`("submit"), data("data-control", "save-alias"), "Save alias"),
+        ),
       ),
     )
 
   private def modelRow(query: WatchQuery, csrf: String, row: ListedModel): UI[Any] =
-    val saved = if row.keySaved then "key saved" else row.auth
-    el("div", "data-alias" -> row.alias, "class" -> ModelsStyle.Row.className)(
-      el("span", "class" -> ModelsStyle.Names.className)(t(row.names.mkString(" "))),
-      el("span", "data-auth" -> row.auth)(t(saved)),
+    val names = Route.names(row.alias).mkString(" ")
+    E.div(
+      data("data-alias", row.alias.value),
+      ModelsStyle.Row,
+      E.span(ModelsStyle.Names, names),
+      E.span(data("data-auth", ShownAuth.kind(row.auth)), ShownAuth.words(row.auth)),
       form("/watch/models/delete", query, csrf)(
-        el("input", "type" -> "hidden", "name" -> "alias", "value" -> row.alias)(),
-        el("button", "type" -> "submit", "data-control" -> "delete-alias")(t("Delete")),
+        E.input(A.`type`("hidden"), A.name("alias"), A.value(row.alias.value)),
+        E.button(A.`type`("submit"), data("data-control", "delete-alias"), "Delete"),
       ),
     )
 
   private def authField: UI[Any] =
-    el("label", "data-field-label" -> "auth")(
-      t("Auth"),
-      el("select", "name" -> "auth", "data-field" -> "auth")(
+    E.label(
+      data("data-field-label", "auth"),
+      "Auth",
+      E.select(
+        A.name("auth"),
+        data("data-field", "auth"),
         option("none", true, "none"),
         option("secret", false, "secret"),
         option("env", false, "env"),
@@ -527,72 +564,67 @@ object WatchPage:
 
   /** Closed once a session is selected, so the feed keeps the room. The fields stay in the document. */
   private def openForm(selected: Option[String], query: WatchQuery, csrf: String): UI[Any] =
-    val attrs =
-      if selected.isEmpty then List("data-steer" -> "open", "open" -> "open")
-      else List("data-steer"                     -> "open")
-    el("details", attrs*)(
-      el("summary")(t("Open a session")),
-      form("/watch/open", query, csrf)(
-        field("workspace", "Workspace", "text"),
-        field("model", "Model", "text"),
-        field("allow", "Allow", "text"),
-        field("mcp", "MCP", "text"),
-        el("button", "type" -> "submit", "data-control" -> "new-session")(t("New session")),
-      ),
+    val summary = E.summary("Open a session")
+    val fields  = form("/watch/open", query, csrf)(
+      field("workspace", "Workspace", "text"),
+      field("model", "Model", "text"),
+      field("allow", "Allow", "text"),
+      field("mcp", "MCP", "text"),
+      E.button(A.`type`("submit"), data("data-control", "new-session"), "New session"),
     )
+    if selected.isEmpty then E.details(data("data-steer", "open"), A.open(true), summary, fields)
+    else E.details(data("data-steer", "open"), summary, fields)
 
   private def queueOf(id: String, query: WatchQuery, csrf: String, queue: Chunk[Queued]): UI[Any] =
-    el("div", "data-queue" -> "prompts")(
-      queue.map { item =>
-        el("div", "data-queue-item" -> item.id)(
+    E.div(
+      data("data-queue", "prompts"),
+      group(queue.map { item =>
+        E.div(
+          data("data-queue-item", item.id),
           form(s"/watch/$id/queue/${item.id}", query, csrf)(
-            el("textarea", "name" -> "prompt")(t(item.text)),
-            el("button", "type" -> "submit", "data-control" -> "queue-save")(t("Save")),
+            E.textarea(A.name("prompt"), item.text),
+            E.button(A.`type`("submit"), data("data-control", "queue-save"), "Save"),
           ),
           form(s"/watch/$id/queue/${item.id}/drop", query, csrf)(
-            el("button", "type" -> "submit", "data-control" -> "queue-drop")(t("Drop"))
+            E.button(A.`type`("submit"), data("data-control", "queue-drop"), "Drop")
           ),
         )
-      }*
+      }),
     )
 
   private def form(action: String, query: WatchQuery, csrf: String)(kids: UI[Any]*): UI[Any] =
-    el("form", "method" -> "post", "action" -> action)(
-      el("input", "type" -> "hidden", "name" -> "csrf", "value" -> csrf)(),
-      el("input", "type" -> "hidden", "name" -> "keys", "value" -> query.keys.wire)(),
-      frag(kids*),
+    E.form(
+      A.method("post"),
+      A.action(action),
+      E.input(A.`type`("hidden"), A.name("csrf"), A.value(csrf)),
+      E.input(A.`type`("hidden"), A.name("keys"), A.value(query.keys.wire)),
+      group(kids),
     )
 
   private def link(selected: Option[String], query: WatchQuery, label: String, attrs: (String, String)*): UI[Any] =
-    el("a", (Vector("href" -> WatchQuery.path(selected, query)) ++ attrs)*)(t(label))
+    E.a(A.href(WatchQuery.path(selected, query)), attrs.map((name, value) => data(name, value)), text(label))
 
   private def field(name: String, label: String, kind: String): UI[Any] =
-    el("label", "data-field-label" -> name)(
-      t(label),
-      el("input", "type" -> kind, "name" -> name, "data-field" -> name)(),
-    )
+    E.label(data("data-field-label", name), label, E.input(A.`type`(kind), A.name(name), data("data-field", name)))
 
   private def emptySessions(rows: Chunk[Listed]): UI[Any] =
-    if rows.isEmpty then el("p", "data-empty" -> "sessions")(t("No sessions yet."))
-    else frag()
+    when(rows.isEmpty)(E.p(data("data-empty", "sessions"), "No sessions yet."))
 
   private val brand: UI[Any] =
-    el("p", "data-brand" -> "mark")(
-      t("terret"),
-      el("span", "data-brand" -> "sub")(t("watch")),
-    )
+    E.p(data("data-brand", "mark"), "terret", E.span(data("data-brand", "sub"), "watch"))
 
   private def flag(on: Boolean): String = if on then "true" else "false"
 
   private def sessionFacts(id: String, session: Session, model: String): UI[Any] =
     val allow   = phrase(session.effective.allow.toList.map(permissionLabel))
     val dropped = session.dropped.toList.map(permissionLabel)
-    el("details", "data-session-facts" -> id)(
-      el("summary")(t("Access")),
-      el("span", "data-session-meta" -> "allow")(t(s"Allow $allow")),
-      el("span", "data-session-meta" -> "model")(t(s"Model $model")),
-      if dropped.isEmpty then frag()
-      else el("span", "data-session-meta" -> "dropped")(t(s"Dropped ${phrase(dropped)}")),
+    E.details(
+      data("data-session-facts", id),
+      E.summary("Access"),
+      E.span(data("data-session-meta", "allow"), s"Allow $allow"),
+      E.span(data("data-session-meta", "model"), s"Model $model"),
+      if dropped.isEmpty then UI.Empty
+      else E.span(data("data-session-meta", "dropped"), s"Dropped ${phrase(dropped)}"),
     )
 
   private def phrase(names: List[String]): String =
@@ -637,9 +669,10 @@ object WatchPage:
     else name
 
   private def chipGroup(name: String, title: String, items: Chunk[UI[Any]]): UI[Any] =
-    el("div", "data-chip-group" -> name)(
-      el("span", "data-chip-label" -> name)(t(title)),
-      el("div", "data-chip-row" -> name)(frag(items*)),
+    E.div(
+      data("data-chip-group", name),
+      E.span(data("data-chip-label", name), title),
+      E.div(data("data-chip-row", name), group(items)),
     )
 
   private def label(row: Listed): String =
@@ -655,43 +688,15 @@ object WatchPage:
       case SessionFace.Settled(_) => 3
       case SessionFace.Ended(_)   => 4
 
-  private def option(value: String, selected: Boolean, label: String): UI[Any] =
-    val attrs =
-      if selected then List("value" -> value, "selected" -> "selected")
-      else List("value"             -> value)
-    el("option", attrs*)(t(label))
+  private def option(value: String, chosen: Boolean, label: String): UI[Any] =
+    if chosen then E.option(A.value(value), A.selected(true), label)
+    else E.option(A.value(value), label)
 
-  /** Every tag the page uses, built with the element DSL. `data-*` names stay static attributes. */
-  private def el(tag: String, attrs: (String, String)*)(kids: UI[Any]*): UI[Any] =
-    val marks = attrs.toSeq.map((name, value) => Attr.StaticAttr(name, AttrValue.Str(value)))
-    val body  = kids.foldRight(UI.Empty: UI[Any])((kid, rest) => fragment(kid, rest))
-    tag match
-      case "a"        => E.a(marks, body)
-      case "article"  => E.article(marks, body)
-      case "button"   => E.button(marks, body)
-      case "details"  => E.details(marks, body)
-      case "div"      => E.div(marks, body)
-      case "form"     => E.form(marks, body)
-      case "h1"       => E.h1(marks, body)
-      case "h2"       => E.h2(marks, body)
-      case "header"   => E.header(marks, body)
-      case "input"    => E.input(marks)
-      case "label"    => E.label(marks, body)
-      case "nav"      => E.nav(marks, body)
-      case "option"   => E.option(marks, body)
-      case "p"        => E.p(marks, body)
-      case "section"  => E.section(marks, body)
-      case "select"   => E.select(marks, body)
-      case "small"    => E.small(marks, body)
-      case "span"     => E.span(marks, body)
-      case "strong"   => E.strong(marks, body)
-      case "summary"  => E.summary(marks, body)
-      case "textarea" => E.textarea(marks, body)
-      case "time"     => E.time(marks, body)
-      case _          => E.div(marks, body)
+  /** `data-*` has no catalog key. A static attribute is the typed form. */
+  private def data(name: String, value: String): Attr[Any] =
+    Attr.StaticAttr(name, AttrValue.Str(value))
 
-  private def t(value: String): UI[Any] = text(value)
-
-  private def frag(kids: UI[Any]*): UI[Any] =
+  /** A `Seq` of children is not an [[Arg]] until it is one fragment. */
+  private def group(kids: Seq[UI[Any]]): UI[Any] =
     kids.foldRight(UI.Empty: UI[Any])((kid, rest) => fragment(kid, rest))
 end WatchPage

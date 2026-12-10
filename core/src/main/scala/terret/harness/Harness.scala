@@ -22,6 +22,9 @@ trait Harness:
       @unused ref: ContinuationRef,
   ): ZIO[Scope, HarnessFailure, HarnessSession] =
     ZIO.fail(HarnessFailure.Unsupported(HarnessFeature.Continuation))
+
+  /** The continuation will not be resumed. Release whatever this harness stored for it. */
+  def release(ref: ContinuationRef): UIO[Unit]
 end Harness
 
 trait HarnessSession:
@@ -38,6 +41,9 @@ trait HarnessSession:
     ZIO.fail(HarnessFailure.Unsupported(HarnessFeature.HistoryReplay))
 
   def checkRetirement: ZIO[Scope, HarnessFailure, Unit] = ZIO.unit
+
+  /** Stop this session's provider child, then release its continuation. The journal stays. */
+  def release: UIO[Unit]
 end HarnessSession
 
 /** A prepared turn executes once. Stop signals this turn; closing its scope joins its resources. */

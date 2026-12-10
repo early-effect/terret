@@ -1,7 +1,5 @@
 package terret.catalog
 
-import zio.{IO, ZIO}
-
 /** The fields an editor sends. The secret is optional and is never part of the alias row. */
 object AliasForm:
   final case class Draft(
@@ -32,21 +30,6 @@ object AliasForm:
       (thinker, saved) <- authentication(auth.trim, authName.trim, secret)
       chosen           <- chosenWorker(worker)
     yield Draft(name, base, model, thinker, saved, chosen)
-
-  /** Writes the row, then a secret only when this draft both names one and carries one. */
-  def store(catalog: AliasCatalog, draft: Draft): IO[CatalogFault, Unit] =
-    val row = AliasRow(
-      draft.alias,
-      Provider.OpenAi(draft.base),
-      draft.upstream,
-      draft.auth,
-      draft.worker,
-      StrategyName.FailClosed,
-    )
-    val saved = (draft.auth, draft.secret) match
-      case (ThinkerAuth.Secret(name), Some(secret)) => catalog.writeCredential(name, secret)
-      case _                                        => ZIO.unit
-    catalog.upsert(row) *> saved
 
   private def authentication(
       auth: String,

@@ -209,7 +209,13 @@ final class Terret private (
   /** The host `close` tool. Revokes the bearer through `bindCloser` and refuses later work. The journal stays. */
   def close(id: SessionId): IO[TerretError, (Session, SessionClosure)] =
     accepting *> markClosed(id).flatMap { (held, closure) =>
-      ZIO.foreachDiscard(held.active)(stopTurn) *> revokeBound(id) *> inspect(id).map((_, closure))
+      for
+        _     <- ZIO.foreachDiscard(held.active)(stopTurn)
+        _     <- revokeBound(id)
+        _     <- index.end(id, closure).mapError(TerretError.Sessions(_)).tapError(_ => clearClosure(id))
+        _     <- held.binding.release
+        found <- inspect(id)
+      yield (found, closure)
     }
 
   /** Installed by the process so retirement and `close` can drop the session GitHub bearer. */
@@ -231,7 +237,16 @@ final class Terret private (
         case None           =>
           indexed(id).map { row =>
             val (effective, dropped) = row.allow.clamp(config.policy.ceiling)
-            Session(id, row.workspace, effective, dropped, SessionState.Open, row.model, row.tools)
+            Session(
+              id,
+              row.workspace,
+              effective,
+              dropped,
+              SessionState.Open,
+              row.model,
+              row.tools,
+              closure = row.closure,
+            )
           }
     }
 
@@ -461,6 +476,22 @@ final class Terret private (
   private def revokeBound(id: SessionId): UIO[Unit] =
     closer.get.flatMap(_(id))
 
+  private def seal(id: SessionId, closure: SessionClosure): UIO[Unit] =
+    sessions.get.flatMap { rows =>
+      rows.get(id) match
+        case Some(Resident.Ready(held)) =>
+          index.end(id, closure).foldZIO(_ => clearClosure(id), _ => held.binding.release)
+        case _ => ZIO.unit
+    }
+
+  private def clearClosure(id: SessionId): UIO[Unit] =
+    sessions.update { rows =>
+      rows.get(id) match
+        case Some(Resident.Ready(held)) =>
+          rows.updated(id, Resident.Ready(held.copy(session = held.session.copy(closure = None))))
+        case _ => rows
+    }
+
   private def retireDue(wait: Duration): UIO[Unit] =
     Clock.instant.flatMap { now =>
       sessions
@@ -479,7 +510,7 @@ final class Terret private (
           }
           (due, next)
         }
-        .flatMap(ids => ZIO.foreachDiscard(ids)(revokeBound))
+        .flatMap(ids => ZIO.foreachDiscard(ids)(id => seal(id, SessionClosure.Retired) *> revokeBound(id)))
     }
 
   private def idleEnough(held: Held, now: Instant, wait: Duration): Boolean =
@@ -589,6 +620,13 @@ final class Terret private (
     ZIO.scoped {
       for
         row <- indexed(id)
+        _   <- row.closure match
+          case Some(closure) =>
+            val drop = row.continuation match
+              case SavedContinuation.Saved(ref)                               => harness.release(ref)
+              case SavedContinuation.ProcessLocal | SavedContinuation.Pending => ZIO.unit
+            drop *> ZIO.fail(TerretError.SessionClosed(id, closure))
+          case None => ZIO.unit
         ref <- row.continuation match
           case SavedContinuation.Saved(value) if value.harness == harness.key => ZIO.succeed(value)
           case SavedContinuation.Saved(_)                                     => ZIO.fail(TerretError.BadResume)
@@ -715,13 +753,17 @@ final class Terret private (
         case Resident.Opening(_)  => ZIO.fail(WorktreeError.InUse)
         case Resident.Ready(held) => held.binding.checkRetirement.mapError(_ => WorktreeError.InUse)
       }
-      _ <- index.forget(workspace).mapError(_ => WorktreeError.RetirementFailed)
-      _ <- sessions.update(_ -- owned.keys)
-      _ <- activityLine.update(_ -- owned.keys)
       _ <- ZIO.foreachDiscard(owned.values) {
         case Resident.Ready(held) => held.lifetime.close(Exit.unit)
         case Resident.Opening(_)  => ZIO.unit
       }
+      dropped <- index.forget(workspace).mapError(_ => WorktreeError.RetirementFailed)
+      _       <- ZIO.foreachDiscard(dropped) {
+        case SavedContinuation.Saved(ref)                               => harness.release(ref)
+        case SavedContinuation.ProcessLocal | SavedContinuation.Pending => ZIO.unit
+      }
+      _ <- sessions.update(_ -- owned.keys)
+      _ <- activityLine.update(_ -- owned.keys)
     yield ()
 
   private def checkedOut(workspace: Workspace, worktree: Option[WorktreeRequest]): IO[TerretError, Workspace] =

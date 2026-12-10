@@ -61,12 +61,19 @@ jobs:
           skip=false
           if can_reuse_verify; then skip=true; fi
           printf 'skip-verify=%s\n' "$skip" >> "$GITHUB_OUTPUT"
-  format:
+  verify:
+    needs: [merge-tree]
+    if: "(github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' || github.event_name == 'push') && !cancelled() && !(github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && needs.merge-tree.result == 'success' && needs.merge-tree.outputs.skip-verify == 'true')"
     runs-on: ubuntu-26.04
     permissions:
       contents: read
+      actions: write
+      issues: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: "0"
+          fetch-tags: "true"
       - run: |
           set -euo pipefail
           case "${{ runner.arch }}" in
@@ -83,83 +90,16 @@ jobs:
           gzip -dc "$dir/scala-cli.gz" > "$dir/scala-cli"
           chmod +x "$dir/scala-cli"
           "$dir/scala-cli" fmt --check .
-  affected:
-    needs: [format]
-    runs-on: ubuntu-26.04
-    permissions:
-      actions: read
-      contents: read
-    outputs:
-      modules: ${{ steps.affected.outputs.modules }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: "0"
-          fetch-tags: "true"
+      - run: git remote set-head origin --auto
       - uses: early-effect/histos/.github/actions/setup@8ac5fdbfc02a5035f934a5488a3b2fb43c9236b4 # 8ac5fdbfc02a5035f934a5488a3b2fb43c9236b4
-      - run: ./histos doctor --preflight affected
-      - id: affected
-        env:
-          GH_TOKEN: ${{ github.token }}
-          PR_BASE: ${{ github.event.pull_request.base.sha }}
-        run: |
-          modules=$(./histos affected || echo '["all"]')
-          echo "modules=$modules" >> "$GITHUB_OUTPUT"
-  compile:
-    needs: [affected, format]
-    if: "github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' || github.event_name == 'push'"
-    runs-on: ubuntu-26.04
-    permissions:
-      actions: write
-      contents: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: early-effect/histos/.github/actions/setup@8ac5fdbfc02a5035f934a5488a3b2fb43c9236b4 # 8ac5fdbfc02a5035f934a5488a3b2fb43c9236b4
-      - run: ./histos doctor --preflight compile
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "25"
+      - run: "npm ci"
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: "~/.cache/coursier/v1"
           key: "coursier-${{ hashFiles('histos.scala') }}-${{ runner.os }}-${{ runner.arch }}"
-      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        id: store
-        with:
-          path: "~/.cache/histos"
-          key: "histos-store-${{ case(github.event_name == 'pull_request', format('pr-{0}', github.event.pull_request.number), 'main') }}-${{ runner.os }}-${{ runner.arch }}"
-      - run: "./histos compile --tests"
-        env:
-          HISTOS_CACHE_NAMESPACE: "${{ case(github.event_name == 'pull_request', format('pr/{0}', github.event.pull_request.number), 'main') }}"
-          HISTOS_CACHE_MODE: "write"
-      - if: "always()"
-        env:
-          GH_TOKEN: ${{ github.token }}
-          STORE_KEY: "histos-store-${{ case(github.event_name == 'pull_request', format('pr-{0}', github.event.pull_request.number), 'main') }}-${{ runner.os }}-${{ runner.arch }}"
-        run: |
-          if [ "${{ steps.store.outputs.cache-hit }}" = "true" ]; then
-            gh api --method DELETE /repos/${GITHUB_REPOSITORY}/actions/caches?key=${STORE_KEY}
-          fi
-      - if: "always()"
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: "~/.cache/histos"
-          key: "histos-store-${{ case(github.event_name == 'pull_request', format('pr-{0}', github.event.pull_request.number), 'main') }}-${{ runner.os }}-${{ runner.arch }}"
-  verify:
-    needs: [affected, format, compile, merge-tree]
-    if: "(github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' || github.event_name == 'push') && !cancelled() && needs.affected.result == 'success' && needs.format.result == 'success' && needs.compile.result == 'success' && !(github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && needs.merge-tree.result == 'success' && needs.merge-tree.outputs.skip-verify == 'true')"
-    runs-on: ubuntu-26.04
-    permissions:
-      contents: read
-      actions: read
-      issues: write
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: "0"
-          fetch-tags: "true"
-      - run: git remote set-head origin --auto
-      - uses: early-effect/histos/.github/actions/setup@8ac5fdbfc02a5035f934a5488a3b2fb43c9236b4 # 8ac5fdbfc02a5035f934a5488a3b2fb43c9236b4
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         id: store
         with:
@@ -174,6 +114,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           PR_BASE: ${{ github.event.pull_request.base.sha }}
+          HISTOS_CACHE_NAMESPACE: "${{ case(github.event_name == 'pull_request', format('pr/{0}', github.event.pull_request.number), 'main') }}"
+          HISTOS_CACHE_MODE: "write"
       - name: Record the verified pull request tree
         if: github.event_name == 'pull_request'
         shell: bash
@@ -182,32 +124,22 @@ jobs:
         run: |
           tree=$(git rev-parse --verify 'HEAD^{tree}')
           printf '::notice file=.github/workflows/ci.yml,line=1,title=Histos verified tree::PR %s: %s\n' "$PR_NUMBER" "$tree"
-  test:
-    needs: [affected, format, compile, verify, merge-tree]
-    if: "(github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' || github.event_name == 'push') && !cancelled() && needs.affected.result == 'success' && needs.format.result == 'success' && needs.compile.result == 'success' && (needs.verify.result == 'success' || (github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && needs.verify.result == 'skipped' && needs.merge-tree.result == 'success' && needs.merge-tree.outputs.skip-verify == 'true'))"
-    runs-on: ubuntu-26.04
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: early-effect/histos/.github/actions/setup@8ac5fdbfc02a5035f934a5488a3b2fb43c9236b4 # 8ac5fdbfc02a5035f934a5488a3b2fb43c9236b4
-      - run: ./histos doctor --preflight test
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: "~/.cache/coursier/v1"
-          key: "coursier-${{ hashFiles('histos.scala') }}-${{ runner.os }}-${{ runner.arch }}"
-      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        id: store
+      - if: "success() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STORE_KEY: "histos-store-${{ case(github.event_name == 'pull_request', format('pr-{0}', github.event.pull_request.number), 'main') }}-${{ runner.os }}-${{ runner.arch }}"
+        run: |
+          if [ "${{ steps.store.outputs.cache-hit }}" = "true" ]; then
+            gh api --method DELETE /repos/${GITHUB_REPOSITORY}/actions/caches?key=${STORE_KEY}
+          fi
+      - if: "success() && (steps.store.outputs.cache-hit != 'true' || github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)"
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: "~/.cache/histos"
           key: "histos-store-${{ case(github.event_name == 'pull_request', format('pr-{0}', github.event.pull_request.number), 'main') }}-${{ runner.os }}-${{ runner.arch }}"
-      - run: "./histos test --affected '${{ needs.affected.outputs.modules }}'"
-        env:
-          HISTOS_CACHE_NAMESPACE: "${{ case(github.event_name == 'pull_request', format('pr/{0}', github.event.pull_request.number), 'main') }}"
-          HISTOS_CACHE_MODE: "write"
   docs:
-    needs: [format, compile]
-    if: "(github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)) || github.event_name == 'workflow_dispatch') && (!cancelled() && !contains(needs.*.result, 'failure'))"
+    needs: [verify, merge-tree]
+    if: "(github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)) || github.event_name == 'workflow_dispatch') && (!cancelled() && ((needs.verify.result == 'success' || (github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && needs.verify.result == 'skipped' && needs.merge-tree.result == 'success' && needs.merge-tree.outputs.skip-verify == 'true')) || (!(github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)) && needs.verify.result != 'failure')))"
     runs-on: ubuntu-26.04
     permissions:
       contents: read
@@ -227,8 +159,8 @@ jobs:
         with:
           path: "target/site"
   pages:
-    needs: [docs, affected, compile, verify, test, format, merge-tree]
-    if: "(github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)) && !cancelled() && needs.docs.result == 'success' && (needs.verify.result == 'success' || (github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && needs.verify.result == 'skipped' && needs.merge-tree.result == 'success' && needs.merge-tree.outputs.skip-verify == 'true')) && needs.affected.result != 'failure' && needs.affected.result != 'cancelled' && needs.compile.result != 'failure' && needs.compile.result != 'cancelled' && needs.test.result != 'failure' && needs.test.result != 'cancelled' && needs.format.result != 'failure' && needs.format.result != 'cancelled'"
+    needs: [docs, verify, merge-tree]
+    if: "(github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)) && !cancelled() && needs.docs.result == 'success' && (needs.verify.result == 'success' || (github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && needs.verify.result == 'skipped' && needs.merge-tree.result == 'success' && needs.merge-tree.outputs.skip-verify == 'true'))"
     runs-on: ubuntu-26.04
     environment:
       name: github-pages
@@ -244,46 +176,9 @@ jobs:
     steps:
       - id: deployment
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
-  cache-seed:
-    needs: [affected, format, compile, verify, merge-tree]
-    if: "(github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)) && !cancelled() && needs.affected.result == 'success' && needs.format.result == 'success' && needs.compile.result == 'success' && (needs.verify.result == 'success' || (github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && needs.verify.result == 'skipped' && needs.merge-tree.result == 'success' && needs.merge-tree.outputs.skip-verify == 'true'))"
-    runs-on: ubuntu-26.04
-    permissions:
-      actions: write
-      contents: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: early-effect/histos/.github/actions/setup@8ac5fdbfc02a5035f934a5488a3b2fb43c9236b4 # 8ac5fdbfc02a5035f934a5488a3b2fb43c9236b4
-      - run: ./histos doctor --preflight cache-seed
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: "~/.cache/coursier/v1"
-          key: "coursier-${{ hashFiles('histos.scala') }}-${{ runner.os }}-${{ runner.arch }}"
-      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        id: store
-        with:
-          path: "~/.cache/histos"
-          key: "histos-store-${{ case(github.event_name == 'pull_request', format('pr-{0}', github.event.pull_request.number), 'main') }}-${{ runner.os }}-${{ runner.arch }}"
-      - run: "./histos compile"
-        env:
-          HISTOS_CACHE_NAMESPACE: "main"
-          HISTOS_CACHE_MODE: "write"
-      - if: "always()"
-        env:
-          GH_TOKEN: ${{ github.token }}
-          STORE_KEY: "histos-store-${{ case(github.event_name == 'pull_request', format('pr-{0}', github.event.pull_request.number), 'main') }}-${{ runner.os }}-${{ runner.arch }}"
-        run: |
-          if [ "${{ steps.store.outputs.cache-hit }}" = "true" ]; then
-            gh api --method DELETE /repos/${GITHUB_REPOSITORY}/actions/caches?key=${STORE_KEY}
-          fi
-      - if: "always()"
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: "~/.cache/histos"
-          key: "histos-store-${{ case(github.event_name == 'pull_request', format('pr-{0}', github.event.pull_request.number), 'main') }}-${{ runner.os }}-${{ runner.arch }}"
   dependency-snapshot:
-    needs: [affected, verify, merge-tree]
-    if: "(github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)) && !cancelled() && needs.affected.result == 'success' && (needs.verify.result == 'success' || (github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && needs.verify.result == 'skipped' && needs.merge-tree.result == 'success' && needs.merge-tree.outputs.skip-verify == 'true'))"
+    needs: [verify, merge-tree]
+    if: "(github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)) && !cancelled() && (needs.verify.result == 'success' || (github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && needs.verify.result == 'skipped' && needs.merge-tree.result == 'success' && needs.merge-tree.outputs.skip-verify == 'true'))"
     runs-on: ubuntu-26.04
     permissions:
       contents: write

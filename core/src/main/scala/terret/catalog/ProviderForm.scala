@@ -17,24 +17,12 @@ object ProviderForm:
     for
       provider <- AuthProviderName.from(name.trim).left.map(_ => Reject.Name)
       helper   <- HelperCommand.from(command.trim).left.map(_ => Reject.Command)
-      kept     <- acceptedArgs(args)
-      ttl      <- acceptedTtl(tokenTtlSecs)
-      timeout  <- acceptedTimeout(timeoutSecs)
-    yield AuthProvider(provider, helper, kept, ttl, timeout)
+      timeout = timeoutSecs.getOrElse(AuthProvider.DefaultTimeoutSecs.value)
+      built <- AuthProvider.from(provider, helper, args, tokenTtlSecs, timeout).left.map(reject)
+    yield built
 
-  private def acceptedArgs(args: Chunk[String]): Either[Reject, Chunk[String]] =
-    if args.size <= AuthProvider.MaxArgs && args.forall(AuthProvider.acceptArg) then Right(args)
-    else Left(Reject.Args)
-
-  private def acceptedTtl(raw: Option[Long]): Either[Reject, Option[Long]] =
-    raw match
-      case None                                                       => Right(None)
-      case Some(secs) if secs >= 1 && secs <= AuthProvider.MaxTtlSecs => Right(Some(secs))
-      case Some(_)                                                    => Left(Reject.Ttl)
-
-  private def acceptedTimeout(raw: Option[Long]): Either[Reject, Long] =
-    raw match
-      case None                                                           => Right(AuthProvider.DefaultTimeoutSecs)
-      case Some(secs) if secs >= 1 && secs <= AuthProvider.MaxTimeoutSecs => Right(secs)
-      case Some(_)                                                        => Left(Reject.Timeout)
+  private def reject(error: AuthProvider.Reject): Reject = error match
+    case AuthProvider.Reject.Args    => Reject.Args
+    case AuthProvider.Reject.Ttl     => Reject.Ttl
+    case AuthProvider.Reject.Timeout => Reject.Timeout
 end ProviderForm

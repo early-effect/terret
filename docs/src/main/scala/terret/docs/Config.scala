@@ -384,10 +384,12 @@ out, so a launch with no cached credential still fails closed. An inherited `GRO
 in the child environment and is not opened. Terret clears inherited `GROK_CONFIG`,
 `GROK_CONFIG_PATH`, and `GROK_WORKSPACE_HOME`,
 disables shared daemon mode, and turns off Grok's Claude and Cursor MCP compatibility imports for
-local launches. The private launch home is removed when its process scope closes, including at
-ACP stdio idle expiry. Session history persists under `terret.state/grok-history/` and is available
-on resume. `AcpWebSocket` uses the remote server's own configuration and does not create a local
-launch home. See [Jobs](jobs.html) for the session lifecycle.
+local launches. For CLI and ACP stdio, `terret.state/grok-history/<id>/` is `GROK_HOME`. Idle
+expiry and the end of a CLI turn close the child and leave that directory. An open session resumes
+from it. `close` and `retireAfter` record the ending in `sessions.json`, and the harness releases
+the continuation. A store that cannot be resumed is removed, with one log line, and the next `run`
+is `BadResume` without spawning. `AcpWebSocket` uses the remote server's own configuration and does
+not create a local home. See [Jobs](jobs.html) for the session lifecycle.
 
 Restart and launchd install steps are on the [Operations](operations.html) page. Milestone and
 activity events are on the [Events](events.html) page.
@@ -410,10 +412,11 @@ Leave the worker unset and the harness keeps its own model. A selected worker is
 
 `ui://terret/models` and the watch page edit that same catalog. `models` mounts the app. Saving
 and deleting an alias are app-only, so the model cannot write a key, and they do not ask for a
-passkey. `register_alias` is the job an agent calls. It records a token command and an alias that
-names it, and that call stores no secret. An empty command reuses a provider that already exists.
-Authentication is `none`, a named secret, an environment variable, or a token command.
+passkey. `register_alias` is the job an agent calls. `Define` records a token command and an alias
+that names it. `Existing` names a provider that is already stored and does not change the command.
+The call stores no secret. A saved key is only on a secret, and only when that secret exists.
 The command's stdout is `{"access_token","expires_in"}`. Terret does not store that token.
+See [Models](models.html).
 """
     ),
     exampleValue(ProcessConfig.local.harness).assert { harness =>

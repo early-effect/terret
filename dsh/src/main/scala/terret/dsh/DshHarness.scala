@@ -2,6 +2,7 @@ package terret.dsh
 
 import heddle.LinePipe
 import terret.harness.{
+  ContinuationRef,
   ContinuationSupport,
   ExecutionSupport,
   Harness,
@@ -37,6 +38,8 @@ final class DshHarness private (config: DshConfig, spawner: Spawner) extends Har
     ReplaySupport.RetainedOnly,
   )
 
+  def release(ref: ContinuationRef): UIO[Unit] = ZIO.unit
+
   def open(id: SessionId, request: SessionRequest): ZIO[Scope, HarnessFailure, HarnessSession] =
     for
       _        <- request.validate(capabilities)
@@ -48,6 +51,7 @@ final class DshHarness private (config: DshConfig, spawner: Spawner) extends Har
       extends HarnessSession:
     val model: Option[ModelKey]         = None
     val continuation: SavedContinuation = SavedContinuation.ProcessLocal
+    def release: UIO[Unit]              = ZIO.unit
 
     def prepare(ref: TurnRef, prompt: Prompt, output: TurnOutput): ZIO[Scope, HarnessFailure, HarnessTurn] =
       // A lone "-" is headless's stdin marker; there is no stdin task source for a turn.

@@ -79,14 +79,13 @@ object CatalogSpec extends ZIOSpecDefault:
               row.alias,
               row.provider,
               row.upstream,
-              row.auth,
-              true,
+              ShownAuth.Secret(CredentialName("openai"), saved = true),
               Worker.Unset,
               StrategyName.FailClosed,
-              Chunk("sol", "drive/sol", "drive/run/sol"),
             )
           ),
           again == Resolution.Found(Route.DriveRun, row),
+          Route.names(row.alias) == Chunk("sol", "drive/sol", "drive/run/sol"),
           !models.contains(token),
           keys.contains(token),
           secret.toString == Redact.Token,
@@ -106,55 +105,56 @@ object CatalogSpec extends ZIOSpecDefault:
           catalog  <- AliasCatalog.files(dir)
           _        <- catalog.upsert(selected)
           resolved <- catalog.resolve("sol")
-          rejected <- catalog.upsert(row.copy(worker = Worker.Selected(ModelKey("")))).either
         yield assertTrue(
           resolved == Resolution.Found(Route.Proxy, selected),
-          rejected == Left(CatalogFault.Rejected),
           Worker.select("gpt-6.2-sol") == Right(Worker.Selected(ModelKey("gpt-6.2-sol"))),
+          Worker.select("") == Left(WorkerReject.Illegal),
         )
       }
     },
     test("an alias can name no key or a shared token command") {
-      val helper = AuthProvider(
+      val built = AuthProvider.from(
         AuthProviderName("bedrock-sso"),
         HelperCommand("/opt/terret/bin/token-helper"),
         Chunk("--json", "--region", "us-west-2"),
         Some(3600),
-        AuthProvider.DefaultTimeoutSecs,
+        AuthProvider.DefaultTimeoutSecs.value,
       )
-      val bedrock = row.copy(
-        alias = Alias("bedrock"),
-        provider = Provider.OpenAi(BaseUrl("https://bedrock-runtime.us-west-2.amazonaws.com/openai/v1")),
-        upstream = UpstreamModel("us.xai.grok-4.7"),
-        auth = ThinkerAuth.Provider(helper.name),
-      )
-      val local = row.copy(
-        alias = Alias("qwen"),
-        provider = Provider.OpenAi(BaseUrl("http://127.0.0.1:11434/v1")),
-        upstream = UpstreamModel("unsloth"),
-        auth = ThinkerAuth.None,
-      )
-      ZIO.scoped {
-        for
-          dir      <- scratch
-          catalog  <- AliasCatalog.files(dir)
-          missing  <- catalog.upsert(bedrock).either
-          _        <- catalog.upsertProvider(helper)
-          _        <- catalog.upsert(bedrock) *> catalog.upsert(local)
-          models   <- ZIO.attemptBlocking(Files.readString(dir.resolve(AliasCatalog.ModelsFile)))
-          resolved <- AliasCatalog.files(dir).flatMap(_.resolve("qwen"))
-          held     <- catalog.deleteProvider(helper.name).either
-          _        <- catalog.delete(bedrock.alias) *> catalog.deleteProvider(helper.name)
-          gone     <- catalog.readProvider(helper.name)
-        yield assertTrue(
-          missing == Left(CatalogFault.Rejected),
-          resolved == Resolution.Found(Route.Proxy, local),
-          held == Left(CatalogFault.Rejected),
-          gone.isEmpty,
-          !models.contains(token),
-          models.contains("bedrock-sso"),
-          models.contains("/opt/terret/bin/token-helper"),
+      ZIO.fromEither(built).mapError(_ => CatalogFault.Rejected).flatMap { helper =>
+        val bedrock = row.copy(
+          alias = Alias("bedrock"),
+          provider = Provider.OpenAi(BaseUrl("https://bedrock-runtime.us-west-2.amazonaws.com/openai/v1")),
+          upstream = UpstreamModel("us.xai.grok-4.7"),
+          auth = ThinkerAuth.Provider(helper.name),
         )
+        val local = row.copy(
+          alias = Alias("qwen"),
+          provider = Provider.OpenAi(BaseUrl("http://127.0.0.1:11434/v1")),
+          upstream = UpstreamModel("unsloth"),
+          auth = ThinkerAuth.None,
+        )
+        ZIO.scoped {
+          for
+            dir      <- scratch
+            catalog  <- AliasCatalog.files(dir)
+            missing  <- catalog.upsert(bedrock).either
+            _        <- catalog.upsertProvider(helper)
+            _        <- catalog.upsert(bedrock) *> catalog.upsert(local)
+            models   <- ZIO.attemptBlocking(Files.readString(dir.resolve(AliasCatalog.ModelsFile)))
+            resolved <- AliasCatalog.files(dir).flatMap(_.resolve("qwen"))
+            held     <- catalog.deleteProvider(helper.name).either
+            _        <- catalog.delete(bedrock.alias) *> catalog.deleteProvider(helper.name)
+            gone     <- catalog.readProvider(helper.name)
+          yield assertTrue(
+            missing == Left(CatalogFault.Rejected),
+            resolved == Resolution.Found(Route.Proxy, local),
+            held == Left(CatalogFault.Rejected),
+            gone.isEmpty,
+            !models.contains(token),
+            models.contains("bedrock-sso"),
+            models.contains("/opt/terret/bin/token-helper"),
+          )
+        }
       }
     },
     test("a malformed models file is refused and an unknown name is not a row") {

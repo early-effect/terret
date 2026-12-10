@@ -90,6 +90,21 @@ final class GrokHarness private (
           socketContext.flatMap(context => openAcp(id, request, context, None))
     }
 
+  def release(ref: ContinuationRef): UIO[Unit] =
+    ZIO
+      .fromEither(GrokContinuation.decode(ref, config))
+      .foldZIO(
+        _ => ZIO.unit,
+        remote =>
+          ZIO.foreachDiscard(remote.history) { history =>
+            homes.remove(history).flatMap {
+              case GrokHome.Removal.Removed => ZIO.logWarning(s"released Grok home $history")
+              case GrokHome.Removal.Absent  => ZIO.unit
+              case GrokHome.Removal.Kept    => ZIO.logWarning(s"Grok home $history was not removed")
+            }
+          },
+      )
+
   override def attach(
       id: SessionId,
       requested: SessionRequest,
@@ -357,6 +372,9 @@ final class GrokHarness private (
     val model: Option[ModelKey]         = request.model
     val continuation: SavedContinuation = SavedContinuation.Saved(reference)
 
+    def release: UIO[Unit] =
+      runtime.resources.close(Exit.unit) *> GrokHarness.this.release(reference)
+
     override def commitAdmission(receipt: CheckpointReceipt): UIO[Unit] = receipt match
       case CheckpointReceipt.Durable      => ZIO.foreachDiscard(reservation)(_.retain)
       case CheckpointReceipt.ProcessLocal => ZIO.unit
@@ -439,7 +457,7 @@ final class GrokHarness private (
       ZStream.unwrapScoped {
         for
           remote  <- identity.get
-          started <- cliDelivery(remote).mapError(TurnFailure.Adapter(_))
+          started <- admitLocal(remote, output)
           argv = Launch.cli(
             config,
             remote.session,
@@ -463,23 +481,63 @@ final class GrokHarness private (
         yield CliTurn.events(child, cancelled).mapError(TurnFailure.Adapter(_))
       }
 
-    private def cliDelivery(remote: GrokContinuation): IO[HarnessFailure, Delivery] =
+    private def admitLocal(remote: GrokContinuation, output: TurnOutput): IO[TurnFailure, Delivery] =
       runtime.delivery.get.flatMap {
-        case Delivery.MayHaveSent                     => ZIO.succeed(Delivery.MayHaveSent)
+        case Delivery.Released                        => ZIO.fail(TurnFailure.Adapter(HarnessFailure.BadResume))
         case Delivery.Unsent if reservation.isDefined => ZIO.succeed(Delivery.Unsent)
-        case Delivery.Unsent                          =>
-          ZIO.fromOption(remote.history).orElseFail(incomplete).flatMap { history =>
-            withHomeDiagnostic(homes.backing(history)).map {
-              case GrokHome.Backing.Empty    => Delivery.Unsent
-              case GrokHome.Backing.Occupied => Delivery.MayHaveSent
-            }
-          }
+        case saved                                    =>
+          remote.history match
+            case None          => ZIO.succeed(saved)
+            case Some(history) =>
+              homes
+                .resumable(history, remote.session)
+                .foldZIO(
+                  {
+                    case GrokHomeError.HistoryUnavailable if saved == Delivery.MayHaveSent =>
+                      seal(remote, output, "home unavailable", GrokHome.Removal.Kept)
+                    case GrokHomeError.HistoryUnavailable =>
+                      ZIO.fail(TurnFailure.Adapter(HarnessFailure.BadResume))
+                    case other =>
+                      withHomeDiagnostic(ZIO.fail(other)).mapError(TurnFailure.Adapter(_))
+                  },
+                  {
+                    case GrokHome.Resume.Ready => runtime.delivery.set(Delivery.MayHaveSent).as(Delivery.MayHaveSent)
+                    case blocked               =>
+                      saved match
+                        case Delivery.Unsent                          => ZIO.succeed(Delivery.Unsent)
+                        case Delivery.MayHaveSent | Delivery.Released =>
+                          homes.remove(history).flatMap(seal(remote, output, reason(blocked), _))
+                  },
+                )
       }
+
+    private def reason(blocked: GrokHome.Resume): String = blocked match
+      case GrokHome.Resume.Ready       => "summary missing"
+      case GrokHome.Resume.Missing     => "summary missing"
+      case GrokHome.Resume.SummaryLink => "summary is a symlink"
+      case GrokHome.Resume.SessionLink => "session directory is a symlink"
+
+    private def seal(
+        remote: GrokContinuation,
+        output: TurnOutput,
+        why: String,
+        removal: GrokHome.Removal,
+    ): IO[TurnFailure, Nothing] =
+      val action = removal match
+        case GrokHome.Removal.Removed => "removed home"
+        case GrokHome.Removal.Absent  => "nothing to remove"
+        case GrokHome.Removal.Kept    => "left the directory in place"
+      val history  = remote.history.fold("")(_.toString)
+      val released = remote.copy(delivery = Delivery.Released)
+      ZIO.logWarning(s"cannot resume Grok session $id ($why); $action $history") *>
+        ZIO.fromEither(released.ref).mapError(TurnFailure.Adapter(_)).flatMap { ref =>
+          output.checkpoint(ref) *> identity.set(released) *> runtime.delivery.set(Delivery.Released)
+        } *> ZIO.fail(TurnFailure.Adapter(HarnessFailure.BadResume))
 
     private def checkpointDispatch(output: TurnOutput, remote: GrokContinuation): IO[TurnFailure, Unit] =
       remote.delivery match
-        case Delivery.MayHaveSent => ZIO.unit
-        case Delivery.Unsent      =>
+        case Delivery.MayHaveSent | Delivery.Released => ZIO.unit
+        case Delivery.Unsent                          =>
           val pending = remote.copy(delivery = Delivery.MayHaveSent)
           // Clear the durable never-sent marker before attempting any wire or argv delivery.
           ZIO.fromEither(pending.ref).mapError(TurnFailure.Adapter(_)).flatMap(output.checkpoint) *>
@@ -488,21 +546,20 @@ final class GrokHarness private (
     private def acpTurn(prompt: Prompt, output: TurnOutput, operation: Operation): ZStream[Any, TurnFailure, Event] =
       ZStream.unwrap {
         for
-          generation <- forPrompt.mapError(TurnFailure.Adapter(_))
           remote     <- identity.get
-          _          <- checkpointDispatch(output, remote)
+          _          <- admitLocal(remote, output)
+          generation <- forPrompt.mapError(TurnFailure.Adapter(_))
+          current    <- identity.get
+          _          <- checkpointDispatch(output, current)
           number     <- generation.nextId.getAndUpdate(_ + 1)
           signals    <- generation.signals.get
           context    <- protocolScope(generation, signals, runtime.helpers, operation.cancelled, emit(output, _))
-          body = Json.Obj(
-            "sessionId" -> Json.Str(remote.session.value),
-            "prompt"    -> Json.Arr(Json.Obj("type" -> Json.Str("text"), "text" -> Json.Str(prompt.text))),
-          )
+          body = SessionPrompt(current.session.value, Chunk(PromptText("text", prompt.text)))
         yield ZStream.fromZIO {
           ZIO
             .uninterruptibleMask { restore =>
               ZIO.interrupt.whenZIO(operation.cancelled.get) *> runtime.delivery.set(Delivery.MayHaveSent) *>
-                operation.sent.set(Some(generation -> remote.session)) *>
+                operation.sent.set(Some(generation -> current.session)) *>
                 restore(generation.pipe.write(Wire.request(number, "session/prompt", body)))
             }
             .mapError(TurnFailure.Adapter(_))
@@ -515,7 +572,7 @@ final class GrokHarness private (
           val notify = mode match
             case StopMode.Discard => ZIO.unit
             case StopMode.Cancel  =>
-              val frame = Wire.notify("session/cancel", Json.Obj("sessionId" -> Json.Str(session.value)))
+              val frame = Wire.notify("session/cancel", SessionRef(session.value))
               generation.pipe.write(frame).ignore.timeout(1.second).unit.interruptible
           // ACP updates have no prompt identifier, so a cut-short exchange cannot share its pipe.
           notify.ensuring(closeGeneration(generation, Exit.unit))
@@ -528,10 +585,12 @@ final class GrokHarness private (
         remote.context match
           case Context.Stdio(history) =>
             runtime.acp.get.zip(runtime.delivery.get).flatMap {
-              case (AcpState.Dormant, Delivery.Unsent) =>
-                withHomeDiagnostic(homes.backing(history)).flatMap {
-                  case GrokHome.Backing.Empty    => replaceEmpty(history)
-                  case GrokHome.Backing.Occupied => loadPrior
+              case (AcpState.Dormant, Delivery.Released) => ZIO.fail(HarnessFailure.BadResume)
+              case (AcpState.Dormant, Delivery.Unsent)   =>
+                withHomeDiagnostic(homes.resumable(history, remote.session)).flatMap {
+                  case GrokHome.Resume.Ready                                                               => loadPrior
+                  case GrokHome.Resume.Missing | GrokHome.Resume.SummaryLink | GrokHome.Resume.SessionLink =>
+                    replaceEmpty(history)
                 }
               case _ => loadPrior
             }

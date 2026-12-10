@@ -305,13 +305,19 @@ object Process:
             Client.live.build.either.map { result =>
               val model = result match
                 case Right(env) =>
-                  val infer =
-                    GrokStepUpModel.live(config.grokConfig, settings.classifierModel.map(ModelKey(_)), env.get[Client])
-                  (instructions: String, metadata: String) =>
-                    infer(instructions, metadata).mapError {
-                      case GrokStepUpModel.Error.Unavailable     => StepUpClassifier.ModelError.Unavailable
-                      case GrokStepUpModel.Error.InvalidResponse => StepUpClassifier.ModelError.InvalidResponse
-                    }
+                  val key = settings.classifierModel match
+                    case None      => Right(None)
+                    case Some(raw) => ModelKey.from(raw).map(Some(_))
+                  key match
+                    case Left(_) =>
+                      (_: String, _: String) => ZIO.fail(StepUpClassifier.ModelError.Unavailable)
+                    case Right(chosen) =>
+                      val infer = GrokStepUpModel.live(config.grokConfig, chosen, env.get[Client])
+                      (instructions: String, metadata: String) =>
+                        infer(instructions, metadata).mapError {
+                          case GrokStepUpModel.Error.Unavailable     => StepUpClassifier.ModelError.Unavailable
+                          case GrokStepUpModel.Error.InvalidResponse => StepUpClassifier.ModelError.InvalidResponse
+                        }
                 case Left(_) => (_: String, _: String) => ZIO.fail(StepUpClassifier.ModelError.Unavailable)
               StepUpClassifier.withModel(model, settings.classifierTimeout)
             }

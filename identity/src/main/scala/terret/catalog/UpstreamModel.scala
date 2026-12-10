@@ -3,6 +3,8 @@ package terret.catalog
 import scala.annotation.publicInBinary
 import scala.quoted.*
 
+import zio.json.JsonCodec
+
 /** The model id the thinker sends upstream. It is not the picker name. */
 opaque type UpstreamModel = String
 
@@ -15,6 +17,8 @@ object UpstreamModel:
     else Left(UpstreamReject.Illegal)
 
   extension (model: UpstreamModel) def value: String = model
+
+  given JsonCodec[UpstreamModel] = textJson(raw => UpstreamModel.from(raw).left.map(_.message), _.value)
 
   @publicInBinary private[terret] def trusted(raw: String): UpstreamModel = raw
 

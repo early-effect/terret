@@ -8,10 +8,18 @@ import zio.test.*
 object CeilingPage extends DocSpec:
   def doc = page("Ceiling")(
     md"""
-Nothing set is `Closed`. That cap is `ReadWorkspace` only. A request is intersected with the
-cap, and the session records what was dropped.
+A **ceiling** is the most a session is allowed to do, no matter what the host asks for. Terret
+intersects the request with that cap and records what it dropped.
 
-`Clamp` uses the ceiling it was given. `Inherit` uses every permission: `ReadWorkspace`,
+```mermaid
+flowchart LR
+  request[Host asks for read and commands] --> cap[Ceiling is read only]
+  cap --> kept[Session may read]
+  cap --> dropped[Commands are dropped]
+```
+
+Nothing set is `Closed`. That cap is `ReadWorkspace` only. `Clamp` uses the ceiling it was given.
+`Inherit` uses every permission: `ReadWorkspace`,
 `WriteWorkspace`, `RunCommands`, `Network`, `SpawnSubagents`, `GitHubRead`, and `GitHubWrite`. An ordinary workspace outside
 `terret.root` is rejected. With no project root, an ordinary workspace is its own root. A managed
 worktree sits under the separate `terret.worktreeRoot` and still requires `terret.root` for

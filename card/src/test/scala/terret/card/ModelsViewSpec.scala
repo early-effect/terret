@@ -3,6 +3,7 @@ package terret.card
 import ascent.dom.*
 import heddle.mcp.apps.ui.*
 import heddle.mcp.protocol.{CallToolResult, Implementation, Message, Methods, RpcError}
+import terret.catalog.{Alias, BaseUrl, Provider, ShownAuth, UpstreamModel, Worker}
 import terret.test.NodeDom
 import zio.*
 import zio.json.*
@@ -13,14 +14,11 @@ object ModelsViewSpec extends ZIOSpecDefault:
   private val catalog = ModelCatalogView(
     Chunk(
       ListedModel(
-        alias = "fast",
-        baseUrl = "https://api.example",
-        upstream = "grok",
-        auth = "none",
-        authName = "",
-        keySaved = false,
-        worker = "",
-        names = Chunk("fast"),
+        alias = Alias("fast"),
+        provider = Provider.OpenAi(BaseUrl("https://api.example")),
+        upstream = UpstreamModel("grok"),
+        auth = ShownAuth.NoAuth,
+        worker = Worker.Unset,
       )
     )
   )

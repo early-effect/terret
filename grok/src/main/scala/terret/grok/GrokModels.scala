@@ -1,7 +1,7 @@
 package terret.grok
 
-import terret.model.{CatalogError, ModelCatalog, ModelKey}
-import zio.{Chunk, Config, IO, ZLayer}
+import terret.model.{CatalogDiagnostic, CatalogError, ModelCatalog, ModelKey, ModelKeyReject}
+import zio.{Chunk, Config, IO, ZIO, ZLayer}
 
 import java.nio.file.{InvalidPathException, Path}
 
@@ -35,7 +35,16 @@ object GrokModels:
           case GrokConfigSource.Error.Unreadable            => CatalogError.Unreadable(file.toString)
           case GrokConfigSource.Error.Malformed(diagnostic) => CatalogError.Malformed(file.toString, diagnostic.catalog)
         }
-        .map(settings => Chunk.fromIterable(settings.models.keys.toList.sorted).map(ModelKey(_)))
+        .flatMap { settings =>
+          ZIO.fromEither(modelKeys(settings.models.keys.toList.sorted)).mapError { _ =>
+            CatalogError.Malformed(file.toString, CatalogDiagnostic.InvalidSettings)
+          }
+        }
+
+  private def modelKeys(names: List[String]): Either[ModelKeyReject, Chunk[ModelKey]] =
+    names.foldLeft[Either[ModelKeyReject, Chunk[ModelKey]]](Right(Chunk.empty)) { (acc, name) =>
+      acc.flatMap(keys => ModelKey.from(name).map(key => keys :+ key))
+    }
 end GrokModels
 
 enum GrokModelsPathError:

@@ -108,33 +108,58 @@ object GrokHomeSpec extends ZIOSpecDefault:
                 home  <- homes.open(fresh.history)
                 _     <- fresh.retain
                 file = home.path.resolve("config.toml")
-                mode     <- ZIO.attemptBlocking(Files.getPosixFilePermissions(file)).orDie
-                dirMode  <- ZIO.attemptBlocking(Files.getPosixFilePermissions(home.path)).orDie
-                history  <- ZIO.attemptBlocking(home.path.resolve("sessions").toRealPath()).orDie
-                empty    <- homes.backing(fresh.history).map(_ == GrokHome.Backing.Empty)
-                _        <- ZIO.attemptBlocking(Files.writeString(history.resolve("marker"), "owned")).orDie
-                occupied <- homes.backing(fresh.history).map(_ == GrokHome.Backing.Occupied)
-              yield (home, history, mode, dirMode, empty && occupied)
+                mode    <- ZIO.attemptBlocking(Files.getPosixFilePermissions(file)).orDie
+                dirMode <- ZIO.attemptBlocking(Files.getPosixFilePermissions(home.path)).orDie
+                reserved = state.resolve("grok-history").resolve(fresh.history.toString)
+                siblings <- ZIO.attemptBlocking {
+                  val kids = Files.list(state)
+                  try
+                    scala.jdk.CollectionConverters
+                      .IteratorHasAsScala(kids.iterator)
+                      .asScala
+                      .toList
+                      .map(_.getFileName.toString)
+                  finally kids.close()
+                }.orDie
+                summary = home.path.resolve("sessions").resolve("cwd").resolve(sampleSession)
+                _ <- ZIO.attemptBlocking {
+                  Files.createDirectories(summary)
+                  Files.writeString(summary.resolve("summary.json"), """{"info":"owned"}""")
+                }.orDie
+                present <- homes
+                  .resumable(fresh.history, GrokSessionId.generated(java.util.UUID.fromString(sampleSession)))
+                  .map(_ == GrokHome.Resume.Ready)
+                linked <- ZIO.attemptBlocking(Files.isSymbolicLink(home.path.resolve("sessions"))).orDie
+              yield (home, reserved, mode, dirMode, present, linked, siblings)
             }
             .provideLayer(GrokHome.layer(source, state))
-          (home, history, fileMode, dirMode, guarded) = first
+          (home, reserved, fileMode, dirMode, present, linked, siblings) = first
           second <- ZIO.scoped(
             GrokHome.live(source, state).open(home.history).flatMap { found =>
-              ZIO.attemptBlocking(Files.readString(found.path.resolve("sessions/marker"))).orDie.map(found -> _)
+              ZIO
+                .attemptBlocking(Files.readString(found.path.resolve(s"sessions/cwd/$sampleSession/summary.json")))
+                .orDie
+                .map(found -> _)
             }
           )
           (restored, marker) = second
           observed <- ZIO.attemptBlocking {
-            (!Files.exists(home.path), !Files.exists(restored.path), Files.readString(source), state.toRealPath())
+            (
+              Files.isDirectory(home.path),
+              Files.isDirectory(restored.path),
+              Files.readString(source),
+              home.path.toRealPath(),
+            )
           }.orDie
-          (gone, restoredGone, unchanged, realState) = observed
+          (stays, restoredStays, unchanged, realHome) = observed
         yield assertTrue(
-          home.path != restored.path,
-          home.history == restored.history,
-          gone && restoredGone,
-          history.startsWith(realState),
-          marker == "owned",
-          guarded,
+          home.path == restored.path,
+          realHome == reserved.toRealPath(),
+          stays && restoredStays,
+          !linked,
+          !siblings.exists(_.startsWith("terret-")),
+          marker == """{"info":"owned"}""",
+          present,
           unchanged == original,
           fileMode == PosixFilePermissions.fromString("rw-------"),
           dirMode == PosixFilePermissions.fromString("rwx------"),
@@ -166,6 +191,53 @@ object GrokHomeSpec extends ZIOSpecDefault:
           missing == Left(GrokHomeError.SourceUnreadable),
           escaped == Left(GrokHomeError.HistoryUnavailable),
           old == "old",
+        )
+      }
+    },
+    test("an old session tree moves under sessions and a symlink store does not resume") {
+      ZIO.scoped {
+        for
+          root <- scratch
+          source = root.resolve("config.toml")
+          state  = root.resolve("state")
+          homes  = GrokHome.live(source, state)
+          _       <- ZIO.attemptBlocking(Files.writeString(source, sourceConfig)).orDie
+          history <- homes.reserve
+          _       <- history.retain
+          id   = "33333333-3333-3333-3333-333333333333"
+          home = state.resolve("grok-history").resolve(history.history.toString)
+          _ <- ZIO.attemptBlocking {
+            val session = home.resolve("cwd").resolve(id)
+            Files.createDirectories(session)
+            Files.writeString(session.resolve("summary.json"), "{}")
+          }.orDie
+          ready <- homes.resumable(history.history, GrokSessionId.generated(UUID.fromString(id)))
+          moved <- ZIO.attemptBlocking {
+            Files.isRegularFile(home.resolve("sessions").resolve("cwd").resolve(id).resolve("summary.json")) &&
+            !Files.exists(home.resolve("cwd"))
+          }.orDie
+          _ <- ZIO.attemptBlocking {
+            val link = home.resolve("sessions").resolve("cwd").resolve("link-id")
+            Files.createSymbolicLink(link, home.resolve("sessions").resolve("cwd").resolve(id))
+          }.orDie
+          linkId <- ZIO.fromEither(GrokSessionId.from("link-id")).orDieWith(_ => new IllegalStateException("link id"))
+          linked <- homes.resumable(history.history, linkId)
+          _      <- ZIO.attemptBlocking(Files.delete(home.resolve("sessions").resolve("cwd").resolve("link-id"))).orDie
+          absent <- homes.resumable(
+            history.history,
+            GrokSessionId.generated(UUID.fromString("44444444-4444-4444-4444-444444444444")),
+          )
+          first  <- homes.remove(history.history)
+          second <- homes.remove(history.history)
+          gone   <- ZIO.attemptBlocking(Files.exists(home)).orDie
+        yield assertTrue(
+          ready == GrokHome.Resume.Ready,
+          moved,
+          linked == GrokHome.Resume.SessionLink,
+          absent == GrokHome.Resume.Missing,
+          first == GrokHome.Removal.Removed,
+          second == GrokHome.Removal.Absent,
+          !gone,
         )
       }
     },
@@ -206,11 +278,14 @@ object GrokHomeSpec extends ZIOSpecDefault:
     case TooLong
 
   private[grok] val historyId: UUID = UUID.fromString("22222222-2222-2222-2222-222222222222")
+  private val sampleSession: String = "11111111-1111-1111-1111-111111111111"
 
   private[grok] val stub: GrokHome = new:
-    def reserve: UIO[GrokHome.Reservation]            = Random.nextUUID.map(GrokHome.Reservation(_, ZIO.unit))
-    def backing(history: UUID): UIO[GrokHome.Backing] = ZIO.succeed(GrokHome.Backing.Occupied)
-    def open(history: UUID): UIO[GrokHome.Prepared]   =
+    def reserve: UIO[GrokHome.Reservation] = Random.nextUUID.map(GrokHome.Reservation(_, ZIO.unit))
+    def resumable(history: UUID, session: GrokSessionId): UIO[GrokHome.Resume] =
+      ZIO.succeed(GrokHome.Resume.Ready)
+    def remove(history: UUID): UIO[GrokHome.Removal] = ZIO.succeed(GrokHome.Removal.Absent)
+    def open(history: UUID): UIO[GrokHome.Prepared]  =
       ZIO.succeed(GrokHome.Prepared(Path.of("/isolated-grok-home", history.toString), history))
 
   private[grok] def scratch: ZIO[Scope, Nothing, Path] =

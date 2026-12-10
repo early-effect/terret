@@ -14,20 +14,40 @@ import zio.test.*
 /** The host job and tool catalog. */
 object Jobs extends DocSpec:
   def doc = page("Jobs")(
+    section("One turn")(
+      md"""
+A **job** is one named call from the host. The two that start the work are `open` and `run`.
+
+`open` starts a session on a workspace. `allow` is the list of grants you are willing to give
+that session. A **grant** is one permission, such as reading the workspace or running commands.
+The server's ceiling can drop grants the host asked for. The result tells you which ones remained.
+
+```json
+{"workspace":"/work/app","allow":["ReadWorkspace","WriteWorkspace"]}
+```
+
+The result includes a session id. `run` accepts one prompt for that id and returns while the turn
+is still going. Cancelling the HTTP call does not cancel the turn. `cancel` is the stop.
+A settled session accepts another `run`. `close` ends the session.
+
+```json
+{"session":"<id from open>","prompt":"Explain the ceiling in Ceiling.scala"}
+```
+
+## Finding a tool
+
+`find` and `call` reach MCP tools that are not Terret's own jobs. `find` searches the catalog and
+returns matches the grant allows. Search is a suggestion. The host then names the server and the
+tool in `call`. `call` checks the grant again before it runs the tool. The `arguments` field is a
+JSON object written as text. [Config](config.html#grants) is the default empty grant.
+"""
+    ),
     section("Code mode")(
       md"""
-The host drives Terret through named jobs. The Scala implementation declares each job as a Heddle
-endpoint with typed inputs, results, and errors: `open`, for example, takes `OpenJob`, returns
-`Opened`, and can fail with `JobFailure`. Heddle exposes those job schemas over MCP. Terret also
-registers `remove_worktree` directly as a typed Scala MCP tool with `Mcp.native`.
-
-`find` and `call` extend that surface to downstream MCP tools. `find` takes a query and a result
-limit `k`. It searches the `.mcp.json` catalog at `terret.root` and returns callable hits according
-to `terret.mcp`. A hit includes the server, tool name, and description. The host chooses the
-server and tool to send to `call`, which checks the grant again before dispatching. The `call`
-job has a typed Scala contract; its downstream `arguments` field is a JSON object encoded as text.
-The grant and explicit target govern dispatch; the search uses ranked matches and the downstream
-tool controls its result. See [Config](config.html#grants) for the default empty grant.
+Terret declares each job as a typed endpoint and exposes the schemas over MCP. **Heddle** is the
+library that defines those endpoints. Terret registers `remove_worktree` with `Mcp.native`.
+The host still drives the jobs by name. The section above is the path. The catalog below is the
+rest of the names.
 """
     ),
     md"""
@@ -91,12 +111,13 @@ An active turn stays alive through permission handling and journal flush. A full
 starts after the producer finishes. Configure the interval with
 [`terret.grok.idleTimeout`](config.html), which defaults to 15 minutes.
 
-Expiry closes the process group and removes its private launch home. The logical session is not
-closed: an open or settled session keeps its metadata, journal cursors, and Terret-owned disk
-history. The next `run` or explicit
-`resume` launches a fresh child and sends `session/load` for the original ACP session. Replay
-preserves the retained journal without appending duplicate history. Loading can fail if the
-saved history is unavailable; Terret never retries a prompt that may already have reached Grok.
+Expiry closes the process group and leaves `terret.state/grok-history/<id>/`, which is `GROK_HOME`.
+An open or settled session keeps that directory. The next `run` launches a fresh child with the
+same home and sends `session/load` when `summary.json` is there. A saved turn whose summary is
+missing is not resumed: Terret removes that private home, logs the reason, and returns `BadResume`
+without spawning. Replay preserves the retained journal without appending duplicate history. If the
+summary is present and Grok still rejects the load, Terret reports that rejection and does not
+retry a prompt that may already have reached Grok.
 Server shutdown closes all owned scopes. CLI children are scoped to one turn, and WebSocket
 connects to an externally managed server. Neither uses the ACP stdio idle timer. The shipped
 local launcher on macOS and Linux uses `/usr/bin/perl` with its POSIX module. Its scope owns the
@@ -166,8 +187,9 @@ The bearer is unguessable, one per session, and sent again on `session/load`. A 
 it. Idle expiry drops that agent process and its bearer. The session stays settled, so `run`,
 resume, and the gh jobs still work, and the next process gets a fresh bearer. `close` revokes the
 bearer and marks the session closed. `terret.sessions.retireAfter` does the same after a quiet
-period. A closed, retired, or revoked session refuses `run`, resume, and gh. `status`, `export`,
-and `follow` stay readable. It is not a command environment, a file, or a session-home value.
+period. The ending is stored on the session row, so a later process still refuses `run`, resume,
+and gh. The harness releases its continuation after the child stops. `status`, `export`,
+and `follow` stay readable in the process that ended the session. It is not a command environment, a file, or a session-home value.
 Legacy SSE without streamable HTTP fails the open and is not a third server. The session sees a
 tool only where `open.allow` (`GitHubRead` or `GitHubWrite`) and `terret.gh` both allow it.
 A permission request for `terret-github` is decided by those same two grants. `terret.mcp` does
@@ -279,6 +301,10 @@ An empty server version is rejected before the catalog is built.
               "gh_push",
               "list_sessions",
               "close",
+              "models",
+              "upsert_alias",
+              "delete_alias",
+              "register_alias",
             ),
             Set("follow"),
           )

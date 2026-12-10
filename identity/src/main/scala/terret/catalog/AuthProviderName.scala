@@ -3,6 +3,8 @@ package terret.catalog
 import scala.annotation.publicInBinary
 import scala.quoted.*
 
+import zio.json.JsonCodec
+
 /** The name of a token command. Several aliases can share one. */
 opaque type AuthProviderName = String
 
@@ -15,6 +17,8 @@ object AuthProviderName:
     else Left(AuthProviderReject.Illegal)
 
   extension (name: AuthProviderName) def value: String = name
+
+  given JsonCodec[AuthProviderName] = textJson(raw => AuthProviderName.from(raw).left.map(_.message), _.value)
 
   @publicInBinary private[terret] def trusted(raw: String): AuthProviderName = raw
 

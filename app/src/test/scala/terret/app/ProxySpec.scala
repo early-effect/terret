@@ -139,8 +139,8 @@ object ProxySpec extends ZIOSpecDefault:
           refreshes <- Ref.make(Chunk.empty[Boolean])
           mint      <- refreshing(refreshes)
           catalog   <- AliasCatalog.files(dir)
-          _         <- catalog.upsertProvider(
-            AuthProvider(
+          provider  <- ZIO.fromEither(
+            AuthProvider.from(
               AuthProviderName("bedrock-sso"),
               HelperCommand("/opt/terret/bin/token-helper"),
               Chunk.empty,
@@ -148,6 +148,7 @@ object ProxySpec extends ZIOSpecDefault:
               5,
             )
           )
+          _ <- catalog.upsertProvider(provider)
           bedrock = row.copy(auth = ThinkerAuth.Provider(AuthProviderName("bedrock-sso")))
           _    <- catalog.upsert(bedrock)
           key  <- ZIO.fromEither(EventsKey.from(door).toRight(Fault.Key))

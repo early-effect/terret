@@ -1,7 +1,9 @@
 package terret.grok
 
 import terret.harness.{ProtocolFault, RpcRejection}
+import zio.json.*
 import zio.json.ast.Json
+import zio.Chunk
 
 import scala.util.Try
 
@@ -12,22 +14,24 @@ enum Wire:
   case Err(id: Json, reason: RpcRejection)
 
 object Wire:
-  def request(id: Int, method: String, params: Json): Json =
+  def request[A: JsonEncoder](id: Int, method: String, params: A): Json =
     request(Json.Num(BigDecimal(id)), method, params)
 
-  def request(id: Json, method: String, params: Json): Json =
-    Json.Obj(
-      "jsonrpc" -> Json.Str("2.0"),
-      "id"      -> id,
-      "method"  -> Json.Str(method),
-      "params"  -> params,
-    )
+  def request[A: JsonEncoder](id: Json, method: String, params: A): Json =
+    frame(Some(id), Some(method), Some(ast(params)), None)
 
-  def notify(method: String, params: Json): Json =
+  def notify[A: JsonEncoder](method: String, params: A): Json =
+    frame(None, Some(method), Some(ast(params)), None)
+
+  private def ast[A: JsonEncoder](value: A): Json =
+    summon[JsonEncoder[A]].toJsonAST(value).getOrElse(Json.Null)
+
+  private def frame(id: Option[Json], method: Option[String], params: Option[Json], result: Option[Json]): Json =
     Json.Obj(
-      "jsonrpc" -> Json.Str("2.0"),
-      "method"  -> Json.Str(method),
-      "params"  -> params,
+      Chunk(
+        "jsonrpc" -> Json.Str("2.0")
+      ) ++ id.map("id" -> _) ++ method.map(name => "method" -> Json.Str(name)) ++ params.map("params" -> _) ++
+        result.map("result" -> _)
     )
 
   def ok(id: Json, result: Json): Json =

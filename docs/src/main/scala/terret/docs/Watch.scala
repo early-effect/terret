@@ -6,10 +6,24 @@ import specular.*
 object Watch extends DocSpec:
   def doc = page("Watch")(
     md"""
-The watch page is a browser over the sessions this process holds. It runs on a separate
-listener at `127.0.0.1:8081` by default. Enable native passkey login, GitHub OAuth, Cloudflare
-Access, or any combination. With zero providers, the watch listener stays closed. `/mcp` on
-both HTTP listeners requires `x-terret-key`. The local listener and stdio offer no watch UI.
+The **watch** page is a browser over the sessions this process holds. You use it to see a turn
+and, when step-up is on, to approve one mutating call. A **step-up** is that extra approval.
+The host waits. You confirm in the browser. The call then continues.
+
+```mermaid
+sequenceDiagram
+  participant Host
+  participant Terret
+  participant You
+  Host->>Terret: mutating tool call
+  Terret->>You: approval on /watch
+  You->>Terret: passkey assertion
+  Terret->>Host: tool result
+```
+
+It runs on a separate listener at `127.0.0.1:8081` by default. Enable native passkey login, GitHub
+OAuth, Cloudflare Access, or any combination. With zero providers, the watch listener stays closed.
+`/mcp` on both HTTP listeners requires `x-terret-key`. The local listener and stdio offer no watch UI.
 
 Open `/watch/login` for native passkey or GitHub sign-in. After GitHub redirects back, choose
 **Open watch**. A verified Cloudflare Access assertion opens `/watch` directly. Native and GitHub
@@ -206,15 +220,17 @@ The document is the same bytes for every session. Its script is the linked Scala
 with ascent's DOM and inlined so the resource carries that script's hash. That link is build
 output and is not stored in the repository. It does not contain an
 access key, an Access JWT, a workspace path, or a session id. The host paints the first view from
-the `open` tool result (`ui/notifications/tool-result`). The card calls `cancel` and uses no
-polling. Cancel does not ask for a passkey. The [Security](security.html) page covers passkey assertions and resource authorization.
+the `open` tool result (`ui/notifications/tool-result`). The card calls `cancel`.
+Cancel does not ask for a passkey. The [Security](security.html) page covers passkey assertions and resource authorization.
 
-A host that advertises `experimental.serverResources.subscribe` can relay `resources/subscribe`
+A host that advertises `experimental.serverResources.subscribe` relays `resources/subscribe`
 for `terret://session-states`. It must have a session-capable MCP connection and forward
 `notifications/resources/updated`. The card reads once after subscribing, then after matching
-notifications, and updates the launch session's phase, its workspace, and, while it is running, the latest
-activity line. Unsupported hosts and rejected
-subscriptions keep the initial result and show `not live`.
+notifications. A host that does not advertise the capability still proxies `resources/read`.
+The card reads that resource once, then again each second and after any
+`notifications/resources/updated` the host forwards. Either path updates the launch session's
+phase, its workspace, and, while it is running, the latest activity line. A refused subscription
+or a refused read keeps the initial result and shows `not live`.
 
 The view attempts to unsubscribe on teardown. Heddle releases membership on disconnect, and a
 reconnected host must subscribe again. A host that shares one MCP session across mounted views
@@ -235,8 +251,9 @@ passkey. The page lists `sol`, `drive/sol`, and `drive/run/sol` for an alias nam
 shows whether a secret is saved. It does not echo the secret.
 
 The editor and `ui://terret/models` write the same `models.json`. The form names a provider
-that already exists. It does not record the token command. `register_alias` does, and that call
-stores no secret. See [Picker names](config.html#picker-names).
+that already exists. It does not record the token command. `register_alias` does, and only when
+the registration is `Define`. `Existing` names a provider that is already stored and does not
+change its command. The call stores no secret. See [Models](models.html).
 """
     ),
   )

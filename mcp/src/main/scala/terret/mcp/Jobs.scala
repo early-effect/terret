@@ -10,7 +10,7 @@ import heddle.route.{Route, Routes}
 import terret.Terret
 import terret.activity.{Activity, ActivityEvent, ActivityMemory, ActivityNote}
 import terret.card.{DropModel, ModelCatalogView, ModelQuery, RegisterAlias, SaveModel}
-import terret.catalog.{Alias, AliasCatalog, AliasForm, AuthProvider, CatalogFault, ProviderForm}
+import terret.catalog.{AliasCatalog, AliasForm, AliasRecords, BaseUrl, CatalogFault, Provider, RegisterAuth, SaveAuth}
 import terret.error.TerretError
 import terret.find.{Enable, FindHint, FindResult, ToolRef}
 import terret.github.{Gh, GhAccess, WorkspaceOrigin}
@@ -181,53 +181,47 @@ private[mcp] object Jobs:
     )
 
   private def prepareSave(aliases: AliasCatalog, form: SaveModel): ZIO[Any, JobFailure, Prepared[ModelCatalogView]] =
-    ZIO
-      .fromEither(
-        AliasForm.accept(form.alias, form.baseUrl, form.upstream, form.auth, form.authName, form.secret, form.worker)
+    val (auth, secret) = SaveAuth.thinker(form.auth)
+    val draft          = AliasForm.Draft(form.alias, baseOf(form.provider), form.upstream, auth, secret, form.worker)
+    ZIO.succeed(
+      Prepared(
+        StepUpRequest(McpStepUpAction.UpsertAlias),
+        catalog(AliasRecords.store(aliases, draft) *> aliases.list.map(ModelListing.view)),
       )
-      .mapError(_ => JobFailure.CatalogRejected)
-      .map { draft =>
-        Prepared(
-          StepUpRequest(McpStepUpAction.UpsertAlias),
-          catalog(AliasForm.store(aliases, draft) *> aliases.list.map(ModelListing.view)),
-        )
-      }
+    )
 
   private def prepareRegister(
       aliases: AliasCatalog,
       form: RegisterAlias,
   ): ZIO[Any, JobFailure, Prepared[ModelCatalogView]] =
-    val auth                                                      = form.auth.trim
-    val command                                                   = form.command.trim
-    val helper: Either[ProviderForm.Reject, Option[AuthProvider]] =
-      if command.isEmpty then Right(None)
-      else ProviderForm.accept(form.authName, command, form.args, form.tokenTtlSecs, form.timeoutSecs).map(Some(_))
-    if auth == "secret" || (command.nonEmpty && auth != "provider") then ZIO.fail(JobFailure.CatalogRejected)
-    else
-      helper match
-        case Left(_)        => ZIO.fail(JobFailure.CatalogRejected)
-        case Right(written) =>
-          AliasForm.accept(form.alias, form.baseUrl, form.upstream, auth, form.authName, "", form.worker) match
-            case Left(_)      => ZIO.fail(JobFailure.CatalogRejected)
-            case Right(draft) =>
-              val recorded = written.fold(ZIO.unit)(aliases.upsertProvider)
-              ZIO.succeed(
-                Prepared(
-                  StepUpRequest(McpStepUpAction.RegisterAlias),
-                  catalog(recorded *> AliasForm.store(aliases, draft) *> aliases.list.map(ModelListing.view)),
-                )
-              )
+    val draft = AliasForm.Draft(
+      form.alias,
+      baseOf(form.provider),
+      form.upstream,
+      RegisterAuth.thinker(form.auth),
+      None,
+      form.worker,
+    )
+    val recorded = form.auth match
+      case RegisterAuth.Define(spec)                                            => aliases.upsertProvider(spec)
+      case RegisterAuth.NoAuth | RegisterAuth.Env(_) | RegisterAuth.Existing(_) => ZIO.unit
+    ZIO.succeed(
+      Prepared(
+        StepUpRequest(McpStepUpAction.RegisterAlias),
+        catalog(recorded *> AliasRecords.store(aliases, draft) *> aliases.list.map(ModelListing.view)),
+      )
+    )
+
+  private def baseOf(provider: Provider): BaseUrl = provider match
+    case Provider.OpenAi(url) => url
 
   private def prepareDrop(aliases: AliasCatalog, form: DropModel): ZIO[Any, JobFailure, Prepared[ModelCatalogView]] =
-    Alias.from(form.alias) match
-      case Left(_)      => ZIO.fail(JobFailure.CatalogRejected)
-      case Right(alias) =>
-        ZIO.succeed(
-          Prepared(
-            StepUpRequest(McpStepUpAction.DeleteAlias),
-            catalog(aliases.delete(alias) *> aliases.list.map(ModelListing.view)),
-          )
-        )
+    ZIO.succeed(
+      Prepared(
+        StepUpRequest(McpStepUpAction.DeleteAlias),
+        catalog(aliases.delete(form.alias) *> aliases.list.map(ModelListing.view)),
+      )
+    )
 
   private def catalog[A](effect: IO[CatalogFault, A]): IO[JobFailure, A] =
     effect.mapError {
@@ -428,11 +422,9 @@ private[mcp] object Jobs:
     fallible(Endpoint.post("models" / "register").in[RegisterAlias].out[ModelCatalogView])
       .name("register_alias")
       .summary(
-        "Register an alias. When auth is provider and command is an absolute path, also record that token command. " +
-          "This call stores no secret. auth is none, env, or provider. " +
-          "An empty command reuses a provider that already exists and does not change it. " +
-          "args are the command's argv. timeoutSecs defaults to 300 and is at most 600. " +
-          "The result lists picker names and does not include a secret. It does not ask for a passkey."
+        "Register an alias. Define records a token command. Existing names a provider that is already stored. " +
+          "This call stores no secret. Auth is none, an environment variable, or a provider. " +
+          "The result lists the alias and does not include a secret. It does not ask for a passkey."
       )
       .hints(Hint.Idempotent)
       .mcp("register_alias")

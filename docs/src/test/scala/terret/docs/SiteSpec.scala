@@ -43,12 +43,13 @@ object SiteSpec extends ZIOSpecDefault:
               .map { (index, jobs, attach, hosts, events, security, operations, config, watch) =>
                 assertTrue(
                   index.contains("the ring a rein passes through"),
-                  index.contains("Typed code mode"),
-                  index.contains("Secure local execution"),
-                  index.contains("jobs.html#code-mode"),
+                  index.contains("coding host"),
+                  index.contains("session"),
+                  index.contains("jobs.html"),
                 ) && assertTrue(
-                  index.contains("security.html#protected-personal-directories"),
-                  index.contains("watch.html#mcp-approvals"),
+                  index.contains("ceiling.html"),
+                  index.contains("models.html"),
+                  index.contains("watch.html"),
                   index.contains("config.html#models-and-supervisor"),
                   index.contains("http://127.0.0.1:8080/mcp"),
                   index.contains("hosts.html"),

@@ -64,11 +64,11 @@ native supervisor or a test double, supply a different `ProcessGroupLauncher` la
 
 ## Documentation
 
-`./histos test` proves the docs. Each page is a Scala program that asserts under the test run
-and then renders to the site, so a snippet that does not compile or does not hold fails CI. The
-catalog names specular-histos, and the build turns that site service on. A push to `main`
-publishes the site at [earlyeffect.rocks/terret](https://www.earlyeffect.rocks/terret/). Pull
-request CI builds the site and runs those doc tests so a stale or broken page fails review.
+`./histos verify` runs the doc suites with the rest of the tests. Each page is a Scala program
+that asserts under that run and then renders to the site, so a snippet that does not compile or
+does not hold fails CI. The catalog names specular-histos, and the build turns that site service
+on. A pull request builds the site. A push to `main` builds it again and publishes it at
+[earlyeffect.rocks/terret](https://www.earlyeffect.rocks/terret/).
 
 ## Scala.js UI tests
 

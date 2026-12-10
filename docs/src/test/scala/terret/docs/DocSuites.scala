@@ -14,6 +14,9 @@ object HostsSuite extends DocSpecSuite:
 object JobsSuite extends DocSpecSuite:
   def doc = Jobs.doc
 
+object ModelsSuite extends DocSpecSuite:
+  def doc = Models.doc
+
 object WatchSuite extends DocSpecSuite:
   def doc = Watch.doc
 

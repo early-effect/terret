@@ -11,46 +11,68 @@ import zio.test.*
 object Run extends DocSpec:
   def doc = page("Terret")(
     md"""
-Terret gives a coding host a typed way to run work on your machine while you set the limits on
-what that work can do. The host opens a workspace, starts a turn, and follows its progress through
-MCP. Terret runs those jobs through a Grok Build or dsh adapter.
+A **coding host** is the program you talk to: Cursor, Claude Code, Grok, or another client that
+can call tools. **MCP** is the protocol that host uses to call those tools. Terret is the program
+on your machine that receives the calls.
 
-## Typed code mode
+A **session** is one workspace Terret has opened for that host. A **turn** is one prompt inside
+the session, from the moment you send it until it settles. A **harness** is the coding agent that
+does the work. Grok Build is the usual harness. dsh is the other one. An **adapter** is the piece
+of Terret that speaks that harness's protocol. You set the limits. The adapter enforces them.
 
-The host drives jobs with named inputs and results, such as `open`, `run`, and `status`. Terret
-implements those contracts as typed Scala endpoints and exposes native Scala tools such as
-`remove_worktree`. For downstream MCP tools, `find` searches the catalog for granted matches.
-`call` checks the grant again and dispatches to the server and tool the host names. Dispatch is
-deterministic: the caller chooses the target, and server policy governs access.
-Search ranking and downstream results can vary. See [Jobs and code mode](jobs.html#code-mode).
+```mermaid
+flowchart LR
+  host[Host] --> terret[Terret]
+  terret --> adapter[Adapter]
+  adapter --> harness[Harness]
+  harness --> workspace[Workspace]
+```
 
-## Secure local execution
+The path of one turn is short. The host asks Terret to open a workspace. Terret starts a session
+and the harness. The host sends a prompt. That starts a turn. The host follows the turn until it
+settles. A settled turn can take another prompt. Closing the session is separate: the session
+stops accepting work.
 
-- The server's [permission ceiling](ceiling.html) starts at `Closed`: workspace reads only. For
-  Grok ACP shell commands Terret launches, the OS sandbox enforces file and network grants. macOS
-  Seatbelt [denies protected personal folders](security.html#protected-personal-directories) by
-  default, with scoped exceptions for the workspace and configured roots. The Grok process itself
-  runs outside the shell sandbox.
-- A headless HTTP MCP client can wait for its owner to approve a mutating tool call out of band in
-  [/watch](watch.html#mcp-approvals), using an enrolled passkey such as Touch ID on a supported Mac.
-  This requires a configured watch listener, a compatible passkey origin, and
-  `terret.passkey.mcpStepUp = true` (default `false`). Watch steering, additional passkey enrollment,
-  and mutating HTTP job routes require a fresh assertion independently of that flag.
-  See [Security](security.html#mcp-passkey-step-up).
-- Terret runs granted [GitHub jobs](security.html#github-credentials) with the service token outside the
-  session sandbox. GitHub read and write grants are separate and both are off by default.
+```json
+{"workspace":"/work/app","allow":["ReadWorkspace"]}
+```
 
-## Sessions and models
+That is an `open`. The next call is a `run` with the session id `open` returned and the prompt
+text. [Jobs](jobs.html) shows both calls. [Attach](attach.html) is how the host reaches Terret.
 
-`open` can create a [managed Git worktree](jobs.html#worktree) for the session, and
-`remove_worktree` removes the checkout while keeping the branch. Hosts can follow
-[session events](events.html), and compatible MCP Apps hosts can also display a
-[read-only session card](watch.html#session-card) with live state.
+## What you can limit
 
-Grok is the default harness: command `grok`, transport `AcpStdio`, approval `Ask`. For local
-Grok launches, `open` can select a configured model, including a model at a local endpoint or a
-Bedrock provider set up with an SSO credential helper. See [Models](config.html#models-and-supervisor).
-Set `terret.harness = dsh` to select the dsh adapter.
+The server's [ceiling](ceiling.html) is the cap on a session. With nothing else set, the cap is
+workspace reads only. For shell commands Terret itself launches, the operating system enforces
+the file and network grants. On a Mac, Seatbelt is that operating-system sandbox. It denies
+protected personal folders such as Desktop and Documents unless a grant covers them. The Grok
+process itself runs outside that sandbox.
+
+A **step-up** is an extra approval for one mutating call. With a [watch](watch.html) page
+configured, a headless host can wait while you approve that call in the browser with a passkey
+(Touch ID on a supported Mac, or another enrolled key). The switch is
+`terret.passkey.mcpStepUp`, and it defaults to off. Steering from the watch page, enrolling
+another passkey, and mutating HTTP job routes ask for a fresh assertion whether or not that
+switch is on. [Security](security.html#mcp-passkey-step-up) is the contract.
+
+GitHub read and write are separate grants and both start off. Terret runs the GitHub jobs it
+grants with the service token, outside the session sandbox.
+[Security](security.html#github-credentials) covers that.
+
+## Sessions and aliases
+
+`open` can create a [managed Git checkout](jobs.html#worktree) for the session.
+`remove_worktree` removes the checkout and keeps the branch. Hosts can follow
+[session events](events.html). A host that supports MCP Apps can also show a
+[read-only session card](watch.html#session-card).
+
+An **alias** is a name for an upstream model. [Models](models.html) is the three picker names,
+where the secret lives, and the only auth cases a save or a registration can be.
+
+Grok is the default harness: command `grok`, transport `AcpStdio`, approval `Ask`. **ACP** is
+Grok's agent protocol. For a local Grok launch, `open` can select a model from your Grok config,
+including a model on this machine or a Bedrock model that logs in through a helper command.
+See [Models](config.html#models-and-supervisor). Set `terret.harness = dsh` for the dsh adapter.
 
 Terret is named for the ring a rein passes through: a guide between the host and the harness.
 

@@ -4,7 +4,7 @@ import terret.Terret
 import terret.config.TerretConfig
 import terret.error.TerretError
 import terret.event.{Event, TurnOutcome}
-import terret.harness.{HarnessFailure, ProtocolFault, RpcRejection, SavedContinuation}
+import terret.harness.{HarnessFailure, SavedContinuation}
 import terret.hooks.Hooks
 import terret.permission.{PermissionPolicy, SessionTools}
 import terret.prompt.Prompt
@@ -43,7 +43,7 @@ object ResumeSpawnSpec extends ZIOSpecDefault:
           after    <- terret.page(session.id, before.cursor)
           _        <- terret.shutdown
           all      <- fixture.calls.get
-          gone     <- ZIO.attemptBlocking(all.forall(call => !Files.exists(call.home))).orDie
+          stayed   <- ZIO.attemptBlocking(all.forall(call => Files.exists(call.home))).orDie
         yield assertTrue(
           initial == Chunk(Event.Assistant("memory from first turn"), Event.TurnFinished(TurnOutcome.Completed)),
           replayed == initial,
@@ -52,8 +52,8 @@ object ResumeSpawnSpec extends ZIOSpecDefault:
           after.events.map(_.event) == next,
           first.size == 1,
           second.size == 2,
-          all.map(_.home).distinct.size == 3,
-          gone,
+          all.map(_.home).distinct.size == 1,
+          stayed,
         )
       }
     } @@ TestAspect.withLiveClock @@ TestAspect.timeout(15.seconds),
@@ -127,10 +127,8 @@ object ResumeSpawnSpec extends ZIOSpecDefault:
         )
       }
     } @@ TestAspect.withLiveClock @@ TestAspect.timeout(15.seconds),
-    test("a delivered prompt cancelled before persistence reports the rejected load and keeps its transcript") {
+    test("a delivered prompt cancelled before persistence refuses resume without spawning and keeps its transcript") {
       ZIO.scoped {
-        val rejected =
-          HarnessFailure.Protocol(ProtocolFault.RestoreRejected(RpcRejection.bounded(-32603, "Path not found")))
         for
           fixture <- setup
           terret  <- server(fixture, GrokTransport.AcpStdio)
@@ -141,20 +139,19 @@ object ResumeSpawnSpec extends ZIOSpecDefault:
           before  <- terret.page(session.id, None)
           opened  <- terret.open(fixture.workspace, resume = Some(session.id.value))
           failed  <- terret.run(session.id, Prompt("continue")).runCollect.either
+          again   <- terret.run(session.id, Prompt("continue")).runCollect.either
           after   <- terret.page(session.id, None)
           seen    <- fixture.calls.get
           stores  <- historyDirectories(fixture)
-          absent  <- ZIO
-            .attemptBlocking(!stores.stream().anyMatch(path => Files.exists(path.resolve("%2Ffixture"))))
-            .orDie
         yield assertTrue(
           ready.nonEmpty,
           before.events.map(_.event).contains(Event.TurnFinished(TurnOutcome.Cancelled)),
           opened.id == session.id,
-          failed == Left(TerretError.Harness(rejected)),
+          failed == Left(TerretError.Harness(HarnessFailure.BadResume)),
+          again == Left(TerretError.Harness(HarnessFailure.BadResume)),
           after.events.take(before.events.size) == before.events,
-          seen.size == 2,
-          absent,
+          seen.size == 1,
+          stores.isEmpty,
         )
       }
     } @@ TestAspect.withLiveClock @@ TestAspect.timeout(15.seconds),
@@ -184,7 +181,7 @@ object ResumeSpawnSpec extends ZIOSpecDefault:
         )
       }
     } @@ TestAspect.withLiveClock @@ TestAspect.timeout(15.seconds),
-    test("shutdown kills a CLI child parked in stdout and removes its isolated home") {
+    test("shutdown kills a CLI child parked in stdout and leaves its history directory") {
       ZIO.scoped {
         for
           fixture <- setup
@@ -203,8 +200,8 @@ object ResumeSpawnSpec extends ZIOSpecDefault:
           ready   <- terret.follow(session.id, None).map(_.event).collect { case plan: Event.Plan => plan }.runHead
           _       <- terret.shutdown
           seen    <- fixture.calls.get
-          gone    <- ZIO.attemptBlocking(seen.forall(call => !Files.exists(call.home))).orDie
-        yield assertTrue(ready.nonEmpty, seen.length == 1, gone)
+          stayed  <- ZIO.attemptBlocking(seen.forall(call => Files.exists(call.home))).orDie
+        yield assertTrue(ready.nonEmpty, seen.length == 1, stayed)
       }
     } @@ TestAspect.withLiveClock @@ TestAspect.timeout(10.seconds),
     test("legacy rows are rejected before launching either local transport") {
@@ -303,7 +300,7 @@ object ResumeSpawnSpec extends ZIOSpecDefault:
           }
           (id, created) = first
           before  <- fixture.calls.get
-          oldGone <- ZIO.attemptBlocking(before.forall(call => !Files.exists(call.home))).orDie
+          oldKept <- ZIO.attemptBlocking(before.forall(call => Files.exists(call.home))).orDie
           second  <- ZIO.scoped {
             for
               terret   <- server(fixture, transport)
@@ -328,11 +325,12 @@ object ResumeSpawnSpec extends ZIOSpecDefault:
               fixture.state
                 .resolve("grok-history")
                 .resolve(token.toString)
+                .resolve("sessions")
                 .resolve("%2Ffixture")
                 .resolve(remote.session.value)
             }
             (
-              after.forall(call => !Files.exists(call.home)),
+              after.forall(call => Files.exists(call.home)),
               stores.exists { store =>
                 Files.isRegularFile(store.resolve("summary.json")) &&
                 Files.readString(store.resolve("updates.jsonl")).contains("memory from first turn")
@@ -341,16 +339,16 @@ object ResumeSpawnSpec extends ZIOSpecDefault:
               Files.readString(fixture.source),
             )
           }.orDie
-          (newGone, diskPresent, old, source) = proof
+          (kept, diskPresent, old, source) = proof
         yield assertTrue(
           id == selected,
           id.value != remote.session.value,
           row.exists(_.tools == SessionTools.refused),
           created.contains(Event.TurnFinished(TurnOutcome.Completed)),
           resumed == Chunk(Event.Assistant("memory from first turn"), Event.TurnFinished(TurnOutcome.Completed)),
-          oldGone && newGone && diskPresent,
+          oldKept && kept && diskPresent,
           before.length == 1 && attached == before && after.length == 2,
-          after.map(_.home).distinct.length == 2,
+          after.map(_.home).distinct.length == 1,
           after.forall(call => !call.args.contains("--resume") && call.args.exists(_.contains("search_tool"))),
           old == "untouched",
           source == original,
@@ -417,9 +415,10 @@ object ResumeSpawnSpec extends ZIOSpecDefault:
     )
     val disk            = GrokHome.live(fixture.source, fixture.state)
     val homes: GrokHome = new:
-      def reserve                = disk.reserve
-      def backing(history: UUID) = disk.backing(history)
-      def open(history: UUID)    = ZIO.addFinalizer(fixture.released.offer(())) *> disk.open(history)
+      def reserve                                          = disk.reserve
+      def resumable(history: UUID, session: GrokSessionId) = disk.resumable(history, session)
+      def remove(history: UUID)                            = disk.remove(history)
+      def open(history: UUID) = ZIO.addFinalizer(fixture.released.offer(())) *> disk.open(history)
     for
       config   <- ZIO.fromEither(GrokConfig.make(fixture.agent.toString, transport, GrokApproval.Ask, None, timeout))
       index    <- SessionIndex.file(fixture.index)
@@ -457,7 +456,7 @@ object ResumeSpawnSpec extends ZIOSpecDefault:
        |    *'"method":"session/load"'*)
        |      printf '%s\n' '{"jsonrpc":"2.0","id":2,"error":{"code":-32603,"message":"Path not found"}}' ;;
        |    *'"method":"session/prompt"'*"$id"*)
-       |      /usr/bin/grep -q "$id" "$GROK_HOME/../sessions.json"
+       |      /usr/bin/grep -q "$id" "$GROK_HOME/../../sessions.json"
        |      printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"checkpointed before prompt"}}}}'
        |      printf '%s\n' '{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}' ;;
        |  esac
@@ -468,8 +467,8 @@ object ResumeSpawnSpec extends ZIOSpecDefault:
     """|#!/bin/sh
        |set -eu
        |test -z "${GROK_CONFIG_PATH-}"
-       |test -L "$GROK_HOME/sessions"
        |test -f "$GROK_HOME/config.toml"
+       |if [ -L "$GROK_HOME/sessions" ]; then exit 93; fi
        |/usr/bin/grep -q '^\[models\]' "$GROK_HOME/config.toml"
        |if /usr/bin/grep -q 'mcp_servers' "$GROK_HOME/config.toml"; then exit 91; fi
        |

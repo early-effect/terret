@@ -1428,6 +1428,8 @@ object ProcessSpec extends ZIOSpecDefault:
   ) extends Harness:
     export memory.{capabilities, key}
 
+    def release(ref: ContinuationRef): UIO[Unit] = memory.release(ref)
+
     def open(id: SessionId, request: SessionRequest): ZIO[Scope, HarnessFailure, HarnessSession] =
       memory.open(id, request).tap(_ => ZIO.addFinalizer(releaseSession))
 

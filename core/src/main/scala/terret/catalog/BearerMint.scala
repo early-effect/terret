@@ -78,10 +78,10 @@ object BearerMint:
       }
 
     private def run(provider: AuthProvider, refresh: Boolean): IO[MintFault, (Secret, Long)] =
-      command.run(provider, refresh).timeoutFail(MintFault.TimedOut)(provider.timeoutSecs.seconds)
+      command.run(provider, refresh).timeoutFail(MintFault.TimedOut)(provider.timeoutSecs.value.seconds)
 
-    private def cacheUntil(now: Instant, expiresIn: Long, cap: Option[Long]): Instant =
-      val life = cap.fold(expiresIn)(math.min(expiresIn, _))
+    private def cacheUntil(now: Instant, expiresIn: Long, cap: Option[TokenTtl]): Instant =
+      val life = cap.fold(expiresIn)(ttl => math.min(expiresIn, ttl.value))
       val kept = life - MarginSeconds
       if kept <= 0 then now else now.plusSeconds(kept)
   end Live

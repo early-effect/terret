@@ -19,16 +19,14 @@ final case class AliasRow(
     strategy: StrategyName,
 )
 
-/** What an editor may show. `keySaved` is true only when `auth` is a secret and that secret exists. */
+/** What an editor may show. A saved key exists only on a secret. */
 final case class RedactedAlias(
     alias: Alias,
     provider: Provider,
     upstream: UpstreamModel,
-    auth: ThinkerAuth,
-    keySaved: Boolean,
+    auth: ShownAuth,
     worker: Worker,
     strategy: StrategyName,
-    names: Chunk[String],
 )
 
 enum Resolution:
@@ -162,13 +160,11 @@ object AliasCatalog:
       lock.withPermit(loadModels.map(_.providers.get(name)))
 
     def upsertProvider(provider: AuthProvider): IO[CatalogFault, Unit] =
-      if !AuthProvider.accept(provider) then ZIO.fail(CatalogFault.Rejected)
-      else
-        lock.withPermit {
-          loadModels.flatMap { current =>
-            commitModels(current.copy(providers = current.providers.updated(provider.name, provider)))
-          }
+      lock.withPermit {
+        loadModels.flatMap { current =>
+          commitModels(current.copy(providers = current.providers.updated(provider.name, provider)))
         }
+      }
 
     def deleteProvider(name: AuthProviderName): IO[CatalogFault, Unit] =
       lock.withPermit {
@@ -203,11 +199,9 @@ object AliasCatalog:
         row.alias,
         row.provider,
         row.upstream,
-        row.auth,
-        saved,
+        ShownAuth.from(row.auth, saved),
         row.worker,
         row.strategy,
-        Route.names(row.alias),
       )
 
     private def loadModels: IO[CatalogFault, Document] =
@@ -253,7 +247,7 @@ object AliasCatalog:
     def delete(alias: Alias): IO[CatalogFault, Unit]                                 = ZIO.unit
     def readProvider(name: AuthProviderName): IO[CatalogFault, Option[AuthProvider]] = ZIO.succeed(None)
     def upsertProvider(provider: AuthProvider): IO[CatalogFault, Unit]               =
-      if AuthProvider.accept(provider) then ZIO.fail(CatalogFault.Unwritable) else ZIO.fail(CatalogFault.Rejected)
+      ZIO.fail(CatalogFault.Unwritable)
     def deleteProvider(name: AuthProviderName): IO[CatalogFault, Unit]                = ZIO.unit
     def readCredential(name: CredentialName): IO[CatalogFault, Option[Secret]]        = ZIO.succeed(None)
     def writeCredential(name: CredentialName, secret: Secret): IO[CatalogFault, Unit] =
@@ -297,9 +291,8 @@ object AliasCatalog:
     for
       name    <- AuthProviderName.from(wire.name).toOption
       command <- HelperCommand.from(wire.command).toOption
-      timeout  = wire.timeoutSecs.getOrElse(AuthProvider.DefaultTimeoutSecs)
-      provider = AuthProvider(name, command, wire.args, wire.tokenTtlSecs, timeout)
-      if AuthProvider.accept(provider)
+      timeout = wire.timeoutSecs.getOrElse(AuthProvider.DefaultTimeoutSecs.value)
+      provider <- AuthProvider.from(name, command, wire.args, wire.tokenTtlSecs, timeout).toOption
     yield provider
 
   private def rowFrom(wire: WireAlias): Option[AliasRow] =
@@ -345,9 +338,9 @@ object AliasCatalog:
     WireProvider(
       provider.name.value,
       provider.command.value,
-      provider.args,
-      provider.tokenTtlSecs,
-      Some(provider.timeoutSecs),
+      provider.args.map(_.value),
+      provider.tokenTtlSecs.map(_.value),
+      Some(provider.timeoutSecs.value),
     )
 
   private def wireOf(row: AliasRow): WireAlias =

@@ -3,6 +3,8 @@ package terret.catalog
 import scala.annotation.publicInBinary
 import scala.quoted.*
 
+import zio.json.JsonCodec
+
 /** An environment variable an alias reads at request time. The value is not stored. */
 opaque type EnvName = String
 
@@ -15,6 +17,8 @@ object EnvName:
     else Left(EnvReject.Illegal)
 
   extension (name: EnvName) def value: String = name
+
+  given JsonCodec[EnvName] = textJson(raw => EnvName.from(raw).left.map(_.message), _.value)
 
   @publicInBinary private[terret] def trusted(raw: String): EnvName = raw
 
