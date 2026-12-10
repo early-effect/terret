@@ -25,6 +25,8 @@ Set an [HTTP key](https://www.earlyeffect.rocks/terret/config.html#key), then ru
 ./histos run app
 ```
 
+That process listens on `http://127.0.0.1:8080/mcp`. When the watch listener starts, it prints the page URL, by default `http://127.0.0.1:8081/watch`. The Models view there lists the Bedrock models one SSO role can invoke, and Sign in refreshes that role's session. Set `terret.cloudflare.command`, `terret.cloudflare.config`, and `terret.cloudflare.name` together and the same process starts cloudflared. A missing field fails startup.
+
 Point the host at `http://127.0.0.1:8080/mcp` and send the key in the `x-terret-key` header. The [hosts page](https://www.earlyeffect.rocks/terret/hosts.html) has the Cursor, Claude Code, Grok Build, and Grok Bot snippets. Terret reads `~/.config/terret/terret.conf` at startup.
 
 Histos uses solve mode for this checkout. It resolves floating `-SNAPSHOT` dependencies from Sonatype's Maven snapshots repository, so a fresh build can pick up newer artifacts without a source change.

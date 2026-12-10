@@ -66,8 +66,10 @@ grants with the service token, outside the session sandbox.
 [session events](events.html). A host that supports MCP Apps can also show a
 [read-only session card](watch.html#session-card).
 
-An **alias** is a name for an upstream model. [Models](models.html) is the three picker names,
-where the secret lives, and the only auth cases a save or a registration can be.
+An **alias** is a name for an upstream model. Point an OpenAI client at
+`http://127.0.0.1:8080/v1` and send the configured key as `Authorization: Bearer`. The model is
+a picker name. [Models](models.html#the-model-router) is that router, where the secret lives,
+and the only auth cases a save or a registration can be.
 
 Grok is the default harness: command `grok`, transport `AcpStdio`, approval `Ask`. **ACP** is
 Grok's agent protocol. For a local Grok launch, `open` can select a model from your Grok config,
@@ -79,6 +81,11 @@ Terret is named for the ring a rein passes through: a guide between the host and
 ## Quick start
 
 Set an [HTTP key source](config.html#key), then run `./histos run app` from this repository.
+That process listens on `http://127.0.0.1:8080/mcp`. When the watch listener starts, it prints
+`http://127.0.0.1:<port>/watch` (port 8081 unless `watch.port` says otherwise). The Models view
+lists the Bedrock models one SSO role can invoke, and Sign in refreshes that role's session.
+Set `terret.cloudflare.command`, `terret.cloudflare.config`, and `terret.cloudflare.name` together
+and the same process starts cloudflared. Leave all three unset and no tunnel starts.
 Point the host at `http://127.0.0.1:8080/mcp` with the `x-terret-key` header.
 [Attach](attach.html) explains how to connect, including the `stdio` listen mode.
 [Hosts](hosts.html) is the file or command for Cursor, Claude Code, Grok Build, and Grok Bot.

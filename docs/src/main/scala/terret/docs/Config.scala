@@ -67,15 +67,10 @@ variable of the start script. `key.service` and `key.account` name the keychain 
 stay denied: `mcp`, `network`, and `gh` are empty unless the file or the environment sets them.
 `policy` defaults to `Closed`.
 
-After a change, from a shell that is not a child of the job:
-
-```sh
-launchctl kickstart -k gui/$$(id -u)/rocks.earlyeffect.terret
-```
-
-That is the restart. The new process reads the file. A session under the job dies with it, so that
-session uses `scripts/terret-restart`, which detaches first. `./histos run app -- restart` is the
-in-process supervisor. With `supervisor` left at `none` it does not call launchd.
+After a change, stop `./histos run app` and start it again. The new process reads the file and,
+when the watch listener binds, prints `http://127.0.0.1:8081/watch` unless `watch.port` is set.
+`./histos run app -- restart` is the in-process supervisor. With `supervisor` left at `none` it
+does not call launchd.
 
 ```hocon
 terret {
@@ -266,10 +261,11 @@ There is one key. Set one source, not both.
 | `key.account` | `TERRET_KEY_ACCOUNT` | Login keychain account name, used with `key.service`. |
 
 HTTP, including the local listener, refuses `/mcp` unless `x-terret-key` matches that key. The
-same match is the event subscriber's principal: `key:` plus the first 8 hex characters of the
-SHA-256. A missing source on HTTP logs the error and exits non-zero. Stdio trusts the owner of
-the pipe. `events/subscribe` on that pipe stays forbidden. The key is not logged. `TERRET_KEY` in
-the process environment is not a source.
+same key is `Authorization: Bearer` on `/v1`. [Models](models.html#the-model-router) is that
+router. The same match is the event subscriber's principal: `key:` plus the first 8 hex characters
+of the SHA-256. A missing source on HTTP logs the error and exits non-zero. Stdio trusts the owner
+of the pipe and does not serve `/v1`. `events/subscribe` on that pipe stays forbidden. The key is
+not logged. `TERRET_KEY` in the process environment is not a source.
 """
     ),
     md"""
@@ -304,6 +300,9 @@ Event TTLs have a minimum of one millisecond.
 | `access.audience` | `TERRET_ACCESS_AUDIENCE` | unset | The Access application's audience tag. |
 | `access.owner` | `TERRET_ACCESS_OWNER` | unset | The owner email in the Access JWT, matched case-insensitively. |
 | `access.port` | `TERRET_ACCESS_PORT` | 8081 | Legacy port for Cloudflare Access deployments. `watch.port` takes precedence. |
+| `cloudflare.command` | `TERRET_CLOUDFLARE_COMMAND` | unset | Absolute path of the cloudflared binary. Set `command`, `config`, and `name` together. |
+| `cloudflare.config` | `TERRET_CLOUDFLARE_CONFIG` | unset | Absolute path of the cloudflared config file. |
+| `cloudflare.name` | `TERRET_CLOUDFLARE_NAME` | unset | Tunnel name. One token, no spaces, and not a leading dash. |
 
 Enable any one provider or any combination. With zero providers, Terret does not start a watch
 listener. The local listener (default `127.0.0.1:8080`) never serves `/watch`. On both listeners,

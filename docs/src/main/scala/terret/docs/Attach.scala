@@ -21,7 +21,9 @@ x-terret-key: <the key from terret.conf>
 
 The **key** is a shared secret in that header. HTTP refuses `/mcp` unless the header matches
 the configured key. There is one key. The [Config](config.html) page covers how to set it. A
-missing source on HTTP logs the error and exits non-zero.
+missing source on HTTP logs the error and exits non-zero. The same key is `Authorization: Bearer`
+on `/v1`, the OpenAI model router. [Models](models.html#the-model-router) is that contract.
+`/mcp` does not use the bearer.
 
 Warp's local agent reads `.warp/.mcp.json` in the project or in the home directory. The file names
 that URL. A bind on `0.0.0.0` or `::` is not an address a local client can open. The file uses

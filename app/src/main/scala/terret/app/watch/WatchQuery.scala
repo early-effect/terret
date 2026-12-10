@@ -18,6 +18,11 @@ final case class WatchQuery(
     gone: Set[String],
     open: Set[String],
     row: Option[String],
+    view: WatchView = WatchView.Sessions,
+    source: ModelSource = ModelSource.Xai,
+    region: Option[String] = None,
+    host: Option[String] = None,
+    profile: Option[String] = None,
 )
 
 enum WatchKind:
@@ -47,12 +52,38 @@ enum Layout:
   case Tree
   case Timeline
   case Panel
+  case Tools
 
   def wire: String = this match
     case Layout.Tree     => "tree"
     case Layout.Timeline => "timeline"
     case Layout.Panel    => "panel"
+    case Layout.Tools    => "tools"
 end Layout
+
+/** Which job the watch page is doing. Absent means sessions. */
+enum WatchView:
+  case Sessions
+  case Models
+  case Account
+
+  def wire: String = this match
+    case WatchView.Sessions => "sessions"
+    case WatchView.Models   => "models"
+    case WatchView.Account  => "account"
+end WatchView
+
+/** Where a new alias's models are listed from. */
+enum ModelSource:
+  case Xai
+  case Bedrock
+  case Other
+
+  def wire: String = this match
+    case ModelSource.Xai     => "xai"
+    case ModelSource.Bedrock => "bedrock"
+    case ModelSource.Other   => "other"
+end ModelSource
 
 enum OutputSize:
   case Lines
@@ -123,7 +154,29 @@ object WatchQuery:
             gone     <- ids("gone", params.get("gone"))
             open     <- ids("open", params.get("open"))
             row      <- optional("row", params.get("row"))
-          yield WatchQuery(kinds, tool, status, q, layout, output, inactive, keys, gone, open, row)
+            view     <- named("view", params.get("view"), WatchView.values, _.wire, WatchView.Sessions)
+            source   <- named("source", params.get("source"), ModelSource.values, _.wire, ModelSource.Xai)
+            region   <- regionOf(params.get("region"))
+            host     <- optional("host", params.get("host"))
+            profile  <- profileOf(params.get("profile"))
+          yield WatchQuery(
+            kinds,
+            tool,
+            status,
+            q,
+            layout,
+            output,
+            inactive,
+            keys,
+            gone,
+            open,
+            row,
+            view,
+            source,
+            region,
+            host,
+            profile,
+          )
         }
       }
 
@@ -140,6 +193,11 @@ object WatchQuery:
       differ("gone", query.gone.nonEmpty, query.gone.toList.sorted.mkString(",")),
       differ("open", query.open.nonEmpty, query.open.toList.sorted.mkString(",")),
       query.row.map(value => pair("row", value)),
+      differ("view", query.view != WatchView.Sessions, query.view.wire),
+      differ("source", query.source != ModelSource.Xai, query.source.wire),
+      query.region.map(value => pair("region", value)),
+      query.host.map(value => pair("host", value)),
+      query.profile.map(value => pair("profile", value)),
     ).flatten
     parts.mkString("&")
 
@@ -189,6 +247,11 @@ object WatchQuery:
     "gone"     -> 1024,
     "open"     -> 1024,
     "row"      -> 128,
+    "view"     -> 16,
+    "source"   -> 16,
+    "region"   -> 32,
+    "host"     -> 256,
+    "profile"  -> 128,
     "after"    -> 32,
     "datastar" -> 2048,
   )
@@ -223,6 +286,18 @@ object WatchQuery:
               case None       => Left(WatchQueryError.Bad("kinds"))
           }
         }
+
+  private def regionOf(raw: Option[String]): Either[WatchQueryError, Option[String]] =
+    raw.map(_.trim).filter(_.nonEmpty) match
+      case None                                          => Right(None)
+      case Some(value) if BedrockGrant.realRegion(value) => Right(Some(value))
+      case Some(_)                                       => Left(WatchQueryError.Bad("region"))
+
+  private def profileOf(raw: Option[String]): Either[WatchQueryError, Option[String]] =
+    raw.map(_.trim).filter(_.nonEmpty) match
+      case None                                             => Right(None)
+      case Some(value) if BedrockGrant.token(value).isRight => Right(Some(value))
+      case Some(_)                                          => Left(WatchQueryError.Bad("profile"))
 
   private def optional(field: String, raw: Option[String]): Either[WatchQueryError, Option[String]] =
     raw.map(_.trim).filter(_.nonEmpty) match

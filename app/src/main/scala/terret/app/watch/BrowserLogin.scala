@@ -19,6 +19,8 @@ private[app] final class BrowserLogin(
 
   def hsts: Boolean = origin.secure
 
+  def site: String = origin.value
+
   def atOriginHost(request: Request): Boolean =
     request.headers.getAll("Host").toList match
       case host :: Nil => host.equalsIgnoreCase(origin.authority)

@@ -1,6 +1,6 @@
 # Terret
 
-Do not run `terret restart`, `terret-off`, `terret-on`, `scripts/terret-restart` (except `--self-check`), or `launchctl bootout` / `kickstart` / `kill` against the live launchd jobs (`rocks.earlyeffect.terret` and `rocks.earlyeffect.terret-tunnel`). This session is served by that process. Restart is tested through stubs and `scripts/terret-restart --self-check`.
+Serve with `./histos run app`. That process prints the watch URL. The launchd jobs `rocks.earlyeffect.terret` and `rocks.earlyeffect.terret-tunnel` are retired: do not bootstrap them, and do not run `terret restart`, `terret-off`, `terret-on`, or `scripts/terret-restart` (except `--self-check`). Restart is tested through stubs and `scripts/terret-restart --self-check`.
 
 Run only the tests a change touches.
 

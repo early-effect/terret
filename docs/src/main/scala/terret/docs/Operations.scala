@@ -10,7 +10,12 @@ object Operations extends DocSpec:
   def doc = page("Operations")(
     md"""
 `terret.app.Main` listens on HTTP by default. From this repository, `./histos run app` starts it
-on `http://127.0.0.1:8080/mcp`.
+on `http://127.0.0.1:8080/mcp` and prints `http://127.0.0.1:<port>/watch` when the watch listener
+binds. Stop that process and run the command again to pick up a config change. When
+`terret.cloudflare` names `command`, `config`, and `name`, that same process starts
+`cloudflared --config <file> tunnel run <name>` and inherits its output. A missing field fails
+startup. If cloudflared exits, the server exits. There is no restart loop and no log file inside
+the process. The launchd jobs are not the start path.
 
 `./histos run app -- restart` stops the supervised process, waits until it has exited and the
 port is free, starts it, and returns when the new server is listening. That command stays in the
@@ -102,9 +107,9 @@ for a repository-wide check. Keep commands in the foreground and judge their exi
       md"""
 Choose one provider or combine them. Terret starts the watch listener on loopback when any
 provider is enabled. `TERRET_WATCH_PORT` selects its port (default 8081). For HTTPS, terminate TLS
-at a reverse proxy that preserves the browser `Host` and forwards to that port. When using
-Cloudflare Access, point cloudflared at the watch port and configure the Access application for
-its public hostname. If the Access policy gates the whole hostname, visitors must clear that
+at a reverse proxy that preserves the browser `Host` and forwards to that port. When
+`terret.cloudflare` is set, `./histos run app` starts cloudflared beside that listener. Configure
+the Access application for its public hostname. If the Access policy gates the whole hostname, visitors must clear that
 policy before they can reach any sign-in option there. To offer independent login methods,
 use an ingress that lets those requests reach Terret.
 

@@ -29,23 +29,19 @@ object WatchForm:
     yield OpenRequest(workspace, model, allow, tools)
 
   private def allowOf(form: Form): Either[SteerError, Ceiling] =
-    form.get("allow").map(_.trim).filter(_.nonEmpty) match
-      case None                                 => Right(Ceiling.closed)
-      case Some(raw) if raw.length > AllowLimit => Left(SteerError.BadAllow("allow"))
-      case Some(raw)                            =>
-        raw
-          .split(",", -1)
-          .toList
-          .map(_.trim)
-          .filter(_.nonEmpty)
-          .foldLeft[Either[SteerError, Set[Permission]]](Right(Set.empty)) { (acc, name) =>
-            acc.flatMap { kept =>
-              Permission.values.find(_.productPrefix == name) match
-                case Some(permission) => Right(kept + permission)
-                case None             => Left(SteerError.BadAllow(name))
-            }
+    val names = form.getAll("allow").flatMap(_.split(",", -1)).map(_.trim).filter(_.nonEmpty)
+    if names.isEmpty then Right(Ceiling.closed)
+    else if names.map(_.length).sum > AllowLimit then Left(SteerError.BadAllow("allow"))
+    else
+      names
+        .foldLeft[Either[SteerError, Set[Permission]]](Right(Set.empty)) { (acc, name) =>
+          acc.flatMap { kept =>
+            Permission.values.find(_.productPrefix == name) match
+              case Some(permission) => Right(kept + permission)
+              case None             => Left(SteerError.BadAllow(name))
           }
-          .map(Ceiling(_))
+        }
+        .map(Ceiling(_))
 
   private def toolsOf(form: Form): Either[SteerError, SessionTools] =
     val raw = form.get("mcp").map(_.trim).getOrElse("")

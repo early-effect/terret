@@ -103,6 +103,26 @@ object Client extends ZIOAppDefault:
   def pickerHref(raw: String): Option[String] =
     Option.when(raw.startsWith("/watch"))(raw).filter(Approval.destination(_, "https://watch.invalid/").nonEmpty)
 
+  /** A suggestion stays visible when it contains what was typed. An empty field shows the whole list. */
+  def keepSuggestion(typed: String, suggestion: String): Boolean =
+    val needle = typed.trim.toLowerCase
+    needle.isEmpty || suggestion.toLowerCase.contains(needle)
+
+  /** Anthropic Messages ids stay in the list. The catalog cannot store that route, so Save is not offered. */
+  def aliasable(id: String): Boolean =
+    val text = id.trim
+    text.nonEmpty && !text.startsWith("us.anthropic.") && !text.startsWith("anthropic.") &&
+    !text.startsWith("eu.anthropic.") && !text.startsWith("global.anthropic.")
+
+  /** `current` with one query key set, or removed when `raw` is empty. The path is unchanged. */
+  def queryHref(current: String, key: String, raw: String): Option[String] =
+    Option.when(URL.canParse(current)) {
+      val url   = new URL(current)
+      val value = raw.trim
+      if value.nonEmpty then url.searchParams.set(key, value) else url.searchParams.delete(key)
+      url.href
+    }
+
   /** `current` with `q` set, or removed when `raw` is empty. The path is unchanged. */
   def searchHref(current: String, raw: String): Option[String] =
     Option.when(URL.canParse(current)) {
@@ -256,6 +276,25 @@ object Client extends ZIOAppDefault:
                 source => connect(source, "#mcp-approvals")
               }
               // Scroll does not bubble, and #feed stays the node the patch replaces.
+              listen(document, "focusin") { event =>
+                event.target match
+                  case Some(input: HTMLInputElement) if input.getAttribute("data-combo-input").nonEmpty =>
+                    filterCombo(input)
+                  case _ => ()
+              }
+              listen(document, "input") { event =>
+                event.target match
+                  case Some(input: HTMLInputElement) if input.getAttribute("data-combo-input").nonEmpty =>
+                    filterCombo(input)
+                    if input.getAttribute("data-combo-input").contains("upstream") then
+                      val name = input.value.trim
+                      document.querySelector("[data-control='save-alias']").foreach { button =>
+                        button.textContent = Some(if name.isEmpty then "Save alias" else s"Save $name")
+                        if aliasable(name) || name.isEmpty then button.removeAttribute("hidden")
+                        else button.setAttribute("hidden", "")
+                      }
+                  case _ => ()
+              }
               document.getElementById("feed").foreach { box =>
                 listen(box, "scroll") { _ =>
                   val next = atBottom(box.scrollHeight, box.scrollTop, box.clientHeight)
@@ -359,7 +398,30 @@ object Client extends ZIOAppDefault:
       busy: () => Boolean,
       setBusy: Boolean => Unit,
   )(ev: ascent.ast.AscentEvent): UIO[Unit] =
-    if marked(ev, "data-jump").nonEmpty then
+    if marked(ev, "data-combo-option").nonEmpty then
+      marked(ev, "data-combo-option").foreach { option =>
+        val value = option.textContent.getOrElse("").trim
+        comboOf(option).foreach { combo =>
+          combo.querySelector("[data-combo-input]").foreach {
+            case input: HTMLInputElement =>
+              input.value = value
+              filterCombo(input)
+              input.dispatchEvent(
+                new Event(
+                  "input",
+                  new EventInit:
+                    bubbles = true,
+                )
+              )
+            case _ => ()
+          }
+          combo.getAttribute("data-combo-commit").filter(_.nonEmpty).foreach { key =>
+            queryHref(window.location.href, key, value).foreach(go)
+          }
+        }
+      }
+      ZIO.unit
+    else if marked(ev, "data-jump").nonEmpty then
       document.getElementById("feed").orElse(document.body).foreach { node =>
         node.scrollTop = node.scrollHeight.toDouble
       }
@@ -396,18 +458,19 @@ object Client extends ZIOAppDefault:
       case _ => ()
 
   private def onKey(ev: ascent.ast.AscentEvent): Unit =
-    val focus             = if ev.targetTag.exists(field) then KeyFocus.Field else KeyFocus.Page
-    val (ctrl, meta, alt) = ev.raw match
-      case key: KeyboardEvent => (key.ctrlKey, key.metaKey, key.altKey)
-      case _                  => (false, false, false)
-    val scroller = document.getElementById("feed").orElse(document.body)
-    scroller.foreach { node =>
-      pageKeys match
-        case Some(mode) =>
-          WatchKeys.decide(mode, focus, ev.key.getOrElse(""), ctrl, meta, alt).foreach(perform(_, node))
-        case None =>
-          if focus == KeyFocus.Field && ev.key.contains("Escape") && !ctrl && !meta && !alt then blur()
-    }
+    if !commitCombo(ev) then
+      val focus             = if ev.targetTag.exists(field) then KeyFocus.Field else KeyFocus.Page
+      val (ctrl, meta, alt) = ev.raw match
+        case key: KeyboardEvent => (key.ctrlKey, key.metaKey, key.altKey)
+        case _                  => (false, false, false)
+      val scroller = document.getElementById("feed").orElse(document.body)
+      scroller.foreach { node =>
+        pageKeys match
+          case Some(mode) =>
+            WatchKeys.decide(mode, focus, ev.key.getOrElse(""), ctrl, meta, alt).foreach(perform(_, node))
+          case None =>
+            if focus == KeyFocus.Field && ev.key.contains("Escape") && !ctrl && !meta && !alt then blur()
+      }
 
   private def pageKeys: Option[Keys] =
     val raw =
@@ -498,6 +561,46 @@ object Client extends ZIOAppDefault:
       case KeyAction.Search     => focus("[data-search='q']")
       case KeyAction.Insert     => focus("[data-composer] textarea")
       case KeyAction.Blur       => blur()
+
+  private def commitCombo(ev: ascent.ast.AscentEvent): Boolean =
+    ev.raw match
+      case key: KeyboardEvent if key.key == "Enter" =>
+        key.target match
+          case Some(input: HTMLInputElement) =>
+            val commit = input.closest("[data-combo]").flatMap(_.getAttribute("data-combo-commit")).filter(_.nonEmpty)
+            commit match
+              case Some(name) =>
+                queryHref(window.location.href, name, input.value).foreach(go)
+                key.preventDefault()
+                true
+              case None => false
+          case _ => false
+      case _ => false
+
+  private def filterCombo(input: HTMLInputElement): Unit =
+    comboOf(input).foreach { combo =>
+      val options = combo.querySelectorAll("[data-combo-option]")
+      @tailrec
+      def mark(index: Int, shown: Boolean): Boolean =
+        if index >= options.length then shown
+        else
+          val keep = options.item(index) match
+            case Some(option: Element) =>
+              val matches = keepSuggestion(input.value, option.textContent.getOrElse(""))
+              if matches then option.removeAttribute("hidden") else option.setAttribute("hidden", "")
+              matches
+            case _ => false
+          mark(index + 1, shown || keep)
+      val shown = mark(0, false)
+      combo.querySelector("[data-combo-list]").foreach { list =>
+        if shown then list.removeAttribute("hidden") else list.setAttribute("hidden", "")
+      }
+    }
+
+  private def comboOf(node: Node): Option[Element] =
+    node match
+      case el: Element => el.closest("[data-combo]")
+      case _           => None
 
   private def go(url: String): Unit =
     Approval.destination(url, window.location.href).foreach(window.location.assign)

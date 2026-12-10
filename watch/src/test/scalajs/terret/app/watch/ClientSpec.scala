@@ -32,6 +32,41 @@ object ClientSpec extends ZIOSpecDefault:
         assertTrue(event.defaultPrevented)
       }
     },
+    test("focus opens the combo list and an anthropic id is not saved") {
+      mounted { root =>
+        val combo = el("div")
+        combo.setAttribute("data-combo", "region")
+        val input = document.createElement(HtmlTag.input)
+        input.setAttribute("data-combo-input", "region")
+        val list = el("div")
+        list.setAttribute("data-combo-list", "region")
+        list.setAttribute("hidden", "")
+        val option = document.createElement(HtmlTag.button)
+        option.setAttribute("data-combo-option", "us-west-2")
+        option.textContent = Some("us-west-2")
+        val _ = list.appendChild(option)
+        val _ = combo.appendChild(input)
+        val _ = combo.appendChild(list)
+        val _ = root.appendChild(combo)
+      }.map { _ =>
+        val opened = document.querySelector("[data-combo-input]").exists { field =>
+          val _ = field.dispatchEvent(
+            new Event(
+              "focusin",
+              new EventInit:
+                bubbles = true,
+            )
+          )
+          document.querySelector("[data-combo-list]").exists(list => !list.hasAttribute("hidden"))
+        }
+        assertTrue(
+          opened,
+          Client.aliasable("us.xai.grok-4.7"),
+          !Client.aliasable("us.anthropic.claude"),
+          !Client.aliasable(""),
+        )
+      }
+    },
     test("the pin is the bottom 48 pixels") {
       assertTrue(
         Client.atBottom(scrollHeight = 200, scrollTop = 160, clientHeight = 40),

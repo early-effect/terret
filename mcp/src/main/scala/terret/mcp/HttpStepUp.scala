@@ -41,14 +41,17 @@ object HttpStepUp:
   def watch[R](
       routes: Routes[R, Nothing],
       policy: PasskeyPolicy,
+      loginOrigins: Set[String] = Set.empty,
   ): Routes[R & StepUp.Env, Response] =
+    val origins = policy.origins ++ loginOrigins
     Routes.fromChunk(routes.toChunk.map { route =>
       Route.from(
         route.method,
         route.path,
         (params, request) =>
-          if route.method == Method.GET || route.method == Method.HEAD || catalogEdit(request) then
-            route.run(params, request)
+          if route.method == Method.GET || route.method == Method.HEAD || catalogEdit(request) ||
+            localUi(request, origins)
+          then route.run(params, request)
           else
             for
               prepared <- prepareWatchPost(request)
@@ -57,6 +60,44 @@ object HttpStepUp:
             yield watchResponse(request, result),
       )
     })
+
+  /** Loopback `Host` that is not a login origin and did not come through Cloudflare. The tunnel and a local browser
+    * share the socket, so the bind address is not the signal. `CF-Connecting-IP` means cloudflared forwarded the
+    * request. A duplicate `Host` is not this UI.
+    */
+  def localUi(request: Request, loginOrigins: Set[String]): Boolean =
+    singleHost(request) match
+      case Some(host) if loopback(host) && !forwarded(request) && !loginOrigins.exists(covers(_, host)) => true
+      case _                                                                                            => false
+
+  private def forwarded(request: Request): Boolean =
+    request.headers.getAll("CF-Connecting-IP").exists(_.trim.nonEmpty)
+
+  private def singleHost(request: Request): Option[String] =
+    request.headers.getAll("Host").toList match
+      case host :: Nil if host.trim.nonEmpty => Some(host.trim)
+      case _                                 => None
+
+  private def loopback(host: String): Boolean =
+    val name = hostName(host)
+    name == "127.0.0.1" || name == "localhost" || name == "[::1]"
+
+  private def covers(origin: String, host: String): Boolean =
+    val trimmed = origin.trim
+    val scheme  = trimmed.indexOf("://")
+    if scheme < 0 then false
+    else
+      val rest = trimmed.substring(scheme + 3).takeWhile(ch => ch != '/' && ch != '?' && ch != '#')
+      rest.nonEmpty && rest.equalsIgnoreCase(host)
+
+  private def hostName(host: String): String =
+    val bare = host.toLowerCase
+    if bare.startsWith("[") then
+      val end = bare.indexOf(']')
+      if end < 0 then bare else bare.substring(0, end + 1)
+    else
+      val colon = bare.lastIndexOf(':')
+      if colon < 0 then bare else bare.substring(0, colon)
 
   def prepareWatchPost(request: Request): ZIO[Any, Response, WatchPost] =
     for
@@ -84,6 +125,7 @@ object HttpStepUp:
     request.path.segments.toList match
       case "watch" :: "models" :: Nil             => true
       case "watch" :: "models" :: "delete" :: Nil => true
+      case "watch" :: "models" :: "login" :: Nil  => true
       case _                                      => false
 
   def authorize(name: ToolName, args: Json.Obj, headers: Headers): ZIO[StepUp.Env, Response, Unit] =

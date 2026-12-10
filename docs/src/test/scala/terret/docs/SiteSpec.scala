@@ -37,10 +37,11 @@ object SiteSpec extends ZIOSpecDefault:
                   val operations = Files.readString(dir.resolve("operations.html"))
                   val config     = Files.readString(dir.resolve("config.html"))
                   val watch      = Files.readString(dir.resolve("watch.html"))
-                  (index, jobs, attach, hosts, events, security, operations, config, watch)
+                  val models     = Files.readString(dir.resolve("models.html"))
+                  (index, jobs, attach, hosts, events, security, operations, config, watch, models)
                 }
               }
-              .map { (index, jobs, attach, hosts, events, security, operations, config, watch) =>
+              .map { (index, jobs, attach, hosts, events, security, operations, config, watch, models) =>
                 assertTrue(
                   index.contains("the ring a rein passes through"),
                   index.contains("coding host"),
@@ -48,7 +49,7 @@ object SiteSpec extends ZIOSpecDefault:
                   index.contains("jobs.html"),
                 ) && assertTrue(
                   index.contains("ceiling.html"),
-                  index.contains("models.html"),
+                  index.contains("models.html#the-model-router"),
                   index.contains("watch.html"),
                   index.contains("config.html#models-and-supervisor"),
                   index.contains("http://127.0.0.1:8080/mcp"),
@@ -111,6 +112,11 @@ object SiteSpec extends ZIOSpecDefault:
                   jobs.contains("find"),
                   jobs.contains("call"),
                   attach.contains("x-terret-key"),
+                  attach.contains("/v1"),
+                  models.contains("id=\"the-model-router\""),
+                  models.contains("/v1/chat/completions"),
+                  models.contains("Authorization: Bearer"),
+                  models.contains("model_not_found"),
                   hosts.contains("https://docs.grok.com/build/agents-window/mcp"),
                   hosts.contains("https://code.claude.com/docs/en/mcp"),
                 ) && assertTrue(
@@ -144,7 +150,7 @@ object SiteSpec extends ZIOSpecDefault:
                 ) && assertTrue(
                   config.contains("~/.config/terret/terret.conf"),
                   config.contains("TERRET_CONFIG"),
-                  config.contains("launchctl kickstart"),
+                  config.contains("http://127.0.0.1:8081/watch"),
                   config.contains("floor = \"1 minute\""),
                 ) && assertTrue(
                   config.contains("key.file"),

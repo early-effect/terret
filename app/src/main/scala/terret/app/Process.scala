@@ -54,16 +54,18 @@ object Process:
   def listen(
       config: ProcessConfig,
       gate: MilestoneGate,
+      tunnel: Option[CloudflareRun] = None,
   ): ZIO[Harness & ModelCatalog & Scope & SessionGh, ProcessError, Unit] =
     ZIO.serviceWithZIO[Harness] { harness =>
-      ZIO.serviceWithZIO[SessionGh](github => listen(config, harness, gate, github))
+      ZIO.serviceWithZIO[SessionGh](github => listen(config, harness, gate, github, tunnel))
     }
 
   def listen(
       config: ProcessConfig,
       harness: Harness,
       gate: MilestoneGate,
-      github: SessionGh = SessionGh.inactive,
+      github: SessionGh,
+      tunnel: Option[CloudflareRun],
   ): ZIO[ModelCatalog & Scope, ProcessError, Unit] =
     ZIO.scoped {
       prepared(config, harness, gate, github).flatMap { prepared =>
@@ -71,7 +73,8 @@ object Process:
           case Listen.Stdio =>
             sessionGithub(config, github) *> prepared.app.served.mcp.stdio().mapError(ProcessError.Stdio(_))
           case Listen.Http(host, port) =>
-            sessionGithub(config, github) *> endpoint(prepared.app, config, host, port) *> ZIO.never
+            sessionGithub(config, github) *> endpoint(prepared.app, config, host, port) *>
+              CloudflareRun.watch(tunnel) *> ZIO.never
         withIngress(prepared)(ingress)
       }
     }
@@ -157,23 +160,35 @@ object Process:
           (login, setup) = browser
           auth           = WatchAuth(config.access.nonEmpty, login, csrf, enrollment.policy.origins)
           routes         = HttpStepUp.watch(
-            WatchRoutes.routes(app.terret, streams, steer, csrf, enrollment.state, app.approvals, app.aliases),
+            WatchRoutes.routes(
+              app.terret,
+              streams,
+              steer,
+              csrf,
+              enrollment.state,
+              app.approvals,
+              app.aliases,
+              app.known,
+            ),
             enrollment.policy,
+            login.map(_.site).toSet,
           ) ++ WatchEnrollment.routes(enrollment, csrf)
           watch = decisions.fold(routes)(controls => routes ++ controls.routes(streams, csrf))
         yield (Ingress.tunnel(served, watch, WatchRoutes.assets, key, auth), watchPort, setup)
       }
       local <- bind(Ingress.local(served, key), host, port)
       _     <- ZIO.foreachDiscard(tunnel) { (routes, watchPort, setup) =>
-        bind(routes, AccessConfig.TunnelHost, watchPort) *> ZIO.foreachDiscard(setup) { (origin, code) =>
-          ZIO
-            .consoleWith(
-              _.printLineError(
-                s"Watch first passkey setup: open $origin/watch/login and enter this one-time code: $code"
+        bind(routes, AccessConfig.TunnelHost, watchPort) *>
+          ZIO.consoleWith(_.printLine(s"http://${AccessConfig.TunnelHost}:$watchPort/watch")).ignore *>
+          ZIO.foreachDiscard(setup) { (origin, code) =>
+            ZIO
+              .consoleWith(
+                _.printLineError(
+                  s"Watch first passkey setup: open $origin/watch/login and enter this one-time code: $code"
+                )
               )
-            )
-            .ignore
-        }
+              .ignore
+          }
       }
     yield local
 
@@ -291,7 +306,7 @@ object Process:
           )
         )
         .mapError(ProcessError.Mcp(_))
-    yield Prepared(served, terret, key, approvals, aliases)
+    yield Prepared(served, terret, key, approvals, aliases, catalog)
 
   private def classifier(config: ProcessConfig): ULayer[StepUpClassifier] =
     val settings = config.passkey.mcpStepUp
@@ -410,6 +425,7 @@ object Process:
       key: Option[EventsKey],
       approvals: Option[McpApprovalQueue],
       aliases: AliasCatalog,
+      known: ModelCatalog,
   )
 
   private final case class Running(app: Prepared, env: ZEnvironment[Gate])

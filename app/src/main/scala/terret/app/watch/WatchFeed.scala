@@ -22,6 +22,8 @@ final case class WatchRow(
     text: String,
     at: Instant,
     index: Long,
+    body: String = "",
+    code: Boolean = false,
 )
 
 /** Shapes a journal page into the rows the watch view shows. This bound is the outbound window, not `journal.limit`. */
@@ -56,7 +58,14 @@ object WatchFeed:
             (acc :+ row, memory)
           case other =>
             val (next, notes) = Activity.step(memory, other)
-            val placed        = Activity.place(entry.index, entry.turn, entry.at, notes).map(rowOf(entry.index, _))
+            val placed        = Activity.place(entry.index, entry.turn, entry.at, notes).map { event =>
+              val row = rowOf(entry.index, event)
+              other match
+                case Event.ToolStarted(call) if event.kind == ActivityKind.ToolStarted =>
+                  val shown = ToolBody.of(call.name.value, call.input)
+                  row.copy(body = Redact.text(shown.text), code = shown.code)
+                case _ => row
+            }
             (acc ++ placed, next)
       }
       ._1

@@ -66,9 +66,26 @@ object WatchPage:
       approvals: Option[Chunk[Pending]] = None,
       models: Chunk[ListedModel] = Chunk.empty,
       catalogNote: Option[String] = None,
+      sessionModels: Chunk[String] = Chunk.empty,
+      form: ModelForm = ModelForm.empty,
   ): UIO[String] =
     Html.render(
-      page(rows, selected, feedRows, query, stream, csrf, queue, enrollment, showLogout, approvals, models, catalogNote)
+      page(
+        rows,
+        selected,
+        feedRows,
+        query,
+        stream,
+        csrf,
+        queue,
+        enrollment,
+        showLogout,
+        approvals,
+        models,
+        catalogNote,
+        sessionModels,
+        form,
+      )
     )
 
   private[watch] def approvalsHtml(rows: Chunk[Pending], csrf: String): UIO[String] =
@@ -95,19 +112,24 @@ object WatchPage:
       approvals: Option[Chunk[Pending]],
       models: Chunk[ListedModel],
       catalogNote: Option[String],
+      sessionModels: Chunk[String],
+      form: ModelForm,
   ): UI[Any] =
     val shown    = visible(rows, query)
     val ended    = endedIds(rows)
     val tools    = feedRows.flatMap(_.tool).distinct
     val statuses = feedRows.flatMap(_.status).distinct
-    E.div(
-      A.id("page"),
-      phone(shown, selected, query, tools, statuses, ended),
-      desk(shown, selected, query, tools, statuses, ended),
-      modelsSection(models, catalogNote, query, csrf),
-      composer(selected, query, csrf, queue, enrollment, showLogout, approvals),
-      feed(feedRows, selected, query, stream),
-    )
+    val body     = query.view match
+      case WatchView.Sessions =>
+        fragment(
+          phone(shown, selected, query, tools, statuses, ended),
+          desk(shown, selected, query, tools, statuses, ended),
+          composer(selected, query, csrf, queue, sessionModels),
+          feed(feedRows, selected, query, stream),
+        )
+      case WatchView.Models  => modelsSection(models, catalogNote, query, csrf, form)
+      case WatchView.Account => account(enrollment, csrf, showLogout)
+    E.div(A.id("page"), modeSwitch(selected, query), banner(approvals, csrf), body)
 
   private def phone(
       rows: Chunk[Listed],
@@ -187,7 +209,7 @@ object WatchPage:
     val layouts = E.span(
       data("data-segment", "layout"),
       group(
-        Chunk(Layout.Tree, Layout.Timeline, Layout.Panel).map { layout =>
+        Chunk(Layout.Tree, Layout.Timeline, Layout.Panel, Layout.Tools).map { layout =>
           link(
             selected,
             query.copy(layout = layout),
@@ -259,7 +281,7 @@ object WatchPage:
       A.placeholder("Search"),
     )
     val view =
-      if compact then group(Seq(thinking, inactive, clear, keys))
+      if compact then group(Seq(layouts, thinking, inactive, clear, keys))
       else group(Seq(layouts, sizes, thinking, inactive, clear, keys))
     fragment(E.div(data("data-controls", "view"), view), search)
 
@@ -328,7 +350,8 @@ object WatchPage:
       stream: Option[String],
   ): UI[Any] =
     val placed =
-      if rows.isEmpty && query.layout != Layout.Panel then
+      if query.layout == Layout.Tools then toolView(rows, selected)
+      else if rows.isEmpty && query.layout != Layout.Panel then
         E.p(
           data("data-empty", "feed"),
           if selected.isEmpty then "No session selected." else "Nothing in this view.",
@@ -338,6 +361,7 @@ object WatchPage:
           case Layout.Tree     => tree(rows, selected, query)
           case Layout.Timeline => group(rows.map(one(_, selected, query, UI.Empty)))
           case Layout.Panel    => panel(rows, selected, query)
+          case Layout.Tools    => toolView(rows, selected)
     val marks =
       List(
         data("data-feed", query.layout.wire),
@@ -400,30 +424,10 @@ object WatchPage:
       query: WatchQuery,
       csrf: String,
       queue: Chunk[Queued],
-      enrollment: EnrollmentState,
-      showLogout: Boolean,
-      approvals: Option[Chunk[Pending]],
+      sessionModels: Chunk[String],
   ): UI[Any] =
     E.div(
       data("data-composer", "live"),
-      approvals.fold(UI.Empty) { pending =>
-        E.section(
-          data("data-approval-stream", "/watch/mcp/approvals/events"),
-          Aria.ariaLabel("MCP approvals"),
-          approvalList(pending, csrf),
-          E.p(data("data-watch-mcp-error", ""), Aria.role("alert")),
-        )
-      },
-      passkeys(enrollment, csrf),
-      if showLogout then
-        E.form(
-          A.method("post"),
-          A.action("/watch/logout"),
-          data("data-watch-auth-form", ""),
-          E.input(A.`type`("hidden"), A.name("csrf"), A.value(csrf)),
-          E.button(A.`type`("submit"), "Sign out"),
-        )
-      else UI.Empty,
       selected.fold(UI.Empty) { id =>
         E.div(
           data("data-steer", "turn"),
@@ -457,7 +461,60 @@ object WatchPage:
           queueOf(id, query, csrf, queue),
         )
       },
-      openForm(selected, query, csrf),
+      openForm(selected, query, csrf, sessionModels),
+    )
+
+  private def banner(approvals: Option[Chunk[Pending]], csrf: String): UI[Any] =
+    approvals.fold(UI.Empty) { pending =>
+      E.section(
+        data("data-approval-banner", ""),
+        data("data-approval-stream", "/watch/mcp/approvals/events"),
+        Aria.ariaLabel("MCP approvals"),
+        approvalList(pending, csrf),
+        E.p(data("data-watch-mcp-error", ""), Aria.role("alert")),
+      )
+    }
+
+  private def account(enrollment: EnrollmentState, csrf: String, showLogout: Boolean): UI[Any] =
+    E.section(
+      data("data-account", ""),
+      Aria.ariaLabel("Account"),
+      E.h2("Account"),
+      passkeys(enrollment, csrf),
+      if showLogout then
+        E.form(
+          A.method("post"),
+          A.action("/watch/logout"),
+          data("data-watch-auth-form", ""),
+          E.input(A.`type`("hidden"), A.name("csrf"), A.value(csrf)),
+          E.button(A.`type`("submit"), "Sign out"),
+        )
+      else UI.Empty,
+    )
+
+  private def modeSwitch(selected: Option[String], query: WatchQuery): UI[Any] =
+    val links = modeLinks(selected, query)
+    E.nav(
+      data("data-mode", "switch"),
+      E.div(data("data-mode-links", ""), links),
+      E.details(data("data-mode-menu", ""), E.summary("Menu"), E.div(data("data-mode-links", "menu"), links)),
+    )
+
+  private def modeLinks(selected: Option[String], query: WatchQuery): UI[Any] =
+    group(
+      Chunk(
+        (WatchView.Sessions, "Sessions"),
+        (WatchView.Models, "Models"),
+        (WatchView.Account, "Account"),
+      ).map { (view, label) =>
+        link(
+          selected,
+          query.copy(view = view),
+          label,
+          "data-mode-choice" -> view.wire,
+          "data-on"          -> flag(query.view == view),
+        )
+      }
     )
 
   private def approvalList(rows: Chunk[Pending], csrf: String): UI[Any] =
@@ -511,31 +568,71 @@ object WatchPage:
       note: Option[String],
       query: WatchQuery,
       csrf: String,
+      editor: ModelForm,
   ): UI[Any] =
+    val source = query.source match
+      case ModelSource.Bedrock =>
+        E.div(
+          data("data-bedrock", "pickers"),
+          combo(
+            "profile",
+            "Profile",
+            editor.profiles,
+            Some(editor.profile).filter(_.nonEmpty),
+            commit = Some("profile"),
+          ),
+          roleLine(editor.role),
+          combo("region", "Region", editor.regions, Some(editor.region), commit = Some("region")),
+          signIn(query, csrf, editor),
+        )
+      case ModelSource.Other => combo("host", "Host", editor.hosts, query.host, commit = Some("host"))
+      case ModelSource.Xai   => UI.Empty
+    val editorForm = editor.save match
+      case None       => combo("upstream", "Model", editor.models, None, commit = None)
+      case Some(save) =>
+        E.div(
+          ModelsStyle.Form,
+          form("/watch/models", query, csrf)(
+            E.input(A.`type`("hidden"), A.name("baseUrl"), A.value(save.base)),
+            E.input(A.`type`("hidden"), A.name("auth"), A.value(save.auth)),
+            E.input(A.`type`("hidden"), A.name("authName"), A.value(save.authName)),
+            E.input(A.`type`("hidden"), A.name("source"), A.value(query.source.wire)),
+            E.input(A.`type`("hidden"), A.name("region"), A.value(editor.region)),
+            E.input(A.`type`("hidden"), A.name("profile"), A.value(editor.profile)),
+            combo("upstream", "Model", editor.models, None, commit = None),
+            combo("worker", "Worker", editor.workers, None, commit = None, placeholder = "harness default"),
+            E.button(A.`type`("submit"), data("data-control", "save-alias"), "Save alias"),
+          ),
+        )
     E.section(
       A.id("models"),
       data("data-models", "catalog"),
       ModelsStyle.Section,
       Aria.ariaLabel("Models"),
       E.h2("Models"),
+      sourceLinks(query),
       note.fold(UI.Empty)(words => E.p(data("data-models", "note"), words)),
-      group(rows.map(modelRow(query, csrf, _))),
-      E.div(
-        ModelsStyle.Form,
-        form("/watch/models", query, csrf)(
-          field("alias", "Alias", "text"),
-          field("baseUrl", "Base URL", "url"),
-          field("upstream", "Upstream", "text"),
-          authField,
-          field("authName", "Auth name", "text"),
-          field("secret", "Secret", "password"),
-          field("worker", "Worker", "text"),
-          E.button(A.`type`("submit"), data("data-control", "save-alias"), "Save alias"),
-        ),
-      ),
+      editor.unavailable.fold(UI.Empty)(words => E.p(data("data-models", "unavailable"), words)),
+      source,
+      group(rows.map(modelRow(query, csrf, editor, _))),
+      editorForm,
     )
 
-  private def modelRow(query: WatchQuery, csrf: String, row: ListedModel): UI[Any] =
+  private def roleLine(role: String): UI[Any] =
+    if role.isEmpty then UI.Empty else E.p(data("data-role", role), role)
+
+  private def signIn(query: WatchQuery, csrf: String, editor: ModelForm): UI[Any] =
+    val label = editor.session match
+      case AwsSession.SignedIn  => "Refresh session"
+      case AwsSession.SignedOut => "Sign in"
+    form("/watch/models/login", query, csrf)(
+      E.input(A.`type`("hidden"), A.name("profile"), A.value(editor.profile)),
+      E.input(A.`type`("hidden"), A.name("region"), A.value(editor.region)),
+      E.input(A.`type`("hidden"), A.name("source"), A.value(ModelSource.Bedrock.wire)),
+      E.button(A.`type`("submit"), data("data-control", "sso"), data("data-sso", editor.session.productPrefix), label),
+    )
+
+  private def modelRow(query: WatchQuery, csrf: String, editor: ModelForm, row: ListedModel): UI[Any] =
     val names = Route.names(row.alias).mkString(" ")
     E.div(
       data("data-alias", row.alias.value),
@@ -543,37 +640,128 @@ object WatchPage:
       E.span(ModelsStyle.Names, names),
       E.span(data("data-auth", ShownAuth.kind(row.auth)), ShownAuth.words(row.auth)),
       form("/watch/models/delete", query, csrf)(
+        E.input(A.`type`("hidden"), A.name("source"), A.value(query.source.wire)),
+        E.input(A.`type`("hidden"), A.name("region"), A.value(editor.region)),
+        E.input(A.`type`("hidden"), A.name("profile"), A.value(editor.profile)),
         E.input(A.`type`("hidden"), A.name("alias"), A.value(row.alias.value)),
         E.button(A.`type`("submit"), data("data-control", "delete-alias"), "Delete"),
       ),
     )
 
-  private def authField: UI[Any] =
-    E.label(
-      data("data-field-label", "auth"),
-      "Auth",
-      E.select(
-        A.name("auth"),
-        data("data-field", "auth"),
-        option("none", true, "none"),
-        option("secret", false, "secret"),
-        option("env", false, "env"),
-        option("provider", false, "provider"),
-      ),
-    )
-
   /** Closed once a session is selected, so the feed keeps the room. The fields stay in the document. */
-  private def openForm(selected: Option[String], query: WatchQuery, csrf: String): UI[Any] =
+  private def openForm(
+      selected: Option[String],
+      query: WatchQuery,
+      csrf: String,
+      sessionModels: Chunk[String],
+  ): UI[Any] =
     val summary = E.summary("Open a session")
     val fields  = form("/watch/open", query, csrf)(
       field("workspace", "Workspace", "text"),
-      field("model", "Model", "text"),
-      field("allow", "Allow", "text"),
-      field("mcp", "MCP", "text"),
+      combo("model", "Model", sessionModels, None, commit = None),
+      allowBoxes,
+      E.details(
+        data("data-steer", "advanced"),
+        E.summary("Advanced"),
+        field("mcp", "MCP", "text"),
+      ),
       E.button(A.`type`("submit"), data("data-control", "new-session"), "New session"),
     )
     if selected.isEmpty then E.details(data("data-steer", "open"), A.open(true), summary, fields)
     else E.details(data("data-steer", "open"), summary, fields)
+
+  private def sourceLinks(query: WatchQuery): UI[Any] =
+    E.div(
+      data("data-source", "switch"),
+      group(
+        Chunk((ModelSource.Xai, "xAI"), (ModelSource.Bedrock, "Bedrock"), (ModelSource.Other, "Other server")).map {
+          (source, label) =>
+            link(
+              None,
+              query.copy(view = WatchView.Models, source = source),
+              label,
+              "data-source-choice" -> source.wire,
+              "data-on"            -> flag(query.source == source),
+            )
+        }
+      ),
+    )
+
+  private def allowBoxes: UI[Any] =
+    E.div(
+      data("data-allow", ""),
+      E.span("Allow"),
+      group(Chunk.from(Permission.values).map { permission =>
+        val box =
+          if permission == Permission.ReadWorkspace then
+            E.input(
+              A.`type`("checkbox"),
+              A.name("allow"),
+              A.value(permission.productPrefix),
+              A.checked(true),
+            )
+          else E.input(A.`type`("checkbox"), A.name("allow"), A.value(permission.productPrefix))
+        E.label(box, permissionLabel(permission))
+      }),
+    )
+
+  private def combo(
+      name: String,
+      caption: String,
+      suggestions: Chunk[String],
+      value: Option[String],
+      commit: Option[String],
+      placeholder: String = "",
+  ): UI[Any] =
+    E.label(
+      data("data-field-label", name),
+      caption,
+      E.div(
+        data("data-combo", name),
+        data("data-combo-commit", commit.getOrElse("")),
+        E.input(
+          A.`type`("text"),
+          A.name(name),
+          data("data-combo-input", name),
+          A.autocomplete("off"),
+          A.placeholder(placeholder),
+          A.value(value.getOrElse("")),
+        ),
+        E.div(
+          data("data-combo-list", name),
+          Attr.StaticAttr("hidden", AttrValue.Str("")),
+          group(suggestions.map { item =>
+            E.button(A.`type`("button"), data("data-combo-option", item), item)
+          }),
+        ),
+      ),
+    )
+
+  private def toolView(rows: Chunk[WatchRow], selected: Option[String]): UI[Any] =
+    val calls = rows.filter(_.kind == WatchKind.ToolStarted)
+    if calls.isEmpty then
+      E.p(
+        data("data-empty", "tools"),
+        if selected.isEmpty then "No session selected." else "No tools in this view.",
+      )
+    else group(calls.map(toolCard(rows, _)))
+
+  private def toolCard(rows: Chunk[WatchRow], row: WatchRow): UI[Any] =
+    val status = rows
+      .collectFirst {
+        case done if done.kind == WatchKind.ToolFinished && done.call.nonEmpty && done.call == row.call =>
+          done.status.getOrElse("finished")
+      }
+      .getOrElse(row.status.getOrElse("started"))
+    val id   = row.call.getOrElse(row.id)
+    val body =
+      if row.code then E.div(data("data-tool-code", id), row.body) else E.div(data("data-tool-input", id), row.body)
+    E.article(
+      data("data-tool-card", id),
+      E.header(row.tool.getOrElse("tool")),
+      E.span(data("data-tool-status", status), status),
+      body,
+    )
 
   private def queueOf(id: String, query: WatchQuery, csrf: String, queue: Chunk[Queued]): UI[Any] =
     E.div(
