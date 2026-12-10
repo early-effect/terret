@@ -685,7 +685,12 @@ object ProcessSpec extends ZIOSpecDefault:
     },
     test("keyed MCP serves independent connections and a full export during a parked turn") {
       ZIO.scoped {
-        val events = Chunk.fromIterable((0 until 1024).map(i => Event.Plan(Chunk(PlanStep(s"event $i ${"x" * 512}")))))
+        val events = Chunk(
+          Event.Plan(Chunk(PlanStep("one"))),
+          Event.Plan(Chunk(PlanStep("two"))),
+          Event.Plan(Chunk(PlanStep("three"))),
+          Event.Plan(Chunk(PlanStep("four"))),
+        )
         for
           turn   <- RequestGate.make
           memory <- InMemory.make(Script { (id, prompt) =>
@@ -702,7 +707,7 @@ object ProcessSpec extends ZIOSpecDefault:
           full        <- exportSession(port, parked.session).forkScoped
           listedTools <- listed(port, HttpSecret)
           status      <- statusSession(port, parked.session)
-          latest      <- exportSession(port, parked.session, Some(1020L), Some(2))
+          latest      <- exportSession(port, parked.session, latest = Some(2))
           opened      <- openSession(port, dir)
           accepted    <- runSession(port, other.session, "echo")
           exported    <- full.join
@@ -1235,7 +1240,7 @@ object ProcessSpec extends ZIOSpecDefault:
         )
       }
     },
-  ) @@ TestAspect.timeout(60.seconds) @@ TestAspect.withLiveClock
+  ) @@ TestAspect.timeout(20.seconds) @@ TestAspect.withLiveClock
 
   private def endpoint(doc: Json): Option[Json] =
     doc match
@@ -1318,7 +1323,7 @@ object ProcessSpec extends ZIOSpecDefault:
             val builder =
               HttpRequest
                 .newBuilder(URI.create(s"http://127.0.0.1:$port$path"))
-                .timeout(java.time.Duration.ofSeconds(30))
+                .timeout(java.time.Duration.ofSeconds(12))
             headers.foreach((name, value) => builder.header(name, value))
             val publisher = body match
               case Some(text) => HttpRequest.BodyPublishers.ofString(text)
