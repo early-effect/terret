@@ -40,7 +40,6 @@ object ConfigFile:
 
   final case class Loaded(
       process: ProcessConfig,
-      service: ServiceConfig,
       tunnel: Option[CloudflareRun] = None,
   )
 
@@ -91,8 +90,8 @@ object ConfigFile:
         val chained = env.orElse(provider)
         val checked = file.fold(ZIO.unit)(parsed => check(chosen.path, parsed))
         checked.mapError(fail) *>
-          readProcess(chained, home).zip(readService(chained)).flatMap { (process, service) =>
-            readTunnel(chained).map(tunnel => Loaded(process, service, tunnel))
+          readProcess(chained, home).flatMap { process =>
+            readTunnel(chained).map(tunnel => Loaded(process, tunnel))
           }
       }
     }
@@ -215,7 +214,7 @@ object ConfigFile:
     Option(error.origin()).map(_.lineNumber()).filter(_ > 0).fold(detail)(line => s"line $line: $detail")
 
   private def check(path: Path, provider: ConfigProvider): IO[ConfigFileError, Unit] =
-    accept(path, ProcessConfig.fileFields, provider) *> accept(path, ServiceConfig.raw, provider)
+    accept(path, ProcessConfig.fileFields, provider)
 
   private def accept[A](path: Path, config: Config[A], provider: ConfigProvider): IO[ConfigFileError, Unit] =
     ZIO.config(config).withConfigProvider(provider).mapError(error => malformed(path, error)).unit
@@ -250,13 +249,6 @@ object ConfigFile:
       .withConfigProvider(provider)
       .mapError(error => AppFailure.Process(ProcessError.Config(error)))
       .flatMap(raw => ProcessConfig.load(raw, home).mapError(AppFailure.Process(_)))
-
-  private def readService(provider: ConfigProvider): ZIO[Any, AppFailure, ServiceConfig] =
-    ZIO
-      .config(ServiceConfig.raw)
-      .withConfigProvider(provider)
-      .mapError(error => AppFailure.Service(ServiceError.Config(error)))
-      .flatMap(raw => ZIO.fromEither(ServiceConfig.load(raw)).mapError(AppFailure.Service(_)))
 
   private def readTunnel(provider: ConfigProvider): ZIO[Any, AppFailure, Option[CloudflareRun]] =
     ZIO

@@ -1,6 +1,6 @@
 # Terret
 
-Serve with `./histos run app`. That process prints the watch URL. The launchd jobs `rocks.earlyeffect.terret` and `rocks.earlyeffect.terret-tunnel` are retired: do not bootstrap them, and do not run `terret restart`, `terret-off`, `terret-on`, or `scripts/terret-restart` (except `--self-check`). Restart is tested through stubs and `scripts/terret-restart --self-check`.
+Serve with `./histos run app`. That process prints the watch URL. Stop it and run the command again to pick up a config change. There is no service manager and no launch script.
 
 Run only the tests a change touches.
 
