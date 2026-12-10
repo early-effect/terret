@@ -6,15 +6,15 @@ import java.nio.file.Path
 
 object SessionFilesSpec extends ZIOSpecDefault:
   def spec = suite("session files")(
-    test("the state directory is absolute, or the pid file's directory") {
-      val pid = Path.of("/var/terret/server.pid")
+    test("the state directory is absolute, and subscriptions live in it") {
+      val dir = Path.of("/var/terret")
       assertTrue(
-        SessionFiles.directory(None, pid) == Right(Path.of("/var/terret")),
-        SessionFiles.directory(Some(Path.of("/var/state")), pid) == Right(Path.of("/var/state")),
-        SessionFiles.directory(Some(Path.of("relative")), pid) == Left(ProcessError.State),
-        SessionFiles.directory(None, Path.of("server.pid")) == Left(ProcessError.State),
-      ) && assertTrue(
-        SessionFiles.file(Path.of("/var/state")) == Path.of("/var/state/sessions.json")
+        SessionFiles.directory(None) == Right(SessionFiles.defaultDirectory.normalize),
+        SessionFiles.directory(Some(dir)) == Right(dir),
+        SessionFiles.directory(Some(Path.of("relative"))) == Left(ProcessError.State),
+        SessionFiles.file(dir) == dir.resolve("sessions.json"),
+        Subscriptions.in(dir) == dir.resolve("subscriptions.json"),
+        Subscriptions.file == Subscriptions.in(SessionFiles.defaultDirectory),
       )
     }
   )

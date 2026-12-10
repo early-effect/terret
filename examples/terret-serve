@@ -1,7 +1,0 @@
-#!/bin/zsh
-# launchd job rocks.earlyeffect.terret.
-# Settings are ~/.config/terret/terret.conf, read once at startup. No TERRET_* exports.
-export PATH="$HOME/.histos/bin:$HOME/.grok/bin:$HOME/.local/bin:$HOME/.sdkman/candidates/java/current/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
-[ -d "$HOME/.sdkman/candidates/java/current" ] && export JAVA_HOME="$HOME/.sdkman/candidates/java/current"
-cd "$HOME/projects/early-effect/terret"
-exec histos run app

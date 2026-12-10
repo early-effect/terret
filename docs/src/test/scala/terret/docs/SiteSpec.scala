@@ -51,7 +51,7 @@ object SiteSpec extends ZIOSpecDefault:
                   index.contains("ceiling.html"),
                   index.contains("models.html#the-model-router"),
                   index.contains("watch.html"),
-                  index.contains("config.html#models-and-supervisor"),
+                  index.contains("config.html#models"),
                   index.contains("http://127.0.0.1:8080/mcp"),
                   index.contains("hosts.html"),
                 ) && assertTrue(
@@ -86,7 +86,7 @@ object SiteSpec extends ZIOSpecDefault:
                   security.contains("x-terret-step-up"),
                 ) && assertTrue(
                   security.contains("_meta.rocks.earlyeffect/stepUp"),
-                  config.contains("id=\"models-and-supervisor\""),
+                  config.contains("id=\"models\""),
                   config.contains("passkey.origins"),
                   config.contains("passkey.mcpStepUp"),
                 ) && assertTrue(
@@ -143,9 +143,9 @@ object SiteSpec extends ZIOSpecDefault:
                   security.contains("x-terret-key"),
                   security.contains("Cf-Access-Jwt-Assertion"),
                 ) && assertTrue(
-                  operations.contains("scripts/terret-restart"),
-                  operations.contains("TERRET_SUPERVISOR"),
-                  operations.contains("TERRET_LAUNCHD_LABELS"),
+                  operations.contains("no service manager"),
+                  operations.contains("terret.state"),
+                  operations.contains("./histos run app"),
                   operations.contains("https://www.earlyeffect.rocks/terret/"),
                 ) && assertTrue(
                   config.contains("~/.config/terret/terret.conf"),

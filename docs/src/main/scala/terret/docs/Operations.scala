@@ -1,11 +1,11 @@
 package terret.docs
 
 import specular.*
-import terret.app.{Command, Invocation, ServiceConfig, ServiceError, SupervisorChoice}
+import terret.app.{Command, CommandError, SessionFiles, Subscriptions}
 import zio.Chunk
 import zio.test.*
 
-/** Restart, the supervisor, launchd, and how the docs site is published. */
+/** How the server runs, and how the docs site is published. */
 object Operations extends DocSpec:
   def doc = page("Operations")(
     md"""
@@ -15,23 +15,12 @@ binds. Stop that process and run the command again to pick up a config change. W
 `terret.cloudflare` names `command`, `config`, and `name`, that same process starts
 `cloudflared --config <file> tunnel run <name>` and inherits its output. A missing field fails
 startup. If cloudflared exits, the server exits. There is no restart loop and no log file inside
-the process. The launchd jobs are not the start path.
+the process. There is no service manager and no launch script.
 
-`./histos run app -- restart` stops the supervised process, waits until it has exited and the
-port is free, starts it, and returns when the new server is listening. That command stays in the
-caller's session, so a session under the launchd job dies with the job before the start.
-
-`scripts/terret-restart` detaches first, unloads the job, polls until the port is free, starts
-it, and polls until it is listening. Install it with
-`install -m 755 scripts/terret-restart ~/.local/bin/terret-restart`.
-
-`TERRET_SUPERVISOR` selects `launchd`, `foreground`, or `none`. `none` is the default and does
-not call a service manager. `launchd` reads `terret.launchd.labels` (`TERRET_LAUNCHD_LABELS`) and
-`terret.launchd.plistDir`. There is no built-in job label. `foreground` reads
-`terret.foreground.command`, one executable path. The server writes `pidFile` when it starts.
-Webhook subscriptions, ring heads, and the retained event journal are stored in `subscriptions.json`
-beside that file.
-`sessions.json` is stored in `terret.state`, which defaults to that same directory. The directory
+`terret.state` is the state directory. Unset, it is `user.home` joined with `.terret`. A relative
+path is rejected. Webhook subscriptions, ring heads, and the retained event journal are stored in
+`subscriptions.json` in that directory.
+`sessions.json` is stored there too. The directory
 is mode 0700 and the file is mode 0600. Keep both the index and `grok-history/` in this directory
 when moving server state. The index links each locally spawned Grok session to its private history.
 Rows without that link cannot be resumed on local Grok transports. Terret leaves the old
@@ -45,8 +34,7 @@ remove the registration. `Events.renew` keeps moving its lease, up to `createdAt
 `terret.events.cap`. The registration ends on unsubscribe, at that cap, or when a delivery
 stays unaccepted for `heddle.events.noAcceptedDelivery`. That window is heddle's setting, not
 a `terret.conf` key. A missing value is 24 hours. Zero, a negative duration, or a value that
-is not a duration fails startup. Restart waits use `terret.restart.pace`,
-`terret.restart.exit`, `terret.restart.port`, and `terret.restart.listen`.
+is not a duration fails startup.
 
 ## Managed worktrees
 
@@ -163,12 +151,12 @@ and [ROADMAP.md](https://github.com/early-effect/terret/blob/main/ROADMAP.md) fo
 is open.
 """,
     exampleValue(Command.parse(Chunk("restart"))).assert { parsed =>
-      assertTrue(parsed == Right(Invocation(Command.Restart, None)))
+      assertTrue(parsed == Left(CommandError.Unknown("restart")))
     },
-    exampleValue(ServiceConfig.load(ServiceConfig.defaultRaw).map(_.supervisor)).assert { supervisor =>
-      assertTrue(supervisor == Right(SupervisorChoice.None))
+    exampleValue(SessionFiles.directory(None)).assert { dir =>
+      assertTrue(dir == Right(SessionFiles.defaultDirectory.normalize))
     },
-    exampleValue(ServiceConfig.load(ServiceConfig.defaultRaw.copy(supervisor = "launchd"))).assert { loaded =>
-      assertTrue(loaded == Left(ServiceError.LabelsMissing))
+    exampleValue(Subscriptions.in(java.nio.file.Path.of("/var/terret"))).assert { file =>
+      assertTrue(file == java.nio.file.Path.of("/var/terret/subscriptions.json"))
     },
   )
