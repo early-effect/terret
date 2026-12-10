@@ -10,7 +10,7 @@ object RootAliasSpec extends ZIOSpecDefault:
   def spec =
     TestHome.prepare()
     suite("root aliases")(
-      test("a granted root retains both spellings and its readlink literal without granting neighbors") {
+      TestHome.seatbelt(test("a granted root retains both spellings and its readlink literal without granting neighbors") {
         ZIO.scoped {
           for
             root    <- ZIO.acquireRelease(TestHome.scratch("root-alias-profile"))(remove)
@@ -39,7 +39,7 @@ object RootAliasSpec extends ZIOSpecDefault:
               neighbors.forall(path => !quietLines.contains(readSub(path)) && !quietLines.contains(writeSub(path))),
             )
         }
-      },
+      }),
       TestHome.seatbelt(
         test("both root spellings create in the target but cannot escape or write with read-only bounds") {
           ZIO.scoped {

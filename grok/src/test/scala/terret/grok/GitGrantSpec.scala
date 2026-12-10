@@ -53,7 +53,7 @@ object GitGrantSpec extends ZIOSpecDefault:
           )
       }
     },
-    test("a relocated worktree profile grants its checkout and Git data but not neighboring checkouts") {
+    TestHome.seatbelt(test("a relocated worktree profile grants its checkout and Git data but not neighboring checkouts") {
       io(TestHome.prepare()) *> withRoot { root =>
         val worktreeRoot = root.resolve("checkouts")
         val other        = worktreeRoot.resolve("other")
@@ -102,7 +102,7 @@ object GitGrantSpec extends ZIOSpecDefault:
             !unrelocated.split('\n').contains(read(tree.admin)),
           )
       }
-    },
+    }),
     test("without WriteWorkspace the shared git data is readable and not writable") {
       withRoot { root =>
         for
