@@ -1,7 +1,7 @@
 package terret.app.watch
 
-import ascent.ast.{Attr, UI}
-import ascent.domtypes.AttrValue
+import ascent.*
+import ascent.dsl.*
 import ascent.html.Html
 import terret.Terret
 import terret.card.{ListedModel, SessionFace}
@@ -661,15 +661,37 @@ object WatchPage:
       else List("value"             -> value)
     el("option", attrs*)(t(label))
 
+  /** Every tag the page uses, built with the element DSL. `data-*` names stay static attributes. */
   private def el(tag: String, attrs: (String, String)*)(kids: UI[Any]*): UI[Any] =
-    UI.Element[Any](
-      tag,
-      attrs.toVector.map((name, value) => Attr.StaticAttr(name, AttrValue.Str(value))),
-      kids.toVector,
-    )
+    val marks = attrs.toSeq.map((name, value) => Attr.StaticAttr(name, AttrValue.Str(value)))
+    val body  = kids.foldRight(UI.Empty: UI[Any])((kid, rest) => fragment(kid, rest))
+    tag match
+      case "a"        => E.a(marks, body)
+      case "article"  => E.article(marks, body)
+      case "button"   => E.button(marks, body)
+      case "details"  => E.details(marks, body)
+      case "div"      => E.div(marks, body)
+      case "form"     => E.form(marks, body)
+      case "h1"       => E.h1(marks, body)
+      case "h2"       => E.h2(marks, body)
+      case "header"   => E.header(marks, body)
+      case "input"    => E.input(marks)
+      case "label"    => E.label(marks, body)
+      case "nav"      => E.nav(marks, body)
+      case "option"   => E.option(marks, body)
+      case "p"        => E.p(marks, body)
+      case "section"  => E.section(marks, body)
+      case "select"   => E.select(marks, body)
+      case "small"    => E.small(marks, body)
+      case "span"     => E.span(marks, body)
+      case "strong"   => E.strong(marks, body)
+      case "summary"  => E.summary(marks, body)
+      case "textarea" => E.textarea(marks, body)
+      case "time"     => E.time(marks, body)
+      case _          => E.div(marks, body)
 
-  private def t(value: String): UI[Any] = UI.Text(value)
+  private def t(value: String): UI[Any] = text(value)
 
   private def frag(kids: UI[Any]*): UI[Any] =
-    UI.Fragment[Any](kids.toVector)
+    kids.foldRight(UI.Empty: UI[Any])((kid, rest) => fragment(kid, rest))
 end WatchPage

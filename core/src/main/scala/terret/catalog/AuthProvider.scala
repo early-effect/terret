@@ -28,6 +28,6 @@ object AuthProvider:
       provider.timeoutSecs <= MaxTimeoutSecs &&
       provider.tokenTtlSecs.forall(ttl => ttl >= 1 && ttl <= MaxTtlSecs)
 
-  private def acceptArg(arg: String): Boolean =
+  def acceptArg(arg: String): Boolean =
     arg.nonEmpty && arg.length <= 4096 && !arg.exists(c => c == '\u0000' || c == '\n' || c == '\r')
 end AuthProvider

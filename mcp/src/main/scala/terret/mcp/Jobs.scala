@@ -9,8 +9,8 @@ import heddle.mcp.server.ToolCall
 import heddle.route.{Route, Routes}
 import terret.Terret
 import terret.activity.{Activity, ActivityEvent, ActivityMemory, ActivityNote}
-import terret.card.{DropModel, ModelCatalogView, ModelQuery, SaveModel}
-import terret.catalog.{Alias, AliasCatalog, AliasForm, CatalogFault}
+import terret.card.{DropModel, ModelCatalogView, ModelQuery, RegisterAlias, SaveModel}
+import terret.catalog.{Alias, AliasCatalog, AliasForm, AuthProvider, CatalogFault, ProviderForm}
 import terret.error.TerretError
 import terret.find.{Enable, FindHint, FindResult, ToolRef}
 import terret.github.{Gh, GhAccess, WorkspaceOrigin}
@@ -162,7 +162,8 @@ private[mcp] object Jobs:
         )
         .job(modelsTool, mark = false)(_ => prepareModels(aliases))
         .job(upsertAlias, mark = false)(prepareSave(aliases, _))
-        .job(deleteAlias, mark = false)(prepareDrop(aliases, _)),
+        .job(deleteAlias, mark = false)(prepareDrop(aliases, _))
+        .job(registerAlias, mark = false)(prepareRegister(aliases, _)),
       terret,
       gh,
       access,
@@ -191,6 +192,31 @@ private[mcp] object Jobs:
           catalog(AliasForm.store(aliases, draft) *> aliases.list.map(ModelListing.view)),
         )
       }
+
+  private def prepareRegister(
+      aliases: AliasCatalog,
+      form: RegisterAlias,
+  ): ZIO[Any, JobFailure, Prepared[ModelCatalogView]] =
+    val auth                                                      = form.auth.trim
+    val command                                                   = form.command.trim
+    val helper: Either[ProviderForm.Reject, Option[AuthProvider]] =
+      if command.isEmpty then Right(None)
+      else ProviderForm.accept(form.authName, command, form.args, form.tokenTtlSecs, form.timeoutSecs).map(Some(_))
+    if auth == "secret" || (command.nonEmpty && auth != "provider") then ZIO.fail(JobFailure.CatalogRejected)
+    else
+      helper match
+        case Left(_)        => ZIO.fail(JobFailure.CatalogRejected)
+        case Right(written) =>
+          AliasForm.accept(form.alias, form.baseUrl, form.upstream, auth, form.authName, "", form.worker) match
+            case Left(_)      => ZIO.fail(JobFailure.CatalogRejected)
+            case Right(draft) =>
+              val recorded = written.fold(ZIO.unit)(aliases.upsertProvider)
+              ZIO.succeed(
+                Prepared(
+                  StepUpRequest(McpStepUpAction.RegisterAlias),
+                  catalog(recorded *> AliasForm.store(aliases, draft) *> aliases.list.map(ModelListing.view)),
+                )
+              )
 
   private def prepareDrop(aliases: AliasCatalog, form: DropModel): ZIO[Any, JobFailure, Prepared[ModelCatalogView]] =
     Alias.from(form.alias) match
@@ -397,6 +423,19 @@ private[mcp] object Jobs:
       )
       .hints(Hint.Destructive, Hint.Idempotent)
       .mcp("delete_alias")
+
+  private val registerAlias =
+    fallible(Endpoint.post("models" / "register").in[RegisterAlias].out[ModelCatalogView])
+      .name("register_alias")
+      .summary(
+        "Register an alias. When auth is provider and command is an absolute path, also record that token command. " +
+          "This call stores no secret. auth is none, env, or provider. " +
+          "An empty command reuses a provider that already exists and does not change it. " +
+          "args are the command's argv. timeoutSecs defaults to 300 and is at most 600. " +
+          "The result lists picker names and does not include a secret. It does not ask for a passkey."
+      )
+      .hints(Hint.Idempotent)
+      .mcp("register_alias")
 
   private val findSummary =
     "Search the indexed MCP tools. Hits are only tools the grant allows and .mcp.json defines. " +

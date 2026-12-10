@@ -90,17 +90,17 @@ object ClientSpec extends ZIOSpecDefault:
       }.map { _ =>
         val feed   = document.getElementById("feed")
         val before = feed.map(_.scrollTop).getOrElse(0.0)
-        press(document, "j")
+        pressPage("j")
         val down = feed.map(_.scrollTop).getOrElse(before)
-        press(document, "k")
+        pressPage("k")
         val search = document.querySelector("[data-search='q']")
-        press(document, "/")
+        pressPage("/")
         val focused = document.activeElement == search
         search.foreach(press(_, "j"))
         val held = feed.map(_.scrollTop).getOrElse(0.0)
         search.foreach(press(_, "Escape"))
         val blurred = document.activeElement != search
-        press(document, "i")
+        pressPage("i")
         val area     = document.querySelector("[data-composer] textarea")
         val inserted = area.exists(node => document.activeElement.contains(node))
         assertTrue(
@@ -123,16 +123,16 @@ object ClientSpec extends ZIOSpecDefault:
         val _ = root.appendChild(feed)
         val _ = root.appendChild(search)
       }.map { _ =>
-        press(document, "j")
+        pressPage("j")
         val ignored = document.getElementById("feed").exists(_.scrollTop == 0)
-        press(document, "ArrowDown")
+        pressPage("ArrowDown")
         val moved = document.getElementById("feed").exists(_.scrollTop == Client.Step)
-        press(document, "ArrowUp", meta = true)
+        pressPage("ArrowUp", meta = true)
         val held   = document.getElementById("feed").exists(_.scrollTop == Client.Step)
         val search = document.querySelector("[data-search='q']")
         search.foreach(press(_, "ArrowDown"))
         val typing = document.getElementById("feed").exists(_.scrollTop == Client.Step)
-        press(document, "f", ctrl = true)
+        pressPage("f", ctrl = true)
         assertTrue(ignored, moved, held, typing, document.activeElement == search)
       }
     },
@@ -154,7 +154,7 @@ object ClientSpec extends ZIOSpecDefault:
         val _ = root.appendChild(feed)
       }.map { _ =>
         val before = window.location.href
-        press(document, "Enter")
+        pressPage("Enter")
         assertTrue(window.location.href == before, Client.selectedHref().isEmpty)
       }
     },
@@ -244,6 +244,15 @@ object ClientSpec extends ZIOSpecDefault:
         ZIO.succeed(assertTrue(row.contains("fresh"), document.getElementById("feed").isDefined))
       }
     },
+    test("setting the approval error shows the alert text") {
+      mounted(_ => ()).flatMap { page =>
+        val form = document.createElement(HtmlTag.form)
+        page.showError(form, ApprovalError.Refused).map { _ =>
+          val shown = document.querySelector("[data-watch-approval]").flatMap(_.textContent)
+          assertTrue(shown.contains(ApprovalError.Refused.message))
+        }
+      }
+    },
     test("a patch with no elements leaves the feed") {
       mounted { root =>
         val feed = el("div")
@@ -265,6 +274,15 @@ object ClientSpec extends ZIOSpecDefault:
 
   private def queryOf(href: String, name: String): Option[String] =
     Option.when(URL.canParse(href))(new URL(href)).flatMap(_.searchParams.get(name))
+
+  private def pressPage(
+      name: String,
+      ctrl: Boolean = false,
+      meta: Boolean = false,
+      alt: Boolean = false,
+  ): Unit =
+    val target = document.querySelector("[data-watch-chrome]").getOrElse(document)
+    press(target, name, ctrl, meta, alt)
 
   private def press(
       target: EventTarget,

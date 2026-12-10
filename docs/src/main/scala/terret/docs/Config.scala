@@ -410,7 +410,9 @@ Leave the worker unset and the harness keeps its own model. A selected worker is
 
 `ui://terret/models` and the watch page edit that same catalog. `models` mounts the app. Saving
 and deleting an alias are app-only, so the model cannot write a key, and they do not ask for a
-passkey. Authentication is `none`, a named secret, an environment variable, or a token command.
+passkey. `register_alias` is the job an agent calls. It records a token command and an alias that
+names it, and that call stores no secret. An empty command reuses a provider that already exists.
+Authentication is `none`, a named secret, an environment variable, or a token command.
 The command's stdout is `{"access_token","expires_in"}`. Terret does not store that token.
 """
     ),

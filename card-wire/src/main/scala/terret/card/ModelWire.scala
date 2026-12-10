@@ -36,3 +36,18 @@ final case class SaveModel(
       JsonCodec
 
 final case class DropModel(alias: String) derives Schema, JsonCodec
+
+/** An agent registers an alias. There is no secret. `command` is stored only when `auth` is `provider`. */
+final case class RegisterAlias(
+    alias: String,
+    baseUrl: String,
+    upstream: String,
+    auth: String,
+    authName: String,
+    worker: String,
+    command: String,
+    args: Chunk[String],
+    tokenTtlSecs: Option[Long],
+    timeoutSecs: Option[Long],
+) derives Schema,
+      JsonCodec

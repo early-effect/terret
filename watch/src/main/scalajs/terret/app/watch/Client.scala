@@ -1,7 +1,10 @@
 package terret.app.watch
 
 import ascent.dom.*
-import zio.{Chunk, IO, Scope, ZIO, ZIOAppDefault}
+import ascent.dsl.*
+import ascent.js.AscentApp
+import ascent.{sq, UI, Aria, E, Events, Source}
+import zio.{Chunk, IO, Scope, Unsafe, UIO, ZIO, ZIOAppDefault}
 
 import scala.annotation.{tailrec, unused}
 import scala.scalajs.js
@@ -50,23 +53,42 @@ object Client extends ZIOAppDefault:
       worker     = page.nextAction.flatMap { action =>
         val run = action match
           case WatchAction.Submit(request) =>
-            approval.submit(request, open).catchAll(error => ZIO.succeed(page.showError(request.form, error)))
+            approval.submit(request, open).catchAll(error => page.showError(request.form, error))
           case WatchAction.Enroll(control) =>
-            val confirm = ZIO.succeed { if open() then control.show("Approve with an existing passkey.") }
+            val confirm = ZIO.succeed {
+              if open() then
+                control.show("Approve with an existing passkey.")
+                page.noteEnroll("Approve with an existing passkey.")
+            }
             enrollment
               .enroll(control.csrf, open, confirm)
               .foldZIO(
-                error => ZIO.succeed { if open() then control.show(error.message) },
+                error =>
+                  ZIO.succeed {
+                    if open() then
+                      control.show(error.message)
+                      page.noteEnroll(error.message)
+                  },
                 _ =>
                   if !open() then ZIO.unit
                   else if control.bootstrap then ZIO.attempt(browser.navigate("/watch/login")).ignore
-                  else ZIO.succeed(control.enrolled()),
+                  else
+                    ZIO.succeed {
+                      control.enrolled()
+                      page.noteEnroll("Passkey enrolled.")
+                    },
               )
               .ensuring(ZIO.succeed { if open() then control.ready() })
           case WatchAction.SignIn(control) =>
             approval
               .signIn(control.csrf, open)
-              .catchAll(error => ZIO.succeed { if open() then control.show(error.message) })
+              .catchAll(error =>
+                ZIO.succeed {
+                  if open() then
+                    control.show(error.message)
+                    page.noteLogin(error.message)
+                }
+              )
               .ensuring(ZIO.succeed { if open() then control.button.disabled = false })
         run.ensuring(ZIO.succeed(page.finishSubmission()))
       }.forever
@@ -110,90 +132,196 @@ object Client extends ZIOAppDefault:
   def selectedHref(): Option[String] =
     document.querySelector("[data-selected='true']").flatMap(_.getAttribute("href")).filter(_.nonEmpty)
 
-  /** Wire the page. `close` removes listeners and closes its approval inbox. */
-  private[watch] def install(): IO[ApprovalError, Installed] = ZIO.suspendSucceed {
-    var pinned        = true
-    var pending       = 0
-    var busy          = false
-    var idleListeners = List.empty[IO[ApprovalError, Unit] => Unit]
-    val idle          = ZIO.asyncInterrupt[Any, ApprovalError, Unit] { complete =>
-      if !busy then Right(ZIO.unit)
-      else
-        idleListeners = complete :: idleListeners
-        Left(ZIO.succeed { idleListeners = idleListeners.filterNot(_ == complete) })
-    }
-    def finish(): Unit =
-      busy = false
-      val listeners = idleListeners
-      idleListeners = Nil
-      listeners.foreach(_(ZIO.unit))
-    val inbox = SubmissionInbox.make()
-    val stops = List.newBuilder[() => Unit]
-
-    def showError(form: HTMLFormElement, error: ApprovalError): Unit =
-      if inbox.isOpen then
-        val queueAlert = Option
-          .when(form.getAttribute("data-watch-mcp-form").nonEmpty)(
-            document.querySelector("[data-watch-mcp-error]")
+  /** Mount the chrome this client owns, then keep the server feed and approval list in its slot. */
+  private[watch] def install(): IO[ApprovalError, Installed] =
+    ZIO.runtime[Any].flatMap { runtime =>
+      def now(effect: UIO[Unit]): Unit =
+        Unsafe.unsafe { implicit unsafe =>
+          val _ = runtime.unsafe.runOrFork(effect)
+        }
+      var pinnedNow     = true
+      var busy          = false
+      var idleListeners = List.empty[IO[ApprovalError, Unit] => Unit]
+      val idle          = ZIO.asyncInterrupt[Any, ApprovalError, Unit] { complete =>
+        if !busy then Right(ZIO.unit)
+        else
+          idleListeners = complete :: idleListeners
+          Left(ZIO.succeed { idleListeners = idleListeners.filterNot(_ == complete) })
+      }
+      def finish(): Unit =
+        busy = false
+        val listeners = idleListeners
+        idleListeners = Nil
+        listeners.foreach(_(ZIO.unit))
+      val inbox  = SubmissionInbox.make()
+      val stops  = List.newBuilder[() => Unit]
+      val opened =
+        for
+          pinned  <- sq(followed)
+          pending <- sq(counted)
+          alert   <- sq("")
+          login   <- sq("")
+          enroll  <- sq("")
+          body    <- ZIO.fromOption(document.body).orElseFail(ApprovalError.Unsupported)
+          host = document.createElement(HtmlTag.div)
+          _ <- ZIO.succeed(body.appendChild(host)).ignore
+          showError = (form: HTMLFormElement, error: ApprovalError) =>
+            if inbox.isOpen then
+              ZIO.succeed {
+                if form.getAttribute("data-watch-mcp-form").nonEmpty then
+                  document.querySelector("[data-watch-mcp-error]").foreach(_.textContent = Some(error.message))
+              } *> alert.set(error.message)
+            else ZIO.unit
+          subs <- AscentApp.mount(
+            chrome(
+              pinned,
+              pending,
+              alert,
+              login,
+              enroll,
+              inbox,
+              () => busy,
+              value => busy = value,
+              showError,
+            ),
+            host,
           )
-          .flatten
-        val message = queueAlert.orElse(form.querySelector("[data-watch-approval]")).getOrElse {
-          val node = document.createElement(HtmlTag.p)
-          node.setAttribute("data-watch-approval", "error")
-          node.setAttribute("role", "alert")
-          val _ = form.appendChild(node)
-          node
-        }
-        message.textContent = Some(error.message)
-
-    def listen(target: EventTarget, kind: String)(handler: Event => Unit): Unit =
-      val listener: js.Function1[Event, Unit] = event => handler(event)
-      stops += (() => target.removeEventListener(kind, listener))
-      target.addEventListener(kind, listener)
-
-    def mark(): Unit =
-      document.querySelector("[data-follow]").foreach { node =>
-        node.setAttribute("data-follow", if pinned then "live" else "paused")
+          _ <- ZIO.succeed(moveIntoSlot(body, host))
+          _ <- pinned
+            .observe { live =>
+              ZIO.succeed {
+                pinnedNow = live
+                val value = if live then "live" else "paused"
+                document.getElementById("feed").foreach(_.setAttribute("data-follow", value))
+              }
+            }
+            .flatMap(subs.add)
+          _ <- pending
+            .observe { count =>
+              ZIO.succeed {
+                val text = if count == 0 then "" else s"$count new"
+                each(document.querySelectorAll("[data-jump='latest']")) { node =>
+                  node.setAttribute("data-pending", count.toString)
+                  node.textContent = Some(text)
+                }
+              }
+            }
+            .flatMap(subs.add)
+          _    <- login.observe(message => ZIO.succeed(write("[data-watch-login-status]", message))).flatMap(subs.add)
+          _    <- enroll.observe(message => ZIO.succeed(write("[data-passkey-feedback]", message))).flatMap(subs.add)
+          page <- ZIO
+            .attempt {
+              def listen(target: EventTarget, kind: String)(handler: Event => Unit): Unit =
+                val listener: js.Function1[Event, Unit] = event => handler(event)
+                stops += (() => target.removeEventListener(kind, listener))
+                target.addEventListener(kind, listener)
+              def applyPatch(data: String, expected: Option[String] = None): Unit =
+                val frame    = readPatch(data)
+                val selector = if frame.selector.isEmpty then "#feed" else frame.selector
+                if frame.elements.nonEmpty && expected.forall(_ == selector) then
+                  document.querySelector(selector).foreach { target =>
+                    val parsed = new DOMParser().parseFromString(frame.elements, "text/html")
+                    parsed.body.flatMap(body => body.children.item(0)).foreach { fresh =>
+                      val before = target.querySelectorAll("[data-row]").length
+                      if frame.mode == "inner" then
+                        clear(target)
+                        parsed.body.foreach(body => drain(body, target))
+                      else target.replaceWith(fresh)
+                      if selector == "#feed" then
+                        val host  = document.querySelector(selector).getOrElse(fresh)
+                        val after = host.querySelectorAll("[data-row]").length
+                        if !pinnedNow then now(pending.update(count => count + math.max(0, after - before)))
+                        else host.scrollTop = host.scrollHeight.toDouble
+                    }
+                  }
+              def connect(source: String, selector: String): Unit =
+                val stream = new EventSource(source)
+                stops += (() => stream.close())
+                listen(stream, "datastar-patch-elements") {
+                  case message: MessageEvent if inbox.isOpen && js.typeOf(message.data) == "string" =>
+                    applyPatch(message.data.toString, Some(selector))
+                  case _ => ()
+                }
+              LoginControl.find().foreach(control => stops += (() => control.button.disabled = true))
+              EnrollmentControl.find().foreach { control =>
+                stops += (() => control.button.disabled = true)
+                control.ready()
+              }
+              def unload(): Unit =
+                inbox.close()
+                stops.result().foreach(stop => stop())
+              listen(window, "pagehide")(_ => unload())
+              listen(window, "beforeunload")(_ => unload())
+              document.querySelector("[data-approval-stream]").flatMap(_.getAttribute("data-approval-stream")).foreach {
+                source => connect(source, "#mcp-approvals")
+              }
+              // Scroll does not bubble, and #feed stays the node the patch replaces.
+              document.getElementById("feed").foreach { box =>
+                listen(box, "scroll") { _ =>
+                  val next = atBottom(box.scrollHeight, box.scrollTop, box.clientHeight)
+                  now(pinned.set(next) *> (if next then pending.set(0) else ZIO.unit))
+                }
+                box.getAttribute("data-stream").filter(_.nonEmpty).foreach(connect(_, "#feed"))
+              }
+              new Installed(
+                stops.result(),
+                data => applyPatch(data),
+                inbox,
+                () => finish(),
+                idle,
+                showError,
+                message => now(login.set(message)),
+                message => now(enroll.set(message)),
+              )
+            }
+            .mapError(_ => ApprovalError.Unsupported)
+        yield page
+      opened.onError { _ =>
+        ZIO.succeed(inbox.close()) *>
+          ZIO.foreachDiscard(stops.result())(stop => ZIO.attempt(stop()).ignore)
       }
+    }
 
-    def setPending(next: Int): Unit =
-      pending = next
-      each(document.querySelectorAll("[data-pending]")) { node =>
-        node.setAttribute("data-pending", next.toString)
-        node.textContent = Some(if next == 0 then "" else s"$next new")
-      }
+  /** Client-owned chrome. The feed and the approval list move into the slot after mount. */
+  private def chrome(
+      pinned: Source[Boolean],
+      pending: Source[Int],
+      alert: Source[String],
+      login: Source[String],
+      enroll: Source[String],
+      inbox: SubmissionInbox,
+      busy: () => Boolean,
+      setBusy: Boolean => Unit,
+      report: (HTMLFormElement, ApprovalError) => UIO[Unit],
+  ): UI[Any] =
+    val follow = pinned.map(live => if live then "live" else "paused")
+    val count  = pending.map(value => if value == 0 then "" else s"$value new")
+    E.div(
+      ascent.ast.Attr.ReactiveAttr("data-follow", follow.map(ascent.domtypes.AttrValue.Str(_))),
+      mark("data-watch-chrome", ""),
+      Events.onSubmit(submitted(inbox, busy, setBusy, report)),
+      Events.onKeyDown.sync(onKey),
+      Events.onClick(clicked(pinned, pending, login, enroll, inbox, busy, setBusy)),
+      Events.onChange.sync(changed),
+      E.p(Aria.role("alert"), mark("data-watch-approval", "error"), alert),
+      E.span(
+        ascent.ast.Attr
+          .ReactiveAttr("data-pending", pending.map(value => ascent.domtypes.AttrValue.Str(value.toString))),
+        count,
+      ),
+      E.p(Aria.role("status"), login),
+      E.p(Aria.role("status"), enroll),
+      E.div(mark("data-watch-slot", "")),
+    )
 
-    def applyPatch(data: String, expected: Option[String] = None): Unit =
-      val frame    = readPatch(data)
-      val selector = if frame.selector.isEmpty then "#feed" else frame.selector
-      if frame.elements.nonEmpty && expected.forall(_ == selector) then
-        document.querySelector(selector).foreach { target =>
-          val parsed = new DOMParser().parseFromString(frame.elements, "text/html")
-          parsed.body.flatMap(body => body.children.item(0)).foreach { fresh =>
-            val before = target.querySelectorAll("[data-row]").length
-            if frame.mode == "inner" then
-              clear(target)
-              parsed.body.foreach(body => drain(body, target))
-            else target.replaceWith(fresh)
-            if selector == "#feed" then
-              val host  = document.querySelector(selector).getOrElse(fresh)
-              val after = host.querySelectorAll("[data-row]").length
-              if !pinned then setPending(pending + math.max(0, after - before))
-              else host.scrollTop = host.scrollHeight.toDouble
-          }
-        }
-
-    def connect(source: String, selector: String): Unit =
-      val stream = new EventSource(source)
-      stops += (() => stream.close())
-      listen(stream, "datastar-patch-elements") {
-        case message: MessageEvent if inbox.isOpen && js.typeOf(message.data) == "string" =>
-          applyPatch(message.data.toString, Some(selector))
-        case _ => ()
-      }
-
-    val setup = ZIO.attempt {
-      listen(document, "submit") { event =>
+  private def submitted(
+      inbox: SubmissionInbox,
+      busy: () => Boolean,
+      setBusy: Boolean => Unit,
+      report: (HTMLFormElement, ApprovalError) => UIO[Unit],
+  )(ev: ascent.ast.AscentEvent): UIO[Unit] =
+    ev.raw match
+      case event: Event =>
         event.target match
           case Some(form: HTMLFormElement) if form.getAttribute("data-watch-auth-form").isEmpty =>
             val submitter =
@@ -203,9 +331,9 @@ object Client extends ZIOAppDefault:
                   case _                             => None
               else None
             val method = submitter.flatMap(_.getAttribute("formmethod")).getOrElse(form.method)
-            if form.method.equalsIgnoreCase("post") || method.equalsIgnoreCase("post") then
-              event.preventDefault()
-              if !busy && inbox.isOpen then
+            if inbox.isOpen && (form.method.equalsIgnoreCase("post") || method.equalsIgnoreCase("post")) then
+              ev.preventDefaultNow()
+              if !busy() then
                 val snapshot = scala.util
                   .Try(Approval.snapshot(form, submitter, window.location.href))
                   .toEither
@@ -213,91 +341,77 @@ object Client extends ZIOAppDefault:
                   .map(_ => ApprovalError.Malformed)
                   .flatten
                 snapshot match
-                  case Left(error)    => showError(form, error)
+                  case Left(error)    => report(form, error)
                   case Right(request) =>
-                    busy = true
-                    if request.action != SubmissionAction.Steer then
-                      document.querySelector("[data-watch-mcp-error]").foreach(_.textContent = None)
-                    inbox.offer(WatchAction.Submit(request))
+                    ZIO.succeed {
+                      setBusy(true)
+                      if request.action != SubmissionAction.Steer then
+                        document.querySelector("[data-watch-mcp-error]").foreach(_.textContent = None)
+                      inbox.offer(WatchAction.Submit(request))
+                    }
+              else ZIO.unit
+            else ZIO.unit
+          case _ => ZIO.unit
+      case _ => ZIO.unit
+
+  private def clicked(
+      pinned: Source[Boolean],
+      pending: Source[Int],
+      login: Source[String],
+      enroll: Source[String],
+      inbox: SubmissionInbox,
+      busy: () => Boolean,
+      setBusy: Boolean => Unit,
+  )(ev: ascent.ast.AscentEvent): UIO[Unit] =
+    if marked(ev, "data-jump").nonEmpty then
+      document.getElementById("feed").orElse(document.body).foreach { node =>
+        node.scrollTop = node.scrollHeight.toDouble
+      }
+      pinned.set(true) *> pending.set(0)
+    else if marked(ev, "data-watch-login").nonEmpty && !busy() && inbox.isOpen then
+      LoginControl.find() match
+        case Some(control) =>
+          val message = "Use an enrolled passkey to sign in."
+          setBusy(true)
+          control.button.disabled = true
+          control.show(message)
+          inbox.offer(WatchAction.SignIn(control))
+          login.set(message)
+        case None => ZIO.unit
+    else if marked(ev, "data-enroll-passkey").nonEmpty && !busy() && inbox.isOpen then
+      EnrollmentControl.find() match
+        case Some(control) =>
+          setBusy(true)
+          control.waiting()
+          inbox.offer(WatchAction.Enroll(control))
+          enroll.set("Create a passkey on your device.")
+        case None => ZIO.unit
+    else ZIO.unit
+
+  private def changed(ev: ascent.ast.AscentEvent): Unit =
+    ev.raw match
+      case event: Event =>
+        event.target match
+          case Some(node: Element) if node.getAttribute("data-chrome-part").contains("picker") =>
+            pickerHref(ev.targetValue.getOrElse(controlValue(node))).foreach(go)
+          case Some(node: Element) if node.getAttribute("data-search").contains("q") =>
+            searchHref(window.location.href, ev.targetValue.getOrElse(controlValue(node))).foreach(go)
           case _ => ()
-      }
-      LoginControl.find().foreach { control =>
-        listen(control.button, "click") { _ =>
-          if !busy && inbox.isOpen then
-            busy = true
-            control.button.disabled = true
-            control.show("Use an enrolled passkey to sign in.")
-            inbox.offer(WatchAction.SignIn(control))
-        }
-        stops += (() => control.button.disabled = true)
-      }
-      EnrollmentControl.find().foreach { control =>
-        listen(control.button, "click") { _ =>
-          if !busy && inbox.isOpen then
-            busy = true
-            control.waiting()
-            inbox.offer(WatchAction.Enroll(control))
-        }
-        stops += (() => control.button.disabled = true)
-        control.ready()
-      }
-      def unload(): Unit =
-        inbox.close()
-        stops.result().foreach(stop => stop())
-      listen(window, "pagehide")(_ => unload())
-      listen(window, "beforeunload")(_ => unload())
+      case _ => ()
 
-      document.querySelector("[data-approval-stream]").flatMap(_.getAttribute("data-approval-stream")).foreach {
-        source =>
-          connect(source, "#mcp-approvals")
-      }
-      val feed     = document.getElementById("feed")
-      val scroller = feed.orElse(document.body)
-      scroller.foreach { node =>
-        feed.foreach { box =>
-          listen(box, "scroll") { _ =>
-            pinned = atBottom(box.scrollHeight, box.scrollTop, box.clientHeight)
-            mark()
-            if pinned then setPending(0)
-          }
-          box.getAttribute("data-stream").filter(_.nonEmpty).foreach(connect(_, "#feed"))
-        }
-        each(document.querySelectorAll("[data-jump='latest']")) { jump =>
-          listen(jump, "click") { _ =>
-            node.scrollTop = node.scrollHeight.toDouble
-            pinned = true
-            mark()
-            setPending(0)
-          }
-        }
-        document.querySelector("[data-chrome-part='picker']").foreach { picker =>
-          listen(picker, "change")(_ => pickerHref(controlValue(picker)).foreach(go))
-        }
-        document.querySelector("[data-search='q']").foreach { search =>
-          listen(search, "change")(_ => searchHref(window.location.href, controlValue(search)).foreach(go))
-        }
-        listen(document, "keydown") {
-          case key: KeyboardEvent => onKey(key, node)
-          case _                  => ()
-        }
-      }
-      new Installed(stops.result(), data => applyPatch(data), inbox, () => finish(), idle, showError)
+  private def onKey(ev: ascent.ast.AscentEvent): Unit =
+    val focus             = if ev.targetTag.exists(field) then KeyFocus.Field else KeyFocus.Page
+    val (ctrl, meta, alt) = ev.raw match
+      case key: KeyboardEvent => (key.ctrlKey, key.metaKey, key.altKey)
+      case _                  => (false, false, false)
+    val scroller = document.getElementById("feed").orElse(document.body)
+    scroller.foreach { node =>
+      pageKeys match
+        case Some(mode) =>
+          WatchKeys.decide(mode, focus, ev.key.getOrElse(""), ctrl, meta, alt).foreach(perform(_, node))
+        case None =>
+          if focus == KeyFocus.Field && ev.key.contains("Escape") && !ctrl && !meta && !alt then blur()
     }
-    setup.mapError(_ => ApprovalError.Unsupported).onError { _ =>
-      ZIO.succeed(inbox.close()) *>
-        ZIO.foreachDiscard(stops.result())(stop => ZIO.attempt(stop()).ignore)
-    }
-  }
-
-  private def onKey(ev: KeyboardEvent, scroller: Element): Unit =
-    val focus = ev.target match
-      case Some(el: Element) if field(el.tagName) => KeyFocus.Field
-      case _                                      => KeyFocus.Page
-    pageKeys match
-      case Some(mode) =>
-        WatchKeys.decide(mode, focus, ev.key, ev.ctrlKey, ev.metaKey, ev.altKey).foreach(perform(_, scroller))
-      case None =>
-        if focus == KeyFocus.Field && ev.key == "Escape" && !ev.ctrlKey && !ev.metaKey && !ev.altKey then blur()
 
   private def pageKeys: Option[Keys] =
     val raw =
@@ -308,7 +422,73 @@ object Client extends ZIOAppDefault:
       case _       => None
 
   private def field(tag: String): Boolean =
-    tag == "INPUT" || tag == "TEXTAREA" || tag == "SELECT" || tag == "BUTTON"
+    val name = tag.toLowerCase
+    name == "input" || name == "textarea" || name == "select" || name == "button"
+
+  private def followed: Boolean =
+    document.querySelector("[data-follow]").flatMap(_.getAttribute("data-follow")).forall(_ != "paused")
+
+  private def counted: Int =
+    document
+      .querySelector("[data-pending]")
+      .flatMap(_.getAttribute("data-pending"))
+      .flatMap(_.toIntOption)
+      .getOrElse(0)
+
+  private def write(selector: String, message: String): Unit =
+    each(document.querySelectorAll(selector)) { node =>
+      if !chromeNode(node) then node.textContent = Some(message)
+    }
+
+  private def chromeNode(node: Node): Boolean =
+    def walk(current: Option[Node]): Boolean =
+      current match
+        case Some(el: Element) if el.getAttribute("data-watch-chrome").nonEmpty => true
+        case Some(el: Element)                                                  => walk(el.parentNode)
+        case _                                                                  => false
+    walk(Some(node))
+
+  private def moveIntoSlot(body: Element, host: Element): Unit =
+    val saved = snapshot(body).filterNot(_ == host)
+    saved.foreach { node =>
+      val _ = body.removeChild(node)
+    }
+    host.querySelector("[data-watch-slot]") match
+      case Some(slot) =>
+        saved.foreach { node =>
+          val _ = slot.appendChild(node)
+        }
+      case None =>
+        saved.foreach { node =>
+          val _ = body.appendChild(node)
+        }
+
+  private def snapshot(parent: Node): List[Node] =
+    val found                             = List.newBuilder[Node]
+    def walk(current: Option[Node]): Unit =
+      current match
+        case Some(node) =>
+          found += node
+          walk(node.nextSibling)
+        case None => ()
+    walk(parent.firstChild)
+    found.result()
+
+  private def mark(name: String, value: String): ascent.ast.Attr[Any] =
+    ascent.ast.Attr.StaticAttr(name, ascent.domtypes.AttrValue.Str(value))
+
+  private def marked(ev: ascent.ast.AscentEvent, name: String): Option[Element] =
+    def walk(current: Option[Node]): Option[Element] =
+      current match
+        case Some(el: Element) if el.getAttribute(name).nonEmpty => Some(el)
+        case Some(node)                                          => walk(node.parentNode)
+        case None                                                => None
+    ev.raw match
+      case event: Event =>
+        event.target match
+          case Some(node: Node) => walk(Some(node))
+          case _                => None
+      case _ => None
 
   private def perform(action: KeyAction, scroller: Element): Unit =
     action match
@@ -386,15 +566,19 @@ final class Installed private[watch] (
     inbox: SubmissionInbox,
     finish: () => Unit,
     private[watch] val awaitIdle: IO[ApprovalError, Unit],
-    report: (HTMLFormElement, ApprovalError) => Unit,
+    report: (HTMLFormElement, ApprovalError) => UIO[Unit],
+    noteLoginMessage: String => Unit,
+    noteEnrollMessage: String => Unit,
 ):
   def applyPatch(data: String): Unit = if isOpen then patch(data)
 
-  private[watch] def isOpen: Boolean                                              = inbox.isOpen
-  private[watch] def nextAction: IO[ApprovalError, WatchAction]                   = inbox.next
-  private[watch] def awaitClosed: IO[ApprovalError, Unit]                         = inbox.awaitClosed
-  private[watch] def finishSubmission(): Unit                                     = finish()
-  private[watch] def showError(form: HTMLFormElement, error: ApprovalError): Unit = report(form, error)
+  private[watch] def isOpen: Boolean                                                   = inbox.isOpen
+  private[watch] def nextAction: IO[ApprovalError, WatchAction]                        = inbox.next
+  private[watch] def awaitClosed: IO[ApprovalError, Unit]                              = inbox.awaitClosed
+  private[watch] def finishSubmission(): Unit                                          = finish()
+  private[watch] def showError(form: HTMLFormElement, error: ApprovalError): UIO[Unit] = report(form, error)
+  private[watch] def noteLogin(message: String): Unit                                  = noteLoginMessage(message)
+  private[watch] def noteEnroll(message: String): Unit                                 = noteEnrollMessage(message)
 
   def close(): Unit =
     inbox.close()

@@ -23,7 +23,7 @@ object ModelsApp:
     ).withPolicy(SessionCard.policy)
 
   private def script: String =
-    Option(getClass.getResourceAsStream("/terret/session-card.js"))
+    Option(getClass.getResourceAsStream("/terret/models-card.js"))
       .flatMap(source => Using(source)(stream => new String(stream.readAllBytes(), StandardCharsets.UTF_8)).toOption)
       .getOrElse("")
 end ModelsApp

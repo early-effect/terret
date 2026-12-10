@@ -42,7 +42,8 @@ object McpStepUpAuthorization:
 
     override def decide(request: StepUpRequest): UIO[Decision] =
       val action = request.action
-      if action == Models || action == UpsertAlias || action == DeleteAlias then ZIO.succeed(Allow)
+      if action == Models || action == UpsertAlias || action == DeleteAlias || action == RegisterAlias then
+        ZIO.succeed(Allow)
       else if !policy.enabled then ZIO.succeed(Allow)
       else if action.alwaysFresh || policy.alwaysRequire.contains(action) then ZIO.succeed(RequireStepUp)
       else

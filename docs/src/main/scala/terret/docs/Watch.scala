@@ -234,8 +234,9 @@ form posts. They use the same CSRF token as the other watch forms, and they do n
 passkey. The page lists `sol`, `drive/sol`, and `drive/run/sol` for an alias named `sol`. It
 shows whether a secret is saved. It does not echo the secret.
 
-The editor and `ui://terret/models` write the same `models.json`. See
-[Picker names](config.html#picker-names).
+The editor and `ui://terret/models` write the same `models.json`. The form names a provider
+that already exists. It does not record the token command. `register_alias` does, and that call
+stores no secret. See [Picker names](config.html#picker-names).
 """
     ),
   )

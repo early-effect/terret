@@ -1,8 +1,9 @@
 package terret.card
 
-import ascent.dom.*
-import ascent.css.StyleSink
-import ascent.{CssClass, S, px}
+import ascent.*
+import ascent.dom.{Element, document}
+import ascent.dsl.*
+import ascent.js.AscentApp
 import heddle.Endpoint
 import heddle.mcp.apps.ui.*
 import heddle.mcp.apps.{Grant, Shed, UiUri, Visibility}
@@ -12,11 +13,15 @@ import scala.scalajs.js
 import zio.*
 import zio.json.*
 import zio.json.ast.Json
-import zio.stream.ZStream
 
-/** The view follows its launch session, and Cancel stops that turn. The host keeps Cancel from the model. */
+/** The view follows its launch session, and Cancel stops that turn. The host keeps Cancel from the model.
+  *
+  * A tool result that arrives before its input is a successful open, and the host theme is copied onto the mount root.
+  * Neither of those is `Run`, so this view keeps its own bridge and mounts the tree with `AscentApp`.
+  */
 object SessionView extends ZIOAppDefault:
   val NotLive = "not live"
+  case object MissingRoot
 
   private val open =
     Endpoint.post("sessions").in[CardLaunch].out[CardOpened].name("open").mcp("open")
@@ -28,28 +33,24 @@ object SessionView extends ZIOAppDefault:
     Shed(UiUri("ui://terret/session"), "Session", Grant(open, Visibility.Model))((cancel = Grant.app(cancel)))
 
   def run =
-    ZIO
-      .attempt(document.getElementById("app"))
-      .foldZIO(
-        // The linker also runs this main under Node, without a document.
-        _ => ZIO.unit,
-        {
-          case Some(root) => ZIO.scoped(mount(PostMessageBridge.toParent, root) *> ZIO.never)
-          case None       => ZIO.unit
-        },
-      )
+    ZIO.scoped:
+      ZIO
+        .attempt(document.getElementById("app"))
+        .flatMap:
+          case Some(root) => mount(PostMessageBridge.toParent, root)
+          case None       => ZIO.fail(MissingRoot)
+      *> ZIO.never
 
   /** Connects to the host and keeps the card mounted for the caller's scope. */
   def mount(port: ViewPort, root: Element): ZIO[Scope, McpError, Unit] =
-    var notify: String => Unit = _ => ()
-    val onCancel               = (id: String) => notify(id)
-    val clear                  = ZIO.succeed(root.textContent = None)
+    val clear = ZIO.succeed(root.textContent = None)
     for
       stopped <- Promise.make[Nothing, Unit]
       offline <- Promise.make[Nothing, Unit]
       opened  <- Promise.make[Nothing, CardOpened]
       updates <- ZIO.acquireRelease(Queue.sliding[Unit](1))(_.shutdown)
       known   <- Ref.make[LaunchRead](LaunchRead.Unseen)
+      shown   <- sq[CardBody](CardBody.Connecting)
       _       <- ZIO.addFinalizer(clear)
       // Buffer invalidations before subscribing, including any arriving during the first read.
       inbound = port.receive
@@ -83,34 +84,16 @@ object SessionView extends ZIOAppDefault:
           onTeardown = stopped.succeed(()) *> clear,
         ),
       )
-      liveness <- ZIO.succeed {
-        val node = document.createElement(HtmlTag.p)
-        node.setAttribute("id", "liveness")
-        node.textContent = Option.unless(bridge.offersResourceSubscribe)(NotLive)
-        node
-      }
-      _ <- ZIO.foreachDiscard(Face.all)(_.installInto(sheet))
-      _ <- ZStream
-        .asyncScoped[Any, Nothing, String] { emit =>
-          ZIO.acquireRelease(
-            ZIO.succeed { notify = (id: String) => emit(ZIO.succeed(Chunk(id))) }
-          )(_ => ZIO.succeed { notify = _ => () })
-        }
-        .mapZIO(id => bridge.call(_.cancel)(CardStop(id)).either)
-        .runDrain
-        .forkScoped
-      _ <- ZIO.succeed {
-        val _ = root.appendChild(liveness)
-        applyHost(root, bridge.host.hostContext)
-      }
-      _ <- bridge.context.foreach(context => ZIO.succeed(applyHost(root, context))).forkScoped
-      _ <- bridge.run
+      liveness <- sq(if bridge.offersResourceSubscribe then "" else NotLive)
+      _        <- AscentApp.mount(view(shown, liveness, id => bridge.call(_.cancel)(CardStop(id)).ignore), root)
+      _        <- ZIO.succeed(applyHost(root, bridge.host.hostContext))
+      _        <- bridge.context.foreach(context => ZIO.succeed(applyHost(root, context))).forkScoped
+      _        <- bridge.run
         .interruptWhen(stopped)
         .foreach { run =>
           known.get.flatMap { read =>
-            ZIO.succeed(paint(root, liveness, bodyOf(run, read), onCancel)).flatMap { result =>
-              ZIO.foreachDiscard(result)(opened.succeed(_))
-            }
+            val (next, launched) = bodyOf(run, read)
+            shown.set(next) *> ZIO.foreachDiscard(launched)(opened.succeed(_))
           }
         }
         .forkScoped
@@ -122,20 +105,87 @@ object SessionView extends ZIOAppDefault:
                 bridge.unsubscribeResource(SessionStates.uri).ignore.unlessZIO(offline.isDone).unit
               ) *> {
                 val refresh = bridge.readResource(SessionStates.uri).flatMap(decode).flatMap { snapshot =>
-                  ZIO.succeed {
-                    val found = snapshot.sessions.find(_.session == launched.session)
-                    val _     = paint(root, liveness, (afterRead(launched, found), None), onCancel)
-                    liveness.textContent = Some("live")
-                  }
+                  val found = snapshot.sessions.find(_.session == launched.session)
+                  shown.set(afterRead(launched, found)) *> liveness.set("live")
                 }
                 refresh *> (updates.take *> refresh).forever
               }
             }
-            .catchAll(_ => ZIO.succeed(liveness.textContent = Some(NotLive)))
+            .catchAll(_ => liveness.set(NotLive))
         }
         follow.raceFirst(stopped.await).forkScoped
       }
     yield ()
+
+  private def view(shown: Squawk[CardBody], liveness: Squawk[String], onCancel: String => UIO[Unit]): UI[Any] =
+    fragment(E.p(A.id("liveness"), liveness), shown.map(card(_, onCancel)))
+
+  private def card(body: CardBody, onCancel: String => UIO[Unit]): UI[Any] =
+    body match
+      case CardBody.Connecting =>
+        E.article(Face.Card, A.id("session"), data("data-state", "connecting"), pill("connecting", "Connecting"))
+      case CardBody.CallFailed(name, reason) =>
+        E.article(
+          Face.Card,
+          A.id("session"),
+          data("data-state", name.toLowerCase),
+          pill(name.toLowerCase, name),
+          E.p(A.id("session-reason"), reason),
+        )
+      case CardBody.Shown(launched, face, reason, since, workspace, activity) =>
+        val words = SessionFace.label(face)
+        E.article(
+          Face.Card,
+          A.id("session"),
+          data("data-state", words.key),
+          pill(words.key, words.pill),
+          words.note.fold(UI.Empty)(text => E.p(A.id("session-note"), text)),
+          reason.fold(UI.Empty)(text => E.p(A.id("session-reason"), text)),
+          facts(launched, workspace),
+          chips("grants", launched.effective, dropped = false),
+          chips("dropped", launched.dropped, dropped = true),
+          if face == SessionFace.Running then
+            val current = activity.filter(_.nonEmpty).getOrElse(since.fold("Running")(at => s"Running ${elapsed(at)}"))
+            E.p(A.id("now"), current)
+          else UI.Empty,
+          if !words.ended then
+            E.button(
+              Face.Cancel,
+              A.id("cancel"),
+              A.`type`("button"),
+              data("data-session", launched.session),
+              "Cancel",
+              Ev.onClick(_ => onCancel(launched.session)),
+            )
+          else UI.Empty,
+        )
+
+  private def pill(key: String, text: String): UI[Any] =
+    E.p(Face.Pill, A.id("session-state"), data("data-pill", key), text)
+
+  private def facts(opened: CardOpened, workspace: Option[String]): UI[Any] =
+    E.dl(
+      Face.Facts,
+      fact("session", opened.session),
+      fact("model", opened.model.getOrElse("")),
+      fact("workspace", workspace.getOrElse("")),
+    )
+
+  private def fact(name: String, value: String): UI[Any] =
+    fragment(E.dt(name), E.dd(data("data-field", name), value))
+
+  private def chips(name: String, values: Chunk[CardPermission], dropped: Boolean): UI[Any] =
+    E.ul(
+      Face.ChipRow,
+      data("data-chip-row", name),
+      fragment(values.map { permission =>
+        val mark = E.li(Face.Chip, data("data-chip", name), permission.toString)
+        if dropped then E.li(Face.Chip, Face.Dropped, data("data-chip", name), permission.toString) else mark
+      }*),
+    )
+
+  private def data(name: String, value: String): Attr[Any] =
+    Attr.StaticAttr(name, AttrValue.Str(value))
 
   private def decode(contents: Chunk[ResourceContents]): IO[McpError, SessionStates] =
     val body = contents.collectFirst {
@@ -199,59 +249,6 @@ object SessionView extends ZIOAppDefault:
           found.activity,
         )
 
-  private def paint(
-      root: Element,
-      liveness: Element,
-      painted: (CardBody, Option[CardOpened]),
-      onCancel: String => Unit,
-  ): Option[CardOpened] =
-    val (body, launched) = painted
-    root.querySelector("#session").foreach { node =>
-      node.parentNode.foreach { parent =>
-        val _ = parent.removeChild(node)
-      }
-    }
-    val card = document.createElement(HtmlTag.article)
-    card.setAttribute("id", "session")
-    wear(card, Face.Card)
-    body match
-      case CardBody.Connecting =>
-        card.setAttribute("data-state", "connecting")
-        pill(card, "connecting", "Connecting")
-      case CardBody.CallFailed(name, reason) =>
-        card.setAttribute("data-state", name.toLowerCase)
-        pill(card, name.toLowerCase, name)
-        line(card, "session-reason", reason)
-      case CardBody.Shown(launchedCard, face, reason, since, workspace, activity) =>
-        val words = SessionFace.label(face)
-        card.setAttribute("data-state", words.key)
-        pill(card, words.key, words.pill)
-        words.note.foreach(text => line(card, "session-note", text))
-        reason.foreach(text => line(card, "session-reason", text))
-        facts(card, launchedCard, workspace)
-        chips(card, "grants", launchedCard.effective)
-        chips(card, "dropped", launchedCard.dropped)
-        if face == SessionFace.Running then
-          val row = document.createElement(HtmlTag.p)
-          row.setAttribute("id", "now")
-          val current = activity.filter(_.nonEmpty).getOrElse(since.fold("Running")(at => s"Running ${elapsed(at)}"))
-          row.textContent = Some(current)
-          val _ = card.appendChild(row)
-        if !words.ended then
-          val button = document.createElement(HtmlTag.button)
-          button.setAttribute("id", "cancel")
-          button.setAttribute("type", "button")
-          button.setAttribute("data-session", launchedCard.session)
-          button.textContent = Some("Cancel")
-          wear(button, Face.Cancel)
-          val listener: js.Function1[Event, Unit] = _ => onCancel(launchedCard.session)
-          button.addEventListener("click", listener)
-          val _ = card.appendChild(button)
-    val _ = root.appendChild(card)
-    if liveness.parentNode.isEmpty then
-      val _ = root.appendChild(liveness)
-    launched
-
   private def phase(state: CardState): SessionPhase = state match
     case CardState.Open                           => SessionPhase.Open
     case CardState.Running                        => SessionPhase.Running
@@ -284,70 +281,6 @@ object SessionView extends ZIOAppDefault:
       styles.variables.map { (variable, value) => s"${variable.wire}:$value" }.mkString(";")
     }
     if css.nonEmpty then root.setAttribute("style", css)
-
-  private def pill(card: Element, key: String, text: String): Unit =
-    val node = document.createElement(HtmlTag.p)
-    node.setAttribute("id", "session-state")
-    node.setAttribute("data-pill", key)
-    wear(node, Face.Pill)
-    node.textContent = Some(text)
-    val _ = card.appendChild(node)
-
-  private def line(card: Element, id: String, text: String): Unit =
-    val node = document.createElement(HtmlTag.p)
-    node.setAttribute("id", id)
-    node.textContent = Some(text)
-    val _ = card.appendChild(node)
-
-  private def facts(card: Element, opened: CardOpened, workspace: Option[String]): Unit =
-    val list = document.createElement(HtmlTag.dl)
-    wear(list, Face.Facts)
-    field(list, "session", opened.session)
-    field(list, "model", opened.model.getOrElse(""))
-    field(list, "workspace", workspace.getOrElse(""))
-    val _ = card.appendChild(list)
-
-  private def field(list: Element, name: String, value: String): Unit =
-    val term = document.createElement(HtmlTag.dt)
-    val data = document.createElement(HtmlTag.dd)
-    term.textContent = Some(name)
-    data.textContent = Some(value)
-    data.setAttribute("data-field", name)
-    val _ = list.appendChild(term)
-    val _ = list.appendChild(data)
-
-  private def chips(card: Element, name: String, values: Chunk[CardPermission]): Unit =
-    val row = document.createElement(HtmlTag.ul)
-    row.setAttribute("data-chip-row", name)
-    wear(row, Face.ChipRow)
-    values.foreach { permission =>
-      val chip = document.createElement(HtmlTag.li)
-      chip.setAttribute("data-chip", name)
-      wear(chip, Face.Chip)
-      if name == "dropped" then wear(chip, Face.Dropped)
-      chip.textContent = Some(permission.toString)
-      val _ = row.appendChild(chip)
-    }
-    val _ = card.appendChild(row)
-
-  private def wear(node: Element, cls: CssClass): Unit =
-    node.classList.add(cls.className)
-
-  /** The card is painted by hand, so the classes install through a sink instead of an ascent mount. */
-  private val sheet: StyleSink = new StyleSink:
-    def append(key: String, css: String): UIO[Unit] =
-      ZIO.succeed {
-        val found = document.head.flatMap(_.querySelector(s"""style[data-ascent-class="$key"]"""))
-        found match
-          case Some(style) => style.textContent = Some(css)
-          case None        =>
-            document.head.foreach { head =>
-              val style = document.createElement(HtmlTag.style)
-              style.setAttribute("data-ascent-class", key)
-              style.textContent = Some(css)
-              val _ = head.appendChild(style)
-            }
-      }
 
   /** Host theme variables stay in the values. The class names are derived. */
   private object Face:
@@ -384,7 +317,4 @@ object SessionView extends ZIOAppDefault:
         )
     object Dropped extends CssClass(S.color("var(--color-text-warning, inherit)"))
     object Cancel  extends CssClass(S.justifySelf.start)
-
-    val all: Chunk[CssClass] = Chunk(Card, Pill, Facts, ChipRow, Chip, Dropped, Cancel)
-  end Face
 end SessionView

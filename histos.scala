@@ -91,6 +91,18 @@ object build extends HistosBuild:
       PlatformSelection.only(Js),
       RootKind.Sources,
     )
+    val cardLibs = List(
+      zio,
+      zioJson,
+      dep"rocks.earlyeffect::heddle-mcp-apps:0.16.0-SNAPSHOT",
+      dep"rocks.earlyeffect::ascent-core:0.10.2",
+      dep"rocks.earlyeffect::ascent-js:0.11.1",
+      dep"rocks.earlyeffect::ascent-mcp-app:0.10.0",
+      dep"rocks.earlyeffect::ascent-css:0.10.2",
+      scalaJsLibrary,
+      scalaJsScalalib,
+      scalaJsJavalib,
+    )
     val card = module("card", Js)(scala3)
       .in(path"card")
       .roots(domTests, cardWire(Js))
@@ -100,15 +112,7 @@ object build extends HistosBuild:
         ScalacFlag.UnusedAll,
         ScalacFlag.ImplicitConversions,
       )
-      .libraryDependencies(
-        zio,
-        zioJson,
-        dep"rocks.earlyeffect::heddle-mcp-apps:0.16.0-SNAPSHOT",
-        dep"rocks.earlyeffect::ascent-css:0.10.2",
-        scalaJsLibrary,
-        scalaJsScalalib,
-        scalaJsJavalib,
-      )
+      .libraryDependencies(cardLibs*)
       .testDependencies(zioTest, zioTestSbt)
       .jsVersion(JsVersion("1.23.0"))
       .jsModule(JsModuleKind.NoModule)
@@ -116,7 +120,23 @@ object build extends HistosBuild:
       .jsOptimize(JsOptimize.Full)
       // Node. The default test job does not install Node, so name this suite to run it.
       .lane(TestLane.Verify)
-      .main(MainClass("terret.card.CardApp"))
+    // Each document links one main. `card` holds both views and their tests.
+    val sessionCard = module("sessionCard", Js)(scala3)
+      .dependsOn(card)
+      .libraryDependencies(cardLibs*)
+      .jsVersion(JsVersion("1.23.0"))
+      .jsModule(JsModuleKind.NoModule)
+      .jsOptimize(JsOptimize.Full)
+      .lane(TestLane.Verify)
+      .main(MainClass("terret.card.SessionView"))
+    val modelsCard = module("modelsCard", Js)(scala3)
+      .dependsOn(card)
+      .libraryDependencies(cardLibs*)
+      .jsVersion(JsVersion("1.23.0"))
+      .jsModule(JsModuleKind.NoModule)
+      .jsOptimize(JsOptimize.Full)
+      .lane(TestLane.Verify)
+      .main(MainClass("terret.card.ModelsView"))
     val watch = module("watch", Jvm, Js)(scala3)
       .in(path"watch")
       .roots(domTests)
@@ -128,6 +148,8 @@ object build extends HistosBuild:
       )
       .libraryDependencies(
         zio,
+        dep"rocks.earlyeffect::ascent-core:0.10.2".on(Js),
+        dep"rocks.earlyeffect::ascent-js:0.11.1".on(Js),
         dep"rocks.earlyeffect::ascent-dom-facade:0.11.2".on(Js),
         scalaJsLibrary,
         scalaJsScalalib,
@@ -229,6 +251,8 @@ object build extends HistosBuild:
         find,
         github,
         card,
+        sessionCard,
+        modelsCard,
         watch,
       )
 
@@ -326,13 +350,16 @@ end WatchBundle
 object WatchBundle:
   val layer: ULayer[WatchBundle] = ZLayer.succeed(new WatchBundle)
 
-/** Links the session card and emits it as `terret/session-card.js` on the mcp classpath. */
+/** Links each card and emits its script on the mcp classpath. */
 final class CardBundle extends HistosPlugin:
-  val id: PluginId   = PluginId("rocks.earlyeffect.terret-card")
-  private val task   = TaskName("card-bundle")
-  private val card   = ProjectName("card")
-  private val output = OutputName("card-script")
-  private val path   = RepoPath("target/generated/card/session-card.js")
+  val id: PluginId        = PluginId("rocks.earlyeffect.terret-card")
+  private val task        = TaskName("card-bundle")
+  private val session     = ProjectName("sessionCard")
+  private val models      = ProjectName("modelsCard")
+  private val sessionOut  = OutputName("session-script")
+  private val modelsOut   = OutputName("models-script")
+  private val sessionPath = RepoPath("target/generated/card/session-card.js")
+  private val modelsPath  = RepoPath("target/generated/card/models-card.js")
 
   val contribute: Contribution = Contribution(
     List(
@@ -341,15 +368,23 @@ final class CardBundle extends HistosPlugin:
         Seal.Hermetic,
         Set.empty,
         List(DeclaredInput.File(RepoPath("histos.scala"))),
-        List(DeclaredOutput.File(output, path)),
+        List(DeclaredOutput.File(sessionOut, sessionPath), DeclaredOutput.File(modelsOut, modelsPath)),
         List(
-          TaskDep.Link(card, None, Some(JsOptimize.Full)),
+          TaskDep.Link(session, None, Some(JsOptimize.Full)),
+          TaskDep.Link(models, None, Some(JsOptimize.Full)),
           TaskDep.EmitScoped(
             ProjectName("mcp"),
             SourceSet.Main,
             PlatformSelection.only(Jvm),
             EmittedContent.ResourceFile(ResourceName("terret/session-card.js")),
-            output,
+            sessionOut,
+          ),
+          TaskDep.EmitScoped(
+            ProjectName("mcp"),
+            SourceSet.Main,
+            PlatformSelection.only(Jvm),
+            EmittedContent.ResourceFile(ResourceName("terret/models-card.js")),
+            modelsOut,
           ),
         ),
       )
@@ -362,17 +397,29 @@ final class CardBundle extends HistosPlugin:
     if request.id.plugin != id || request.id.name != task then ZIO.fail(PluginRunError.Unknown(request.id))
     else
       for
-        source <- request.linked.filter(link => link.module == card && link.optimize == JsOptimize.Full) match
-          case link :: Nil => ZIO.succeed(link.script)
-          case _           => ZIO.fail(PluginRunError.Failed(PluginDetail("expected one full card link")))
-        destination <- ZIO.fromEither(request.file(output))
-        _           <- ZIO
-          .attemptBlocking {
-            Files.createDirectories(destination.getParent)
-            Files.copy(source, destination, java.nio.file.StandardCopyOption.REPLACE_EXISTING)
-          }
-          .mapError(_ => PluginRunError.Failed(PluginDetail("could not stage the linked session card")))
-      yield PluginOutput("session card staged", List(WrittenFile(output, path)))
+        sessionSource <- linked(request, session, PluginDetail("expected one full session card link"))
+        modelsSource  <- linked(request, models, PluginDetail("expected one full models card link"))
+        sessionDest   <- ZIO.fromEither(request.file(sessionOut))
+        modelsDest    <- ZIO.fromEither(request.file(modelsOut))
+        _             <- copy(sessionSource, sessionDest)
+        _             <- copy(modelsSource, modelsDest)
+      yield PluginOutput(
+        "cards staged",
+        List(WrittenFile(sessionOut, sessionPath), WrittenFile(modelsOut, modelsPath)),
+      )
+
+  private def linked(request: RunRequest, module: ProjectName, missing: PluginDetail) =
+    request.linked.filter(link => link.module == module && link.optimize == JsOptimize.Full) match
+      case link :: Nil => ZIO.succeed(link.script)
+      case _           => ZIO.fail(PluginRunError.Failed(missing))
+
+  private def copy(source: Path, destination: Path) =
+    ZIO
+      .attemptBlocking {
+        Files.createDirectories(destination.getParent)
+        Files.copy(source, destination, java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+      }
+      .mapError(_ => PluginRunError.Failed(PluginDetail("could not stage a linked card")))
 end CardBundle
 
 object CardBundle:

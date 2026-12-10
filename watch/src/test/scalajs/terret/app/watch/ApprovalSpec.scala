@@ -219,11 +219,12 @@ object ApprovalSpec extends ZIOSpecDefault:
               }
               targetPrevented <- ZIO.succeed(dispatch(form, None))
               _               <- page.awaitIdle
+              shown           <- ZIO.succeed(message(form))
             yield assertTrue(
               prevented,
               targetPrevented,
               browser.requestCount() == 0,
-              message(form).contains(ApprovalError.UnsafeTarget.message),
+              shown.contains(ApprovalError.UnsafeTarget.message),
             )
           }
         }
@@ -265,11 +266,12 @@ object ApprovalSpec extends ZIOSpecDefault:
                       val rawId: js.UndefOr[ArrayBuffer]        = js.undefined
                       val response: js.UndefOr[AssertionResult] = js.undefined)
               }
-              _ <- page.awaitIdle
+              _     <- page.awaitIdle
+              shown <- ZIO.succeed(message(form))
             yield assertTrue(
               browser.requestCount() == 1,
               browser.ceremonyCount() == 1,
-              message(form).nonEmpty,
+              shown.nonEmpty,
               prompt(form).contains("λ 🌲\nnext"),
             )
           }
@@ -302,11 +304,12 @@ object ApprovalSpec extends ZIOSpecDefault:
                   case "json" => browser.initial.resolve(json(403, "not json"))
                   case _      => browser.initial.reject()
               }
-              _ <- page.awaitIdle
+              _     <- page.awaitIdle
+              shown <- ZIO.succeed(message(form))
             yield assertTrue(
               browser.requestCount() == 1,
               browser.ceremonyCount() == 0,
-              message(form).nonEmpty,
+              shown.nonEmpty,
               form.querySelector("img").isEmpty,
             )
           }
@@ -395,12 +398,13 @@ object ApprovalSpec extends ZIOSpecDefault:
                   case "network"  => browser.approved.reject()
                   case _          => browser.approved.resolve(json(403, s"""{"error":"$code"}"""))
               }
-              _ <- page.awaitIdle
+              _     <- page.awaitIdle
+              shown <- ZIO.succeed(message(form))
             yield assertTrue(
               browser.requestCount() == 2,
               browser.ceremonyCount() == 1,
               browser.navigationCount() == 0,
-              message(form).nonEmpty,
+              shown.nonEmpty,
             )
           }
         }
@@ -415,10 +419,11 @@ object ApprovalSpec extends ZIOSpecDefault:
               (page, form, browser) = fixture
               prevented <- ZIO.succeed(dispatch(form, None))
               _         <- page.awaitIdle
+              shown     <- ZIO.succeed(message(form))
             yield assertTrue(
               prevented,
               browser.requestCount() == 0,
-              message(form).contains(ApprovalError.UnsafeTarget.message),
+              shown.contains(ApprovalError.UnsafeTarget.message),
             )
           }
         }
@@ -457,9 +462,10 @@ object ApprovalSpec extends ZIOSpecDefault:
               fixture <- approvedPending
               (page, form, browser) = fixture
               payload               = js.JSON.stringify(js.Dynamic.literal(location = url))
-              _ <- ZIO.succeed(browser.approved.resolve(json(200, payload)))
-              _ <- page.awaitIdle
-            yield assertTrue(browser.navigationCount() == 0, browser.requestCount() == 2, message(form).nonEmpty)
+              _     <- ZIO.succeed(browser.approved.resolve(json(200, payload)))
+              _     <- page.awaitIdle
+              shown <- ZIO.succeed(message(form))
+            yield assertTrue(browser.navigationCount() == 0, browser.requestCount() == 2, shown.nonEmpty)
           }
         }
         .map(results => results.foldLeft(assertTrue(true))(_ && _))
@@ -789,7 +795,9 @@ next</textarea><input type="checkbox" name="check" value="yes" checked><input ty
     event.defaultPrevented
 
   private def message(form: HTMLFormElement): Option[String] =
-    form.querySelector("[data-watch-approval]").flatMap(_.textContent)
+    val inForm = form.querySelector("[data-watch-approval]").flatMap(_.textContent).filter(_.nonEmpty)
+    val alert  = document.querySelector("[data-watch-approval]").flatMap(_.textContent).filter(_.nonEmpty)
+    inForm.orElse(alert)
   private def prompt(form: HTMLFormElement): Option[String] =
     form.querySelector("textarea").collect { case area: HTMLTextAreaElement => area.value }
   private def headers(options: RequestInit): Headers  = new Headers(options.headers.getOrElse(js.undefined))

@@ -29,6 +29,7 @@ object NodeDom:
     "Event",
     "KeyboardEvent",
     "MouseEvent",
+    "ShadowRoot",
   )
 
   private final case class Opened(window: js.Dynamic, saved: List[(String, js.Dynamic)]):
