@@ -18,8 +18,7 @@ private[watch] object WatchLoginPage:
   def login(token: String, choices: Choices): UIO[Response] =
     document(
       "Sign in to Terret Watch",
-      if choices.passkey then
-        E.button(A.`type`("button"), data("data-watch-login", token), "Sign in with a passkey")
+      if choices.passkey then E.button(A.`type`("button"), data("data-watch-login", token), "Sign in with a passkey")
       else empty,
       if choices.github then form("/watch/github/start", token)(E.button("Sign in with GitHub")) else empty,
       if choices.access then E.p(E.a(A.href("/watch"), "Continue through Cloudflare Access")) else empty,

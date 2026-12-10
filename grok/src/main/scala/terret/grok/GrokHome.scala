@@ -78,9 +78,9 @@ object GrokHome:
 
     def resumable(history: UUID, session: GrokSessionId): IO[GrokHomeError, Resume] =
       restored(history).flatMap { store =>
-        migrate(store) *> ZIO.attemptBlocking(classifySummary(store, session.value)).mapError(_ =>
-          GrokHomeError.HistoryUnavailable
-        )
+        migrate(store) *> ZIO
+          .attemptBlocking(classifySummary(store, session.value))
+          .mapError(_ => GrokHomeError.HistoryUnavailable)
       }
 
     def remove(history: UUID): UIO[Removal] =
@@ -132,8 +132,8 @@ object GrokHome:
       .attemptBlocking(migration(home))
       .mapError(_ => GrokHomeError.HistoryUnavailable)
       .flatMap {
-        case Migration.Ready              => ZIO.unit
-        case Migration.Unsafe             =>
+        case Migration.Ready  => ZIO.unit
+        case Migration.Unsafe =>
           ZIO.logWarning(s"Grok home ${home.getFileName} session layout was not moved") *>
             ZIO.fail(GrokHomeError.HistoryUnavailable)
         case Migration.Move(directories) =>

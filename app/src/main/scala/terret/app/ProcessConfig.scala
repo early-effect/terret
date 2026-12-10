@@ -893,20 +893,20 @@ enum ProcessError:
     case File(error)             => error.render
     case KeyMissing              =>
       "HTTP needs a key: set terret.key.file to a mode 600 env file, or terret.key.service and terret.key.account"
-    case State               => "terret.state must be an absolute directory"
-    case SessionGh(error)    => error.message
+    case State                                           => "terret.state must be an absolute directory"
+    case SessionGh(error)                                => error.message
     case Catalog(terret.catalog.CatalogFault.Malformed)  => "the model catalog is malformed"
     case Catalog(terret.catalog.CatalogFault.Unreadable) => "could not read the model catalog"
     case Catalog(terret.catalog.CatalogFault.Unwritable) => "could not write the model catalog"
     case Catalog(terret.catalog.CatalogFault.Rejected)   => "the model catalog rejected a row"
     case UpstreamClient(_)                               => "could not initialize the upstream HTTP client"
-    case Key(error)          => error.render
-    case KeyBoth             => "set terret.key.file or the keychain item, not both"
-    case KeyPair             => "terret.key.service and terret.key.account are set together"
-    case KeyPath             => "terret.key.file must be an absolute path"
-    case Command(error)      => error.render
-    case Passkey(error)      => passkeyMessage(error)
-    case PasskeyStore(error) => passkeyStoreMessage(error)
+    case Key(error)                                      => error.render
+    case KeyBoth                                         => "set terret.key.file or the keychain item, not both"
+    case KeyPair                                         => "terret.key.service and terret.key.account are set together"
+    case KeyPath                                         => "terret.key.file must be an absolute path"
+    case Command(error)                                  => error.render
+    case Passkey(error)                                  => passkeyMessage(error)
+    case PasskeyStore(error)                             => passkeyStoreMessage(error)
 
   private def passkeyMessage(error: PasskeyError): String =
     error match

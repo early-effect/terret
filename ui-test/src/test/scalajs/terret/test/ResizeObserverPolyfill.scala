@@ -17,3 +17,4 @@ final class ResizeObserverPolyfill(@unused callback: js.Function):
 
   @JSExport
   def disconnect(): Unit = ()
+end ResizeObserverPolyfill

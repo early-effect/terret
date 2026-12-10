@@ -144,7 +144,7 @@ object WsHarnessSpec extends ZIOSpecDefault:
     GrokHarness.make(config, idle, AcpOpen.live(config, idle), sandbox = ShellSandbox.missing, homes = noLocalHome)
 
   private val noLocalHome: GrokHome = new:
-    def reserve                          = ZIO.dieMessage("remote ACP must not reserve a local history")
+    def reserve = ZIO.dieMessage("remote ACP must not reserve a local history")
     def resumable(history: java.util.UUID, session: GrokSessionId) =
       ZIO.dieMessage("remote ACP must not inspect local history")
     def remove(history: java.util.UUID) = ZIO.dieMessage("remote ACP must not remove a local Grok home")
