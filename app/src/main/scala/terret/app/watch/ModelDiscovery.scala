@@ -18,26 +18,80 @@ object ModelDiscovery:
   private val HttpWait  = 5.seconds
   private val BodyCap   = 1024 * 1024
 
-  def sessionModels(aliases: AliasCatalog, catalog: ModelCatalog): UIO[Chunk[String]] =
-    for
-      rows <- aliases.list.orElseSucceed(Chunk.empty)
-      keys <- catalog.known.orElseSucceed(Chunk.empty)
-    yield (rows.flatMap(row => Route.names(row.alias)) ++ keys.map(_.value)).distinct.sorted
+  /** Harness model keys only. A saved alias is a route name, not a key the session opener accepts. */
+  def sessionModels(catalog: ModelCatalog): UIO[Chunk[String]] =
+    catalog.known.orElseSucceed(Chunk.empty).map(keys => Chunk.fromIterable(keys.map(_.value).distinct).sorted)
 
   def form(
       aliases: AliasCatalog,
-      catalog: ModelCatalog,
       query: WatchQuery,
       aws: AwsRun = AwsRun.live,
       configText: UIO[String] = AwsRun.configText,
       profileEnv: UIO[Option[String]] = AwsRun.profileEnv,
   ): UIO[ModelForm] =
+    stage(aliases, query, aws, configText, profileEnv).flatMap { (shown, rest) =>
+      rest match
+        case None         => ZIO.succeed(shown)
+        case Some(review) => review
+    }
+
+  /** Profiles and the selected region from the AWS config file. This does not start a process. */
+  def shell(
+      aliases: AliasCatalog,
+      query: WatchQuery,
+      configText: UIO[String] = AwsRun.configText,
+      profileEnv: UIO[Option[String]] = AwsRun.profileEnv,
+  ): UIO[ModelForm] =
     for
-      workers <- catalog.known.map(_.map(_.value)).orElseSucceed(Chunk.empty)
-      rows    <- aliases.list.orElseSucceed(Chunk.empty)
-      held    <- aliases.providers.orElseSucceed(Chunk.empty)
-      hosts = ModelLists.remembered(rows.map(_.provider match
-        case Provider.OpenAi(base) => base.value))
+      rows <- aliases.list.orElseSucceed(Chunk.empty)
+      held <- aliases.providers.orElseSucceed(Chunk.empty)
+      text <- configText
+      env  <- profileEnv
+      profiles = BedrockGrant.parse(text)
+      names    = profiles.map(_.name)
+      hosts    = hostsOf(rows)
+    yield BedrockGrant.choose(profiles, query.profile, env) match
+      case Left(reason) =>
+        ModelForm(
+          Chunk.empty,
+          Some(reason),
+          None,
+          hosts,
+          Chunk(ModelLists.DefaultRegion),
+          ModelLists.DefaultRegion,
+          names,
+        )
+      case Right(profile) =>
+        val region  = query.region.orElse(profile.region).getOrElse(ModelLists.DefaultRegion)
+        val save    = prepared(query.source, region, query.host, rows, held)
+        val missing =
+          if save.isEmpty then Some("no bedrock auth provider for this region") else None
+        ModelForm(
+          Chunk.empty,
+          missing,
+          save,
+          hosts,
+          Chunk(region),
+          region,
+          names,
+          profile.name,
+          access = Some("Checking which models this role can invoke."),
+          loading = true,
+        )
+
+  /** The role catalog, and the availability filter when the policy allows every model. The filter effect has not run.
+    */
+  def stage(
+      aliases: AliasCatalog,
+      query: WatchQuery,
+      aws: AwsRun = AwsRun.live,
+      configText: UIO[String] = AwsRun.configText,
+      profileEnv: UIO[Option[String]] = AwsRun.profileEnv,
+  ): UIO[(ModelForm, Option[UIO[ModelForm]])] =
+    for
+      rows <- aliases.list.orElseSucceed(Chunk.empty)
+      held <- aliases.providers.orElseSucceed(Chunk.empty)
+      hosts = hostsOf(rows)
       picked <- query.source match
         case ModelSource.Bedrock => bedrock(query, aws, configText, profileEnv)
         case ModelSource.Xai     =>
@@ -69,19 +123,28 @@ object ModelDiscovery:
         if query.source == ModelSource.Bedrock && save.isEmpty && picked.list.unavailable.isEmpty then
           Some("no bedrock auth provider for this region")
         else picked.list.unavailable
-    yield ModelForm(
-      picked.list.models,
-      missing,
-      save,
-      hosts,
-      picked.regions,
-      picked.region,
-      workers.distinct.sorted,
-      picked.profiles,
-      picked.profile,
-      picked.role,
-      picked.session,
-    )
+      publish = (page: BedrockPage) =>
+        ModelForm(
+          page.list.models,
+          missing,
+          save,
+          hosts,
+          page.regions,
+          page.region,
+          page.profiles,
+          page.profile,
+          page.role,
+          page.session,
+          page.access,
+          page.checking,
+        )
+      shown = publish(picked)
+      rest  = Option.when(picked.checking)(review(picked, aws).map(publish))
+    yield (shown, rest)
+
+  private def hostsOf(rows: Chunk[RedactedAlias]): Chunk[String] =
+    ModelLists.remembered(rows.map(_.provider match
+      case Provider.OpenAi(base) => base.value))
 
   /** Sign in or refresh. A profile that is not in the config file never starts a process. The default profile remints
     * the stored provider when one exists. Any other profile is `aws sso login`.
@@ -251,10 +314,48 @@ object ModelDiscovery:
                         )
                       ),
                     json =>
-                      val listed = ModelLists.bedrock(json) match
-                        case Left(reason) => SourceList.Unavailable(reason)
-                        case Right(ids)   => SourceList.Ready(BedrockGrant.visible(grant, region, ids))
-                      ZIO.succeed(page(listed, names, profile.name, role, AwsSession.SignedIn, regions, region)),
+                      ModelLists.bedrock(json) match
+                        case Left(reason) =>
+                          ZIO.succeed(
+                            page(
+                              SourceList.Unavailable(reason),
+                              names,
+                              profile.name,
+                              role,
+                              AwsSession.SignedIn,
+                              regions,
+                              region,
+                            )
+                          )
+                        case Right(ids) =>
+                          val shown = BedrockGrant.visible(grant, region, ids)
+                          if !BedrockGrant.broad(grant, region) then
+                            ZIO.succeed(
+                              page(
+                                SourceList.Ready(shown),
+                                names,
+                                profile.name,
+                                role,
+                                AwsSession.SignedIn,
+                                regions,
+                                region,
+                                Some("Models this role may invoke in this region."),
+                              )
+                            )
+                          else
+                            ZIO.succeed(
+                              page(
+                                SourceList.Ready(shown),
+                                names,
+                                profile.name,
+                                role,
+                                AwsSession.SignedIn,
+                                regions,
+                                region,
+                                Some("Checking which models this role can invoke."),
+                                checking = true,
+                              )
+                            ),
                   ),
         )
 
@@ -297,8 +398,60 @@ object ModelDiscovery:
       session: AwsSession,
       regions: Chunk[String],
       region: String,
+      access: Option[String] = None,
+      checking: Boolean = false,
   ): BedrockPage =
-    BedrockPage(list, profiles, profile, role, session, regions, region)
+    BedrockPage(list, profiles, profile, role, session, regions, region, access, checking)
+
+  private def review(page: BedrockPage, aws: AwsRun): UIO[BedrockPage] =
+    narrow(page.profile, page.region, page.list.models, aws).map { kept =>
+      val (models, note) = kept match
+        case None =>
+          (
+            page.list.models,
+            "This role's policy allows every model in the region. Availability for each model could not be read.",
+          )
+        case Some(open) if open.isEmpty && page.list.models.nonEmpty =>
+          (Chunk.empty[String], "This role cannot invoke any model in this region.")
+        case Some(open) =>
+          (open, "Models this role can invoke in this region.")
+      page.copy(list = SourceList.Ready(models), access = Some(note), checking = false)
+    }
+
+  /** `None` means the availability read could not be trusted, so the caller keeps the policy list. */
+  private def narrow(
+      profile: String,
+      region: String,
+      ids: Chunk[String],
+      aws: AwsRun,
+  ): UIO[Option[Chunk[String]]] =
+    ids.headOption match
+      case None       => ZIO.succeed(Some(Chunk.empty))
+      case Some(head) =>
+        one(profile, region, head, aws).flatMap {
+          case None | Some(BedrockGrant.Access.Unknown) => ZIO.succeed(None)
+          case Some(first)                              =>
+            ZIO
+              .foreachPar(ids.drop(1))(id => one(profile, region, id, aws).map(id -> _))
+              .withParallelism(8)
+              .map { rest =>
+                Some(((head -> Some(first)) +: rest).flatMap {
+                  case (_, Some(BedrockGrant.Access.Blocked)) => Chunk.empty
+                  case (id, _)                                => Chunk(id)
+                })
+              }
+        }
+
+  private def one(
+      profile: String,
+      region: String,
+      model: String,
+      aws: AwsRun,
+  ): UIO[Option[BedrockGrant.Access]] =
+    BedrockGrant.availabilityArgv(region, profile, model) match
+      case Left(_)     => ZIO.succeed(None)
+      case Right(argv) =>
+        aws.run(argv).fold(_ => None, body => Some(BedrockGrant.availability(body)))
 
   private final case class BedrockPage(
       list: SourceList,
@@ -308,6 +461,8 @@ object ModelDiscovery:
       session: AwsSession,
       regions: Chunk[String],
       region: String,
+      access: Option[String] = None,
+      checking: Boolean = false,
   )
 
   private def prepared(

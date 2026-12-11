@@ -5,10 +5,11 @@ import heddle.route.{Handler, PathDsl, Routes}
 import heddle.sse.Sse
 import terret.Terret
 import terret.app.{AuthLog, AuthReason}
-import terret.catalog.{Alias, AliasCatalog, AliasForm, AliasRecords}
+import terret.catalog.{Alias, AliasCatalog, AliasForm, AliasRecords, Resolution}
 import terret.mcp.{McpApprovalQueue, ModelListing}
 import terret.model.ModelCatalog
 import terret.session.SessionId
+import terret.workspace.Workspace
 import zio.durationInt
 import zio.stream.ZStream
 import zio.{Chunk, ZIO}
@@ -26,6 +27,8 @@ object WatchRoutes:
       catalog: ModelCatalog = ModelCatalog.empty,
       aws: ModelDiscovery.AwsRun = ModelDiscovery.AwsRun.live,
       bedrockConfig: ZIO[Any, Nothing, String] = ModelDiscovery.AwsRun.configText,
+      loads: ModelLoads = ModelLoads.ignore,
+      workspaces: Chunk[Workspace] = Chunk.empty,
   ): Routes[AuthLog & WatchViewer, Nothing] =
     import PathDsl.*
     import heddle.route.string
@@ -33,24 +36,60 @@ object WatchRoutes:
       Method.GET / "watch" -> Handler.fromFunctionZIO(request =>
         identified {
           enrollment.flatMap(state =>
-            page(terret, steer, csrf, state, approvals, aliases, catalog, None, request, aws, bedrockConfig)
+            page(
+              terret,
+              steer,
+              csrf,
+              state,
+              approvals,
+              aliases,
+              catalog,
+              None,
+              request,
+              aws,
+              bedrockConfig,
+              loads,
+              workspaces,
+            )
           )
         }
       ),
-      Method.POST / "watch" / "open"   -> Handler.fromFunctionZIO(request => identified { open(steer, csrf, request) }),
+      Method.POST / "watch" / "open" -> Handler.fromFunctionZIO(request =>
+        identified { open(steer, csrf, request, aliases) }
+      ),
       Method.POST / "watch" / "models" -> Handler.fromFunctionZIO(request =>
         identified { saveAlias(aliases, csrf, request) }
       ),
       Method.POST / "watch" / "models" / "login" -> Handler.fromFunctionZIO(request =>
-        identified { login(aliases, csrf, request, aws, bedrockConfig) }
+        identified { login(aliases, csrf, request, aws, bedrockConfig, loads) }
       ),
       Method.POST / "watch" / "models" / "delete" -> Handler.fromFunctionZIO(request =>
         identified { deleteAlias(aliases, csrf, request) }
       ),
+      Method.GET / "watch" / "models" / "catalog" -> Handler.fromFunctionZIO(request =>
+        identified { modelBody(request, loads.catalog) }
+      ),
+      Method.GET / "watch" / "models" / "access" -> Handler.fromFunctionZIO(request =>
+        identified { modelBody(request, loads.access) }
+      ),
       (Method.GET / "watch" / string("id")).handle((id, request) =>
         identified {
           enrollment.flatMap(state =>
-            page(terret, steer, csrf, state, approvals, aliases, catalog, Some(id), request, aws, bedrockConfig)
+            page(
+              terret,
+              steer,
+              csrf,
+              state,
+              approvals,
+              aliases,
+              catalog,
+              Some(id),
+              request,
+              aws,
+              bedrockConfig,
+              loads,
+              workspaces,
+            )
           )
         }
       ),
@@ -62,6 +101,9 @@ object WatchRoutes:
       ),
       (Method.POST / "watch" / string("id") / "cancel").handle((id, request) =>
         identified { cancel(steer, csrf, id, request) }
+      ),
+      (Method.POST / "watch" / string("id") / "delete").handle((id, request) =>
+        identified { deleteSession(steer, csrf, id, request) }
       ),
       (Method.POST / "watch" / string("id") / "resume").handle((id, request) =>
         identified { resume(steer, csrf, id, request) }
@@ -98,6 +140,8 @@ object WatchRoutes:
       request: Request,
       aws: ModelDiscovery.AwsRun,
       bedrockConfig: ZIO[Any, Nothing, String],
+      loads: ModelLoads,
+      workspaces: Chunk[Workspace],
   )(using WatchViewer): ZIO[AuthLog, Nothing, Response] =
     WatchQuery.parse(request.query) match
       case Left(_)      => ZIO.succeed(WatchSecurity.seal(WatchSecurity.badQuery, hsts = true))
@@ -118,6 +162,8 @@ object WatchRoutes:
               Chunk.empty,
               aws,
               bedrockConfig,
+              loads,
+              workspaces,
             )
           case Some(raw) =>
             SessionId.from(raw) match
@@ -150,6 +196,8 @@ object WatchRoutes:
                                 queue,
                                 aws,
                                 bedrockConfig,
+                                loads,
+                                workspaces,
                               )
                             },
                         ),
@@ -169,6 +217,8 @@ object WatchRoutes:
       queue: Chunk[Queued],
       aws: ModelDiscovery.AwsRun,
       bedrockConfig: ZIO[Any, Nothing, String],
+      loads: ModelLoads,
+      workspaces: Chunk[Workspace],
   )(using who: WatchViewer): ZIO[Any, Nothing, Response] =
     for
       nonce   <- Nonce.next
@@ -179,11 +229,25 @@ object WatchRoutes:
       models = listed.fold(_ => Chunk.empty, found => ModelListing.view(found).aliases)
       note   = listed.fold(_ => Some("catalog unreadable"), _ => None)
       choices <-
-        if query.view == WatchView.Sessions then ModelDiscovery.sessionModels(aliases, catalog)
+        if query.view == WatchView.Sessions then ModelDiscovery.sessionModels(catalog)
+        else ZIO.succeed(Chunk.empty)
+      places <-
+        if query.view == WatchView.Sessions then WorkspaceChoices.list(workspaces)
         else ZIO.succeed(Chunk.empty)
       editor <-
-        if query.view == WatchView.Models then ModelDiscovery.form(aliases, catalog, query, aws, bedrockConfig)
-        else ZIO.succeed(ModelForm.empty)
+        if query.view != WatchView.Models then ZIO.succeed(ModelForm.empty)
+        else if query.source != ModelSource.Bedrock || !loads.live then
+          ModelDiscovery.form(aliases, query, aws, bedrockConfig)
+        else
+          ModelDiscovery.shell(aliases, query, bedrockConfig).tap { shell =>
+            val key = for
+              profile <- BedrockGrant.token(shell.profile).toOption
+              region  <- BedrockGrant.token(shell.region).toOption
+            yield ModelLoads.Key(profile, region)
+            ZIO.foreachDiscard(key.filter(_ => shell.loading)) { chosen =>
+              loads.offer(chosen)(ModelDiscovery.stage(aliases, query, aws, bedrockConfig))
+            }
+          }
       body <- WatchPage.render(
         rows,
         selected,
@@ -201,6 +265,7 @@ object WatchRoutes:
         catalogNote = note,
         sessionModels = choices,
         form = editor,
+        workspaces = places,
       )
     yield WatchSecurity.seal(WatchSecurity.html(WatchPage.document(body, nonce, query), nonce), hsts = true)
 
@@ -235,12 +300,13 @@ object WatchRoutes:
       request: Request,
       aws: ModelDiscovery.AwsRun,
       bedrockConfig: ZIO[Any, Nothing, String],
+      loads: ModelLoads,
   )(using WatchViewer): ZIO[AuthLog, Nothing, Response] =
     mutate(csrf, request) { form =>
       aliases.providers.orElseSucceed(Chunk.empty).flatMap { held =>
-        ModelDiscovery.signIn(text(form, "profile"), text(form, "region"), held, aliases, aws, bedrockConfig).map {
-          case Left(_)  => seal(WatchSecurity.notice(BedrockGrant.LoginFailed, Status.BadGateway))
-          case Right(_) => modelsBack(form)
+        ModelDiscovery.signIn(text(form, "profile"), text(form, "region"), held, aliases, aws, bedrockConfig).flatMap {
+          case Left(_)  => ZIO.succeed(seal(WatchSecurity.notice(BedrockGrant.LoginFailed, Status.BadGateway)))
+          case Right(_) => loads.forget(text(form, "profile")).as(modelsBack(form))
         }
       }
     }
@@ -260,6 +326,40 @@ object WatchRoutes:
             )
     }
 
+  private def modelBody(
+      request: Request,
+      read: ModelLoads.Key => ZIO[Any, Nothing, Option[ModelForm]],
+  ): ZIO[Any, Nothing, Response] =
+    val found = for
+      profile <- request.query.get("profile").flatMap(raw => BedrockGrant.token(raw).toOption)
+      region  <- request.query.get("region").flatMap(raw => BedrockGrant.token(raw).toOption)
+    yield ModelLoads.Key(profile, region)
+    found match
+      case None =>
+        ZIO.succeed(WatchSecurity.seal(WatchSecurity.badQuery, hsts = true))
+      case Some(key) =>
+        read(key).map {
+          case None =>
+            WatchSecurity.seal(
+              Response(Status.Ok)
+                .withBody(
+                  Body.text(
+                    """{"models":[],"regions":[],"role":"","session":"SignedOut","note":"","unavailable":"the model list is not ready","checking":false}""",
+                    MediaType.Json,
+                  )
+                )
+                .withHeader("Cache-Control", "no-store"),
+              hsts = true,
+            )
+          case Some(form) =>
+            WatchSecurity.seal(
+              Response(Status.Ok)
+                .withBody(Body.text(ModelLoads.body(form), MediaType.Json))
+                .withHeader("Cache-Control", "no-store"),
+              hsts = true,
+            )
+        }
+
   private def postedBase(form: Form): String =
     if text(form, "source") == ModelSource.Bedrock.wire then
       BedrockGrant.saveBase(text(form, "upstream"), text(form, "region")).getOrElse("")
@@ -268,7 +368,7 @@ object WatchRoutes:
   private def text(form: Form, name: String): String =
     form.get(name).getOrElse("")
 
-  private def open(steer: Steer, csrf: CsrfTokens, request: Request)(using
+  private def open(steer: Steer, csrf: CsrfTokens, request: Request, aliases: AliasCatalog)(using
       WatchViewer
   ): ZIO[AuthLog, Nothing, Response] =
     mutate(csrf, request) { form =>
@@ -278,7 +378,7 @@ object WatchRoutes:
           steer
             .open(spec, summon[WatchViewer].id)
             .foldZIO(
-              error => refused(request, error),
+              error => modelRefusal(aliases, request, error),
               session => ZIO.succeed(back(Some(session.id.value), WatchForm.keys(form))),
             )
     }
@@ -312,6 +412,20 @@ object WatchRoutes:
           .foldZIO(
             error => refused(request, error),
             _ => ZIO.succeed(back(Some(raw), WatchForm.keys(form))),
+          )
+      }
+    }
+
+  private def deleteSession(steer: Steer, csrf: CsrfTokens, raw: String, request: Request)(using
+      WatchViewer
+  ): ZIO[AuthLog, Nothing, Response] =
+    mutate(csrf, request) { form =>
+      known(raw, request) { id =>
+        steer
+          .discard(id, summon[WatchViewer].id)
+          .foldZIO(
+            error => refused(request, error),
+            _ => ZIO.succeed(back(None, WatchForm.keys(form))),
           )
       }
     }
@@ -399,6 +513,23 @@ object WatchRoutes:
       case SteerError.Unknown(_) => deny(request)
       case other                 => ZIO.succeed(seal(failed(other)))
 
+  private def modelRefusal(aliases: AliasCatalog, request: Request, error: SteerError)(using
+      WatchViewer
+  ): ZIO[AuthLog, Nothing, Response] =
+    error match
+      case SteerError.Model(name, _) =>
+        aliases.resolve(name).orElseSucceed(Resolution.Unknown).map { resolution =>
+          seal(WatchSecurity.notice(modelWords(name, resolution), Status.BadRequest))
+        }
+      case other => refused(request, other)
+
+  private def modelWords(name: String, resolution: Resolution): String =
+    resolution match
+      case Resolution.Found(_, _) =>
+        s"$name is a saved alias. A session model is a harness model key. Leave the field empty for the harness default."
+      case Resolution.Unknown | Resolution.IllFormed =>
+        s"$name is not a model key this harness opens"
+
   private def failed(error: SteerError): Response =
     error match
       case SteerError.Unknown(_)     => WatchSecurity.denied
@@ -409,11 +540,12 @@ object WatchRoutes:
       case SteerError.Workspace(_)   => WatchSecurity.notice("bad workspace", Status.BadRequest)
       case SteerError.BadAllow(_)    => WatchSecurity.notice("bad allow", Status.BadRequest)
       case SteerError.Mcp(_)         => WatchSecurity.notice("bad mcp", Status.BadRequest)
-      case SteerError.Model(_, _)    => WatchSecurity.notice("unknown model", Status.BadRequest)
-      case SteerError.Models         => WatchSecurity.notice("bad model", Status.BadGateway)
-      case SteerError.Sessions(_)    => WatchSecurity.notice("session storage unavailable", Status.ServiceUnavailable)
-      case SteerError.Closed         => WatchSecurity.notice("service closing", Status.ServiceUnavailable)
-      case SteerError.Harness(_)     => WatchSecurity.notice("bad request", Status.BadRequest)
+      case SteerError.Model(name, _) =>
+        WatchSecurity.notice(modelWords(name, Resolution.Unknown), Status.BadRequest)
+      case SteerError.Models      => WatchSecurity.notice("bad model", Status.BadGateway)
+      case SteerError.Sessions(_) => WatchSecurity.notice("session storage unavailable", Status.ServiceUnavailable)
+      case SteerError.Closed      => WatchSecurity.notice("service closing", Status.ServiceUnavailable)
+      case SteerError.Harness(_)  => WatchSecurity.notice("bad request", Status.BadRequest)
 
   private def back(id: Option[String], keys: Keys): Response =
     seal(Response.redirect(WatchQuery.path(id, WatchQuery.default.copy(keys = keys)), Status.SeeOther))

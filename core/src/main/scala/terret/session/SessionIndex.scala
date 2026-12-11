@@ -40,6 +40,9 @@ trait SessionIndex:
   def checkpoint(id: SessionId, ref: ContinuationRef): IO[SessionIndexError, CheckpointReceipt]
   def get(id: SessionId): IO[SessionIndexError, Option[SessionRow]]
   def end(id: SessionId, closure: SessionClosure): IO[SessionIndexError, Unit]
+
+  /** Removes one row. A missing id is already gone. */
+  def drop(id: SessionId): IO[SessionIndexError, Unit]
   def forget(workspace: Workspace): IO[SessionIndexError, Chunk[SavedContinuation]]
 end SessionIndex
 
@@ -55,6 +58,7 @@ object SessionIndex:
 
     def get(id: SessionId): IO[SessionIndexError, Option[SessionRow]]                 = ZIO.none
     def end(id: SessionId, closure: SessionClosure): IO[SessionIndexError, Unit]      = ZIO.unit
+    def drop(id: SessionId): IO[SessionIndexError, Unit]                              = ZIO.unit
     def forget(workspace: Workspace): IO[SessionIndexError, Chunk[SavedContinuation]] = ZIO.succeed(Chunk.empty)
 
   /** One index owns writes to `path`. A fresh index reads the latest committed file. */
@@ -128,6 +132,13 @@ object SessionIndex:
             ZIO.unit
           )
         yield ()
+      }
+
+    def drop(id: SessionId): IO[SessionIndexError, Unit] =
+      lock.withPermit {
+        load.flatMap { current =>
+          if current.contains(id) then commit(current.removed(id))(ZIO.unit) else ZIO.unit
+        }
       }
 
     def forget(workspace: Workspace): IO[SessionIndexError, Chunk[SavedContinuation]] =

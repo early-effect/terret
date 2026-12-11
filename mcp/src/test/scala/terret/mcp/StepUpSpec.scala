@@ -534,6 +534,7 @@ object StepUpSpec extends ZIOSpecDefault:
       rows.get.map(row => Option.when(row.session == id)(row))
 
     def end(id: SessionId, closure: SessionClosure): IO[SessionIndexError, Unit]      = ZIO.unit
+    def drop(id: SessionId): IO[SessionIndexError, Unit]                              = ZIO.unit
     def forget(workspace: Workspace): IO[SessionIndexError, Chunk[SavedContinuation]] =
       ZIO.succeed(Chunk.empty)
 

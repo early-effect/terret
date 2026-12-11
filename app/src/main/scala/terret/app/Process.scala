@@ -28,6 +28,7 @@ import terret.app.watch.{
   WatchAuth,
   WatchBootstrap,
   WatchEnrollment,
+  ModelLoads,
   WatchRoutes,
   WatchSessions,
   WatchStreams,
@@ -142,6 +143,7 @@ object Process:
       tunnel <- ZIO.foreach(config.watchAuth.listener(config.access)) { watchPort =>
         for
           streams    <- WatchStreams.make
+          loads      <- ModelLoads.make
           csrf       <- CsrfTokens.make
           steer      <- Steer.make(app.terret, Chunk.from(config.root))
           enrollment <- ZIO.service[PasskeyEnrollment]
@@ -169,6 +171,8 @@ object Process:
               app.approvals,
               app.aliases,
               app.known,
+              loads = loads,
+              workspaces = Chunk.from(config.root),
             ),
             enrollment.policy,
             login.map(_.site).toSet,

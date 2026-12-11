@@ -8,7 +8,7 @@ import terret.card.{ListedModel, SessionFace}
 import terret.catalog.{Route, ShownAuth}
 import terret.event.TurnOutcome
 import terret.mcp.McpApprovalQueue.Pending
-import terret.mcp.SessionReading
+import terret.mcp.{SessionReading, ToolCatalog, ToolPage}
 import terret.permission.Permission
 import terret.session.{Session, SessionState}
 import zio.{Chunk, UIO, ZIO}
@@ -68,25 +68,32 @@ object WatchPage:
       catalogNote: Option[String] = None,
       sessionModels: Chunk[String] = Chunk.empty,
       form: ModelForm = ModelForm.empty,
+      workspaces: Chunk[WorkspaceChoice] = Chunk.empty,
   ): UIO[String] =
-    Html.render(
-      page(
-        rows,
-        selected,
-        feedRows,
-        query,
-        stream,
-        csrf,
-        queue,
-        enrollment,
-        showLogout,
-        approvals,
-        models,
-        catalogNote,
-        sessionModels,
-        form,
+    val catalog =
+      if query.view == WatchView.Tools then ToolCatalog.pages else ZIO.succeed(Chunk.empty[ToolPage])
+    catalog.flatMap { tools =>
+      Html.render(
+        page(
+          rows,
+          selected,
+          feedRows,
+          query,
+          stream,
+          csrf,
+          queue,
+          enrollment,
+          showLogout,
+          approvals,
+          models,
+          catalogNote,
+          sessionModels,
+          form,
+          workspaces,
+          tools,
+        )
       )
-    )
+    }
 
   private[watch] def approvalsHtml(rows: Chunk[Pending], csrf: String): UIO[String] =
     Html.render(approvalList(rows, csrf))
@@ -114,6 +121,8 @@ object WatchPage:
       catalogNote: Option[String],
       sessionModels: Chunk[String],
       form: ModelForm,
+      workspaces: Chunk[WorkspaceChoice],
+      catalog: Chunk[ToolPage],
   ): UI[Any] =
     val shown    = visible(rows, query)
     val ended    = endedIds(rows)
@@ -123,12 +132,13 @@ object WatchPage:
       case WatchView.Sessions =>
         fragment(
           phone(shown, selected, query, tools, statuses, ended),
-          desk(shown, selected, query, tools, statuses, ended),
-          composer(selected, query, csrf, queue, sessionModels),
+          desk(shown, selected, query, csrf, tools, statuses, ended),
+          composer(shown, selected, query, csrf, queue, sessionModels, workspaces),
           feed(feedRows, selected, query, stream),
         )
       case WatchView.Models  => modelsSection(models, catalogNote, query, csrf, form)
       case WatchView.Account => account(enrollment, csrf, showLogout)
+      case WatchView.Tools   => toolsSection(query, catalog)
     E.div(A.id("page"), modeSwitch(selected, query), banner(approvals, csrf), body)
 
   private def phone(
@@ -151,6 +161,7 @@ object WatchPage:
       rows: Chunk[Listed],
       selected: Option[String],
       query: WatchQuery,
+      csrf: String,
       tools: Chunk[String],
       statuses: Chunk[String],
       ended: Set[String],
@@ -161,7 +172,7 @@ object WatchPage:
         data("data-chrome-part", "sidebar"),
         brand,
         emptySessions(rows),
-        sessionLinks(rows, selected, query),
+        sessionLinks(rows, selected, query, csrf),
       ),
       E.div(
         data("data-chrome-part", "main"),
@@ -178,7 +189,7 @@ object WatchPage:
       }),
     )
 
-  private def sessionLinks(rows: Chunk[Listed], selected: Option[String], query: WatchQuery): UI[Any] =
+  private def sessionLinks(rows: Chunk[Listed], selected: Option[String], query: WatchQuery, csrf: String): UI[Any] =
     group(rows.map { row =>
       val id      = row.session.id.value
       val session = row.session
@@ -202,6 +213,7 @@ object WatchPage:
           reason.fold(UI.Empty)(why => E.span(data("data-session-reason", id), why)),
         ),
         sessionFacts(id, session, model),
+        deleteControl(id, query, csrf, finished(session)),
       )
     })
 
@@ -420,15 +432,18 @@ object WatchPage:
     E.button(A.`type`("button"), data("data-jump", "latest"), data("data-pending", "0"), "latest")
 
   private def composer(
+      rows: Chunk[Listed],
       selected: Option[String],
       query: WatchQuery,
       csrf: String,
       queue: Chunk[Queued],
       sessionModels: Chunk[String],
+      workspaces: Chunk[WorkspaceChoice],
   ): UI[Any] =
     E.div(
       data("data-composer", "live"),
       selected.fold(UI.Empty) { id =>
+        val done = rows.find(_.session.id.value == id).exists(row => finished(row.session))
         E.div(
           data("data-steer", "turn"),
           E.div(
@@ -439,6 +454,7 @@ object WatchPage:
             form(s"/watch/$id/resume", query, csrf)(
               E.button(A.`type`("submit"), data("data-control", "resume"), "Resume")
             ),
+            deleteControl(id, query, csrf, done),
           ),
           form(s"/watch/$id/run", query, csrf)(
             E.label(
@@ -461,7 +477,7 @@ object WatchPage:
           queueOf(id, query, csrf, queue),
         )
       },
-      openForm(selected, query, csrf, sessionModels),
+      openForm(selected, query, csrf, sessionModels, workspaces),
     )
 
   private def banner(approvals: Option[Chunk[Pending]], csrf: String): UI[Any] =
@@ -504,6 +520,7 @@ object WatchPage:
     group(
       Chunk(
         (WatchView.Sessions, "Sessions"),
+        (WatchView.Tools, "Tools"),
         (WatchView.Models, "Models"),
         (WatchView.Account, "Account"),
       ).map { (view, label) =>
@@ -563,6 +580,51 @@ object WatchPage:
       E.span(data("data-passkey-feedback", ""), Aria.role("status")),
     )
 
+  private def toolsSection(query: WatchQuery, pages: Chunk[ToolPage]): UI[Any] =
+    val chosen  = query.code.flatMap(name => pages.find(_.name == name))
+    val missing = query.code.filter(name => pages.forall(_.name != name))
+    E.section(
+      A.id("tools"),
+      E.h2("Tools"),
+      E.p(
+        data("data-tools", "lead"),
+        "Every tool Terret exposes. A session does not have to have called one for it to be listed.",
+      ),
+      E.div(
+        data("data-tool-catalog", ""),
+        group(pages.map(row => toolRow(query, row))),
+      ),
+      toolCode(chosen, missing),
+    )
+
+  private def toolRow(query: WatchQuery, page: ToolPage): UI[Any] =
+    E.div(
+      data("data-tool-row", page.name),
+      link(
+        None,
+        query.copy(view = WatchView.Tools, code = Some(page.name)),
+        page.name,
+        "data-tool" -> page.name,
+        "data-on"   -> flag(query.code.contains(page.name)),
+      ),
+      E.p(page.summary),
+    )
+
+  private def toolCode(chosen: Option[ToolPage], missing: Option[String]): UI[Any] =
+    chosen match
+      case Some(page) =>
+        E.div(
+          data("data-tool-pane", page.name),
+          E.h3("Code"),
+          E.pre(data("data-tool-code", page.name), page.code),
+          E.h3("Implementation"),
+          E.pre(data("data-tool-program", page.name), page.program),
+        )
+      case None =>
+        missing match
+          case Some(name) => E.p(data("data-tool-code", "missing"), s"$name is not a tool in this catalog.")
+          case None       => E.p(data("data-tool-code", "empty"), "Choose a tool to see its code.")
+
   private def modelsSection(
       rows: Chunk[ListedModel],
       note: Option[String],
@@ -587,8 +649,19 @@ object WatchPage:
         )
       case ModelSource.Other => combo("host", "Host", editor.hosts, query.host, commit = Some("host"))
       case ModelSource.Xai   => UI.Empty
+    val accessNote = editor.access.fold(UI.Empty) { words =>
+      if editor.loading then
+        E.p(
+          data("data-models", "access"),
+          data("data-catalog", s"/watch/models/catalog?profile=${editor.profile}&region=${editor.region}"),
+          data("data-access", s"/watch/models/access?profile=${editor.profile}&region=${editor.region}"),
+          words,
+        )
+      else E.p(data("data-models", "access"), words)
+    }
     val editorForm = editor.save match
-      case None       => combo("upstream", "Model", editor.models, None, commit = None)
+      case None =>
+        E.div(accessNote, combo("upstream", "Model", editor.models, None, commit = None))
       case Some(save) =>
         E.div(
           ModelsStyle.Form,
@@ -599,8 +672,8 @@ object WatchPage:
             E.input(A.`type`("hidden"), A.name("source"), A.value(query.source.wire)),
             E.input(A.`type`("hidden"), A.name("region"), A.value(editor.region)),
             E.input(A.`type`("hidden"), A.name("profile"), A.value(editor.profile)),
+            accessNote,
             combo("upstream", "Model", editor.models, None, commit = None),
-            combo("worker", "Worker", editor.workers, None, commit = None, placeholder = "harness default"),
             E.button(A.`type`("submit"), data("data-control", "save-alias"), "Save alias"),
           ),
         )
@@ -612,14 +685,14 @@ object WatchPage:
       E.h2("Models"),
       sourceLinks(query),
       note.fold(UI.Empty)(words => E.p(data("data-models", "note"), words)),
-      editor.unavailable.fold(UI.Empty)(words => E.p(data("data-models", "unavailable"), words)),
+      E.p(data("data-models", "unavailable"), editor.unavailable.getOrElse("")),
       source,
       group(rows.map(modelRow(query, csrf, editor, _))),
       editorForm,
     )
 
   private def roleLine(role: String): UI[Any] =
-    if role.isEmpty then UI.Empty else E.p(data("data-role", role), role)
+    E.p(data("data-role", role), role)
 
   private def signIn(query: WatchQuery, csrf: String, editor: ModelForm): UI[Any] =
     val label = editor.session match
@@ -633,11 +706,11 @@ object WatchPage:
     )
 
   private def modelRow(query: WatchQuery, csrf: String, editor: ModelForm, row: ListedModel): UI[Any] =
-    val names = Route.names(row.alias).mkString(" ")
+    val names = Route.names(row.alias)
     E.div(
       data("data-alias", row.alias.value),
       ModelsStyle.Row,
-      E.span(ModelsStyle.Names, names),
+      E.span(ModelsStyle.Names, group(names.map(name => E.span(name)))),
       E.span(data("data-auth", ShownAuth.kind(row.auth)), ShownAuth.words(row.auth)),
       form("/watch/models/delete", query, csrf)(
         E.input(A.`type`("hidden"), A.name("source"), A.value(query.source.wire)),
@@ -654,10 +727,18 @@ object WatchPage:
       query: WatchQuery,
       csrf: String,
       sessionModels: Chunk[String],
+      workspaces: Chunk[WorkspaceChoice],
   ): UI[Any] =
     val summary = E.summary("Open a session")
     val fields  = form("/watch/open", query, csrf)(
-      field("workspace", "Workspace", "text"),
+      combo(
+        "workspace",
+        "Workspace",
+        workspaces.map(_.path),
+        None,
+        commit = None,
+        labelOf = path => workspaces.find(_.path == path).fold(path)(_.label),
+      ),
       combo("model", "Model", sessionModels, None, commit = None),
       allowBoxes,
       E.details(
@@ -712,6 +793,7 @@ object WatchPage:
       value: Option[String],
       commit: Option[String],
       placeholder: String = "",
+      labelOf: String => String = identity,
   ): UI[Any] =
     E.label(
       data("data-field-label", name),
@@ -731,7 +813,7 @@ object WatchPage:
           data("data-combo-list", name),
           Attr.StaticAttr("hidden", AttrValue.Str("")),
           group(suggestions.map { item =>
-            E.button(A.`type`("button"), data("data-combo-option", item), item)
+            E.button(A.`type`("button"), data("data-combo-option", item), labelOf(item))
           }),
         ),
       ),
@@ -778,6 +860,18 @@ object WatchPage:
           ),
         )
       }),
+    )
+
+  private def finished(session: Session): Boolean =
+    SessionReading.face(session) match
+      case SessionFace.Settled(_) | SessionFace.Ended(_)                => true
+      case SessionFace.Opening | SessionFace.Open | SessionFace.Running => false
+
+  private def deleteControl(id: String, query: WatchQuery, csrf: String, shown: Boolean): UI[Any] =
+    when(shown)(
+      form(s"/watch/$id/delete", query, csrf)(
+        E.button(A.`type`("submit"), data("data-control", "delete-session"), "Delete")
+      )
     )
 
   private def form(action: String, query: WatchQuery, csrf: String)(kids: UI[Any]*): UI[Any] =

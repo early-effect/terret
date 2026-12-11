@@ -68,7 +68,11 @@ Leave the worker unset and the harness keeps its own model. A selected worker is
 The watch editor lists models from the place that serves them. xAI is `GET https://api.x.ai/v1/models`.
 Bedrock reads SSO profiles from `~/.aws/config` and lists one profile and one region. The model list
 is that role's invoke allowlist intersected with `aws bedrock list-inference-profiles` for the region.
-A wildcard allow keeps the catalog except ids a deny names. An explicit allow keeps an id only when
+The page paints the profile and region from `~/.aws/config` before any AWS call. A wildcard allow
+keeps the catalog except ids a deny names, and then each remaining id is checked with
+`get-foundation-model-availability` after that list is on the page. A model the role is not
+authorized to invoke, or that the account cannot use in the region, is left out. If that check
+cannot be read, the page says so and keeps the regional catalog. An explicit allow keeps an id only when
 the catalog also names it. If the role cannot read its own policies, the page says so and does not
 treat the catalog as the allowlist. `Sign in` or `Refresh session` is a POST. The default profile
 remints the stored Bedrock provider. Any other profile is `aws sso login` for that profile only.

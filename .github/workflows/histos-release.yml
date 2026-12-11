@@ -10,7 +10,7 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: early-effect/histos/.github/actions/setup@8ac5fdbfc02a5035f934a5488a3b2fb43c9236b4 # 8ac5fdbfc02a5035f934a5488a3b2fb43c9236b4
+      - uses: early-effect/histos/.github/actions/setup@0136bcc85d64aed31c18d38440bc2618c8c9a72f # 0136bcc85d64aed31c18d38440bc2618c8c9a72f
       - run: ./histos doctor --preflight release-terret
       - run: "./histos publish release terret"
         env:

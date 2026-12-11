@@ -155,14 +155,60 @@ object BedrockGrant:
         case None       => grant
     }
 
+  def broad(grant: Grant, region: String): Boolean =
+    !grant.denied.contains("*") && (grant.wildRegions.contains("*") || grant.wildRegions.contains(region))
+
   def visible(grant: Grant, region: String, catalog: Chunk[String]): Chunk[String] =
     if grant.denied.contains("*") then Chunk.empty
     else
       val denied   = grant.denied.toSet
-      val wild     = grant.wildRegions.contains("*") || grant.wildRegions.contains(region)
       val named    = grant.ids.collect { case (place, id) if place == "*" || place == region => id }
-      val fromWild = if wild then catalog else Chunk.empty
+      val fromWild = if broad(grant, region) then catalog else Chunk.empty
       (fromWild ++ named.filter(catalog.contains)).filterNot(denied.contains).distinct.sorted
+
+  /** One availability read. The model id is a single token, so it never reaches a shell. */
+  def availabilityArgv(region: String, profile: String, model: String): Either[String, List[String]] =
+    for
+      place <- Either.cond(realRegion(region), region, "region")
+      name  <- token(profile)
+      id    <- modelId(model)
+    yield List(
+      "aws",
+      "bedrock",
+      "get-foundation-model-availability",
+      "--model-id",
+      id,
+      "--region",
+      place,
+      "--profile",
+      name,
+      "--output",
+      "json",
+    )
+
+  /** What one availability document says. `Unknown` is not treated as denied. */
+  def availability(raw: String): Access =
+    raw.fromJson[Json].toOption.collect { case obj: Json.Obj => obj } match
+      case None      => Access.Unknown
+      case Some(obj) =>
+        val auth      = stringField(obj, "authorizationStatus")
+        val entitled  = stringField(obj, "entitlementAvailability")
+        val place     = stringField(obj, "regionAvailability")
+        val agreement = field(obj, "agreementAvailability").collect { case nested: Json.Obj =>
+          stringField(nested, "status")
+        }.flatten
+        if auth.isEmpty && entitled.isEmpty && place.isEmpty then Access.Unknown
+        else if auth.contains("NOT_AUTHORIZED") || entitled.contains("NOT_AVAILABLE") ||
+          place.contains("NOT_AVAILABLE")
+        then Access.Blocked
+        else if agreement.contains("NOT_AVAILABLE") || agreement.contains("ERROR") || agreement.contains("PENDING")
+        then Access.Blocked
+        else if auth.contains("AUTHORIZED") && entitled.contains("AVAILABLE") && place.contains("AVAILABLE") then
+          Access.Usable
+        else Access.Unknown
+
+  enum Access:
+    case Usable, Blocked, Unknown
 
   def regions(grant: Grant, profileRegion: Option[String]): Chunk[String] =
     val named = grant.ids.map(_._1).filter(_ != "*") ++ grant.wildRegions.filter(_ != "*") ++ profileRegion
@@ -199,8 +245,16 @@ object BedrockGrant:
     if text.startsWith("arn:") && text.length <= 512 && !text.exists(_.isWhitespace) then Right(text)
     else Left("policy arn")
 
+  private def modelId(raw: String): Either[String, String] =
+    val text = raw.trim
+    if text.nonEmpty && text.length <= 140 && !text.startsWith("-") && text.forall(okModel) then Right(text)
+    else Left("model")
+
   private def okToken(ch: Char): Boolean =
     ch.isLetterOrDigit || ch == '-' || ch == '_' || ch == '.'
+
+  private def okModel(ch: Char): Boolean =
+    okToken(ch) || ch == ':' || ch == '/'
 
   private def section(
       draft: Option[Draft],

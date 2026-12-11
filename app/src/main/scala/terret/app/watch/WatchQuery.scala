@@ -23,6 +23,7 @@ final case class WatchQuery(
     region: Option[String] = None,
     host: Option[String] = None,
     profile: Option[String] = None,
+    code: Option[String] = None,
 )
 
 enum WatchKind:
@@ -66,11 +67,13 @@ enum WatchView:
   case Sessions
   case Models
   case Account
+  case Tools
 
   def wire: String = this match
     case WatchView.Sessions => "sessions"
     case WatchView.Models   => "models"
     case WatchView.Account  => "account"
+    case WatchView.Tools    => "tools"
 end WatchView
 
 /** Where a new alias's models are listed from. */
@@ -138,7 +141,7 @@ object WatchQuery:
 
   /** `after` and `datastar` are read elsewhere. Any other unknown key is refused, and so is an oversized value. */
   def parse(params: QueryParams): Either[WatchQueryError, WatchQuery] =
-    if params.toMap.size > 16 then Left(WatchQueryError.Bad("query"))
+    if params.toMap.size > 17 then Left(WatchQueryError.Bad("query"))
     else
       oversized(params).flatMap { _ =>
         unknown(params).flatMap { _ =>
@@ -159,6 +162,7 @@ object WatchQuery:
             region   <- regionOf(params.get("region"))
             host     <- optional("host", params.get("host"))
             profile  <- profileOf(params.get("profile"))
+            code     <- codeOf(params.get("code"))
           yield WatchQuery(
             kinds,
             tool,
@@ -176,6 +180,7 @@ object WatchQuery:
             region,
             host,
             profile,
+            code,
           )
         }
       }
@@ -197,6 +202,7 @@ object WatchQuery:
       differ("source", query.source != ModelSource.Xai, query.source.wire),
       query.region.map(value => pair("region", value)),
       query.host.map(value => pair("host", value)),
+      query.code.map(value => pair("code", value)),
       query.profile.map(value => pair("profile", value)),
     ).flatten
     parts.mkString("&")
@@ -252,6 +258,7 @@ object WatchQuery:
     "region"   -> 32,
     "host"     -> 256,
     "profile"  -> 128,
+    "code"     -> 64,
     "after"    -> 32,
     "datastar" -> 2048,
   )
@@ -298,6 +305,13 @@ object WatchQuery:
       case None                                             => Right(None)
       case Some(value) if BedrockGrant.token(value).isRight => Right(Some(value))
       case Some(_)                                          => Left(WatchQueryError.Bad("profile"))
+
+  private def codeOf(raw: Option[String]): Either[WatchQueryError, Option[String]] =
+    raw.map(_.trim).filter(_.nonEmpty) match
+      case None                                                                                     => Right(None)
+      case Some(value) if value.length <= 64 && value.forall(ch => ch.isLetterOrDigit || ch == '_') =>
+        Right(Some(value))
+      case Some(_) => Left(WatchQueryError.Bad("code"))
 
   private def optional(field: String, raw: Option[String]): Either[WatchQueryError, Option[String]] =
     raw.map(_.trim).filter(_.nonEmpty) match

@@ -11,9 +11,10 @@ import terret.config.TerretConfig
 import terret.hooks.Hooks
 import terret.mcp.HttpStepUp
 import terret.memory.{InMemory, Script}
+import terret.workspace.Workspace
 import zio.json.ast.Json
 import zio.test.*
-import zio.{IO, Scope, ZIO, ZLayer}
+import zio.{Chunk, IO, Scope, ZIO, ZLayer}
 
 import java.nio.file.{Files, Path}
 
@@ -48,6 +49,31 @@ object ModelsWatchSpec extends ZIOSpecDefault:
           !after.contains(secret),
           deleted.status.code == 303,
           !gone.contains("drive/run/sol"),
+        )
+      }
+    },
+    test("a saved alias is not offered or accepted as a session model") {
+      ZIO.scoped {
+        for
+          aliases <- opened
+          csrf    <- CsrfTokens.make
+          token   <- csrf.issue(Viewer)
+          space   <- ZIO.fromEither(Workspace.from("/work")).orElseFail("workspace")
+          memory  <- InMemory.make(Script.echo)
+          terret  <- Terret.make(memory, TerretConfig.closed, Hooks.identity)
+          streams <- WatchStreams.make
+          steer   <- Steer.make(terret, Chunk(space))
+          routes = WatchRoutes.routes(terret, streams, steer, csrf, aliases = aliases)
+          _       <- bodyResponse(routes, post("/watch/models", token, fields*))
+          page    <- body(routes, Request.get("/watch"))
+          alias   <- body(routes, post("/watch/open", token, "workspace" -> "/work", "model" -> "sol"))
+          missing <- body(routes, post("/watch/open", token, "workspace" -> "/work", "model" -> "missing"))
+        yield assertTrue(
+          !page.contains("data-combo-option=\"sol\""),
+          alias.contains("sol is a saved alias"),
+          alias.contains("harness model key"),
+          missing.contains("missing is not a model key this harness opens"),
+          !missing.contains("saved alias"),
         )
       }
     },

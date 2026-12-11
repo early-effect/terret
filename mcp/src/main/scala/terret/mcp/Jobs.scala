@@ -283,6 +283,31 @@ private[mcp] object Jobs:
       "apply, and continuation requires a compatible harness. " +
       "Hosts that support MCP Apps render a read-only session card from this result."
 
+  private[mcp] def toolPages: zio.Chunk[ToolPage] =
+    zio.Chunk(
+      ToolCode.page(open),
+      ToolCode.direct(
+        "remove_worktree",
+        removeWorktreeSummary,
+        summon[heddle.endpoint.Schema[RemoveWorktreeJob]].doc,
+        summon[heddle.endpoint.Schema[RemovedWorktree]].doc,
+      ),
+      ToolCode.page(run),
+      ToolCode.page(status),
+      ToolCode.page(resume),
+      ToolCode.page(exportLog),
+      ToolCode.page(cancel),
+      ToolCode.page(find),
+      ToolCode.page(call),
+      ToolCode.page(inspect),
+      ToolCode.page(listSessions),
+      ToolCode.page(close),
+      ToolCode.page(modelsTool),
+      ToolCode.page(upsertAlias),
+      ToolCode.page(deleteAlias),
+      ToolCode.page(registerAlias),
+    ) ++ GhJobs.toolPages
+
   private val open =
     fallible(Endpoint.post("sessions").in[OpenJob].out[Opened])
       .name("open")

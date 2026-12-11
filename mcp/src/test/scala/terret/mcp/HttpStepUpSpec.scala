@@ -275,6 +275,31 @@ object HttpStepUpSpec extends ZIOSpecDefault:
         )
       }
     },
+    test("alias and sign-in posts return a location without a passkey challenge") {
+      import PathDsl.*
+      withServer(StepUpSupport.registered) { (_, _) =>
+        val back = "/watch?view=models&source=bedrock"
+        val raw  = Routes(
+          Method.POST / "watch" / "models"            -> Handler.succeed(Response.redirect(back, Status.SeeOther)),
+          Method.POST / "watch" / "models" / "login"  -> Handler.succeed(Response.redirect(back, Status.SeeOther)),
+          Method.POST / "watch" / "models" / "delete" -> Handler.succeed(Response.redirect(back, Status.SeeOther)),
+        )
+        val routes = HttpStepUp.watch(raw, StepUpSupport.policy)
+        ZIO
+          .foreach(List("/watch/models", "/watch/models/login", "/watch/models/delete")) { path =>
+            val request = Request
+              .post(path, Body.form(Form("csrf" -> "token", "profile" -> "us-dev")))
+              .withHeader("Accept", "application/json")
+              .withHeader("Host", "127.0.0.1:8081")
+            routes(request).merge.map { response =>
+              response.status == Status.Ok &&
+              json(response).contains(Json.Obj("location" -> Json.Str(back))) &&
+              response.header("Location").isEmpty
+            }
+          }
+          .map(results => assertTrue(results.forall(identity)))
+      }
+    },
     test("watch redirects require a positive explicit JSON media range") {
       import PathDsl.*
       withServer(StepUpSupport.registered) { (_, _) =>

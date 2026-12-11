@@ -7,6 +7,7 @@ import ascent.{sq, UI, Aria, E, Events, Source, Squawk}
 import zio.{Chunk, IO, Scope, Unsafe, UIO, ZIO, ZIOAppDefault}
 
 import scala.annotation.{tailrec, unused}
+import scala.util.Try
 import scala.scalajs.js
 import scala.scalajs.js.annotation.JSGlobal
 
@@ -282,6 +283,18 @@ object Client extends ZIOAppDefault:
                     filterCombo(input)
                   case _ => ()
               }
+              listen(document, "focusout") { event =>
+                event.target match
+                  case Some(input: HTMLInputElement) if input.getAttribute("data-combo-input").nonEmpty =>
+                    val inside = comboOf(input).exists(combo => focusInside(event, combo))
+                    if !inside then comboOf(input).foreach(closeCombo)
+                  case _ => ()
+              }
+              listen(document, "mousedown") { event =>
+                event.target match
+                  case Some(node: Node) if optionOf(node).nonEmpty => event.preventDefault()
+                  case _                                           => ()
+              }
               listen(document, "input") { event =>
                 event.target match
                   case Some(input: HTMLInputElement) if input.getAttribute("data-combo-input").nonEmpty =>
@@ -302,6 +315,7 @@ object Client extends ZIOAppDefault:
                 }
                 box.getAttribute("data-stream").filter(_.nonEmpty).foreach(connect(_, "#feed"))
               }
+              now(loadModels)
               new Installed(
                 stops.result(),
                 data => applyPatch(data),
@@ -318,6 +332,121 @@ object Client extends ZIOAppDefault:
       opened.onError { _ =>
         ZIO.succeed(inbox.close()) *>
           ZIO.foreachDiscard(stops.result())(stop => ZIO.attempt(stop()).ignore)
+      }
+    }
+
+  /** A Bedrock catalog or availability body. Missing fields are empty, so a partial document cannot throw. */
+  private[watch] final case class ModelBody(
+      models: Chunk[String],
+      regions: Chunk[String],
+      role: String,
+      session: String,
+      note: String,
+      unavailable: String,
+      checking: Boolean,
+  )
+
+  private[watch] def readModelBody(raw: String): Option[ModelBody] =
+    Try {
+      val value                      = js.JSON.parse(raw)
+      def text(name: String): String =
+        val field = value.selectDynamic(name)
+        if js.typeOf(field) == "string" then field.toString else ""
+      def flag(name: String): Boolean =
+        val field = value.selectDynamic(name)
+        js.typeOf(field) == "boolean" && field.toString == "true"
+      def items(name: String): Chunk[String] =
+        val field = value.selectDynamic(name)
+        if !js.Array.isArray(field) then Chunk.empty
+        else
+          val size = field.selectDynamic("length").toString.toInt
+          Chunk.fromIterable((0 until size).flatMap { index =>
+            val item = field.selectDynamic(index.toString)
+            Option.when(js.typeOf(item) == "string")(item.toString)
+          })
+      ModelBody(
+        items("models"),
+        items("regions"),
+        text("role"),
+        text("session"),
+        text("note"),
+        text("unavailable"),
+        flag("checking"),
+      )
+    }.toOption
+
+  private[watch] def showModels(body: ModelBody): Unit =
+    fillCombo("region", body.regions)
+    fillCombo("upstream", body.models)
+    document.querySelector("[data-role]").foreach { node =>
+      node.setAttribute("data-role", body.role)
+      node.textContent = Some(body.role)
+    }
+    val signed = body.session == "SignedIn"
+    document.querySelector("[data-sso]").foreach { node =>
+      node.setAttribute("data-sso", if signed then "SignedIn" else "SignedOut")
+      node.textContent = Some(if signed then "Refresh session" else "Sign in")
+    }
+    document.querySelector("[data-models='access']").foreach(_.textContent = Some(body.note))
+    document.querySelector("[data-models='unavailable']").foreach(_.textContent = Some(body.unavailable))
+    document.querySelector("[data-combo-input='upstream']").foreach {
+      case input: HTMLInputElement => filterCombo(input)
+      case _                       => ()
+    }
+
+  private def loadModels: UIO[Unit] =
+    document.querySelector("[data-catalog]").flatMap(_.getAttribute("data-catalog")) match
+      case None      => ZIO.unit
+      case Some(url) =>
+        val access = document.querySelector("[data-access]").flatMap(_.getAttribute("data-access"))
+        fetchJson(url).flatMap {
+          case None       => ZIO.succeed(note("Availability for each model could not be read."))
+          case Some(body) =>
+            ZIO.succeed(showModels(body)) *> (
+              if !body.checking then ZIO.unit
+              else
+                access match
+                  case None       => ZIO.unit
+                  case Some(next) =>
+                    fetchJson(next).flatMap {
+                      case None           => ZIO.succeed(note("Availability for each model could not be read."))
+                      case Some(filtered) => ZIO.succeed(showModels(filtered))
+                    }
+            )
+        }
+
+  private def note(words: String): Unit =
+    document.querySelector("[data-models='access']").foreach(_.textContent = Some(words))
+
+  private def fetchJson(url: String): UIO[Option[ModelBody]] =
+    val options = new RequestInit:
+      method = "GET"
+      headers =
+        val fields = new Headers()
+        fields.set("Accept", "application/json")
+        fields
+      mode = "same-origin"
+      credentials = "same-origin"
+      cache = "no-store"
+      redirect = "error"
+    Approval
+      .promise(window.fetch(url, options), ApprovalError.Network)
+      .flatMap { response =>
+        if response.status != 200 then ZIO.fail(ApprovalError.Network)
+        else Approval.promise(response.text(), ApprovalError.Network)
+      }
+      .flatMap(text => ZIO.succeed(readModelBody(text)))
+      .orElseSucceed(None)
+
+  private def fillCombo(name: String, items: Chunk[String]): Unit =
+    document.querySelector(s"[data-combo-list='$name']").foreach { list =>
+      clear(list)
+      items.foreach { item =>
+        val button = document.createElement(HtmlTag.button)
+        button.setAttribute("type", "button")
+        button.setAttribute("data-combo-option", item)
+        button.textContent = Some(item)
+        val _ = list.appendChild(button)
       }
     }
 
@@ -400,12 +529,12 @@ object Client extends ZIOAppDefault:
   )(ev: ascent.ast.AscentEvent): UIO[Unit] =
     if marked(ev, "data-combo-option").nonEmpty then
       marked(ev, "data-combo-option").foreach { option =>
-        val value = option.textContent.getOrElse("").trim
+        val value =
+          option.getAttribute("data-combo-option").filter(_.nonEmpty).getOrElse(option.textContent.getOrElse("").trim)
         comboOf(option).foreach { combo =>
           combo.querySelector("[data-combo-input]").foreach {
             case input: HTMLInputElement =>
               input.value = value
-              filterCombo(input)
               input.dispatchEvent(
                 new Event(
                   "input",
@@ -413,6 +542,7 @@ object Client extends ZIOAppDefault:
                     bubbles = true,
                 )
               )
+              closeCombo(combo)
             case _ => ()
           }
           combo.getAttribute("data-combo-commit").filter(_.nonEmpty).foreach { key =>
@@ -458,7 +588,7 @@ object Client extends ZIOAppDefault:
       case _ => ()
 
   private def onKey(ev: ascent.ast.AscentEvent): Unit =
-    if !commitCombo(ev) then
+    if !dismissCombo(ev) && !commitCombo(ev) then
       val focus             = if ev.targetTag.exists(field) then KeyFocus.Field else KeyFocus.Page
       val (ctrl, meta, alt) = ev.raw match
         case key: KeyboardEvent => (key.ctrlKey, key.metaKey, key.altKey)
@@ -562,6 +692,21 @@ object Client extends ZIOAppDefault:
       case KeyAction.Insert     => focus("[data-composer] textarea")
       case KeyAction.Blur       => blur()
 
+  /** Escape closes an open list and leaves the cursor in the field. A closed list still blurs. */
+  private def dismissCombo(ev: ascent.ast.AscentEvent): Boolean =
+    ev.raw match
+      case key: KeyboardEvent if key.key == "Escape" && !key.ctrlKey && !key.metaKey && !key.altKey =>
+        key.target match
+          case Some(input: HTMLInputElement) if input.getAttribute("data-combo-input").nonEmpty =>
+            comboOf(input) match
+              case Some(combo) if comboOpen(combo) =>
+                closeCombo(combo)
+                key.preventDefault()
+                true
+              case _ => false
+          case _ => false
+      case _ => false
+
   private def commitCombo(ev: ascent.ast.AscentEvent): Boolean =
     ev.raw match
       case key: KeyboardEvent if key.key == "Enter" =>
@@ -586,7 +731,9 @@ object Client extends ZIOAppDefault:
         else
           val keep = options.item(index) match
             case Some(option: Element) =>
-              val matches = keepSuggestion(input.value, option.textContent.getOrElse(""))
+              val label   = option.textContent.getOrElse("")
+              val stored  = option.getAttribute("data-combo-option").getOrElse("")
+              val matches = keepSuggestion(input.value, label) || keepSuggestion(input.value, stored)
               if matches then option.removeAttribute("hidden") else option.setAttribute("hidden", "")
               matches
             case _ => false
@@ -596,6 +743,30 @@ object Client extends ZIOAppDefault:
         if shown then list.removeAttribute("hidden") else list.setAttribute("hidden", "")
       }
     }
+
+  private def focusInside(event: Event, combo: Element): Boolean =
+    if js.typeOf(js.Dynamic.global.FocusEvent) != "function" then false
+    else
+      event match
+        case moved: FocusEvent =>
+          moved.relatedTarget match
+            case Some(node: Node) => combo.contains(node)
+            case _                => false
+        case _ => false
+
+  private def closeCombo(combo: Element): Unit =
+    combo.querySelector("[data-combo-list]").foreach(_.setAttribute("hidden", ""))
+
+  private def comboOpen(combo: Element): Boolean =
+    combo.querySelector("[data-combo-list]").exists(list => !list.hasAttribute("hidden"))
+
+  private def optionOf(node: Node): Option[Element] =
+    def walk(current: Option[Node]): Option[Element] =
+      current match
+        case Some(el: Element) if el.getAttribute("data-combo-option").nonEmpty => Some(el)
+        case Some(next)                                                         => walk(next.parentNode)
+        case None                                                               => None
+    walk(Some(node))
 
   private def comboOf(node: Node): Option[Element] =
     node match

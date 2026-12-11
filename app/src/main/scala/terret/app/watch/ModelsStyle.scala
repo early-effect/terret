@@ -10,7 +10,13 @@ private[watch] object ModelsStyle:
 
   object Names extends CssClass(S.fontFamily("var(--font-mono, ui-monospace, monospace)"))
 
-  object Row extends CssClass(S.display.flex, S.gap.px(8), S.flexWrap.wrap)
+  object Row
+      extends CssClass(
+        S.display.grid,
+        S.gridTemplateColumns("minmax(0, 1fr) auto auto"),
+        S.alignItems.center,
+        S.gap.px(12),
+      )
 
   val sheet: String = Section.renderCss + Form.renderCss + Names.renderCss + Row.renderCss
 end ModelsStyle

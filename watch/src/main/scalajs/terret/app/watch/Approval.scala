@@ -12,16 +12,18 @@ import scala.scalajs.js.typedarray.{ArrayBuffer, Uint8Array}
 
 private[watch] enum ApprovalError:
   case Unsupported, NoCredential, Cancelled, Expired, Malformed, Network, Refused, UnsafeTarget
+  case Stated(words: String)
 
   def message: String = this match
-    case Unsupported  => "This browser does not support passkey approval."
-    case NoCredential => "No enrolled discoverable passkey was available."
-    case Cancelled    => "Passkey approval was cancelled or no enrolled passkey was available."
-    case Expired      => "Passkey approval expired. Submit again to request approval."
-    case Malformed    => "Passkey approval could not be verified."
-    case Network      => "The approval request failed. Your inputs have been kept."
-    case Refused      => "The server refused passkey approval. Your inputs have been kept."
-    case UnsafeTarget => "The watch action or destination is not allowed."
+    case Unsupported   => "This browser does not support passkey approval."
+    case NoCredential  => "No enrolled discoverable passkey was available."
+    case Cancelled     => "Passkey approval was cancelled or no enrolled passkey was available."
+    case Expired       => "Passkey approval expired. Submit again to request approval."
+    case Malformed     => "Passkey approval could not be verified."
+    case Network       => "The approval request failed. Your inputs have been kept."
+    case Refused       => "The server refused passkey approval. Your inputs have been kept."
+    case UnsafeTarget  => "The watch action or destination is not allowed."
+    case Stated(words) => words
 end ApprovalError
 
 private[watch] final case class Submission(
@@ -111,12 +113,22 @@ private[watch] final class Approval(browser: BrowserPorts):
 
   private def steer(request: Submission, open: () => Boolean): IO[ApprovalError, Unit] =
     for
-      _        <- supported
-      initial  <- post(request.url, request.body, None, open)
-      _        <- ZIO.fail(ApprovalError.Refused).unless(initial.status == 403)
-      approved <- retry(request.url, request.body, initial.body, open)
-      _        <- ZIO.fail(refusal(approved.body)).unless(approved.status == 200)
-      location <- decodeLocation(approved.body, request.url)
+      _       <- supported
+      initial <- post(request.url, request.body, None, open)
+      _       <-
+        if initial.status == 200 then complete(initial, request.url, open)
+        else
+          for
+            _        <- ZIO.fail(ApprovalError.Refused).unless(initial.status == 403)
+            approved <- retry(request.url, request.body, initial.body, open)
+            _        <- complete(approved, request.url, open)
+          yield ()
+    yield ()
+
+  private def complete(reply: Reply, url: String, open: () => Boolean): IO[ApprovalError, Unit] =
+    for
+      _        <- ZIO.fail(refusal(reply.body)).unless(reply.status == 200)
+      location <- decodeLocation(reply.body, url)
       _        <- active(open)
       _        <- ZIO.attempt(if open() then browser.navigate(location)).mapError(_ => ApprovalError.Network)
     yield ()
@@ -195,12 +207,11 @@ private[watch] final class Approval(browser: BrowserPorts):
         }
         response <- promise(browser.fetch(url, options), ApprovalError.Network, open)
         _        <- ZIO.fail(ApprovalError.Refused).when(response.redirected || response.status / 100 == 3)
-        _        <- ZIO
-          .fail(ApprovalError.Malformed)
-          .unless(
-            response.headers.get("Content-Type").exists(_.takeWhile(_ != ';').trim.equalsIgnoreCase("application/json"))
-          )
-        text <- promise(response.text(), ApprovalError.Network)
+        text     <- promise(response.text(), ApprovalError.Network)
+        json = response.headers
+          .get("Content-Type")
+          .exists(_.takeWhile(_ != ';').trim.equalsIgnoreCase("application/json"))
+        _ <- ZIO.fail(ApprovalError.Stated(noticeText(text))).unless(json)
       yield Reply(response.status, text)
     }
 
@@ -238,9 +249,10 @@ end Approval
 
 private[watch] object Approval:
   private val segment  = "[A-Za-z0-9_-]+"
-  private val mutation = s"/watch/(?:open|$segment/(?:run|cancel|resume|queue/$segment(?:/drop)?))".r
-  private val page     = s"/watch(?:/$segment)?".r
-  private val uuid     = "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}".r
+  private val mutation =
+    s"/watch/(?:open|models(?:/(?:login|delete))?|$segment/(?:run|cancel|resume|delete|queue/$segment(?:/drop)?))".r
+  private val page = s"/watch(?:/$segment)?".r
+  private val uuid = "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}".r
 
   private val approve = McpDecision.Approve.pattern
   private val deny    = McpDecision.Deny.pattern
@@ -348,6 +360,21 @@ private[watch] object Approval:
       }
       .mapError(_ => ApprovalError.Malformed)
       .flatMap(ZIO.fromOption(_).orElseFail(ApprovalError.Malformed))
+
+  /** The heading of a watch notice. The client shows this instead of treating the page as a passkey failure. */
+  def noticeText(raw: String): String =
+    val open  = "<h1>"
+    val at    = raw.indexOf(open)
+    val end   = if at < 0 then -1 else raw.indexOf("</h1>", at + open.length)
+    val words =
+      if at < 0 || end < 0 then "The request was refused."
+      else raw.substring(at + open.length, end)
+    decode(words).trim match
+      case ""    => "The request was refused."
+      case found => found
+
+  private def decode(raw: String): String =
+    raw.replace("&quot;", "\"").replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")
 
   def errorCode(text: String): Option[String] =
     scala.util.Try(js.JSON.parse(text).selectDynamic("error").toString).toOption

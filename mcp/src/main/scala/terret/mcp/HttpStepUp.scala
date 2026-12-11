@@ -49,9 +49,9 @@ object HttpStepUp:
         route.method,
         route.path,
         (params, request) =>
-          if route.method == Method.GET || route.method == Method.HEAD || catalogEdit(request) ||
-            localUi(request, origins)
-          then route.run(params, request)
+          if route.method == Method.GET || route.method == Method.HEAD then route.run(params, request)
+          else if catalogEdit(request) || localUi(request, origins) then
+            route.run(params, request).map(watchResponse(request, _))
           else
             for
               prepared <- prepareWatchPost(request)

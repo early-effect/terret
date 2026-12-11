@@ -19,26 +19,26 @@ case $os in
 esac
 java_bin=$(command -v java) || fail "java is not on PATH
 $java_guide"
-java_text=$("$java_bin" -version 2>&1 || true)
-if ! java_found=$(printf '%s\n' "$java_text" | awk '
-  /version "/ {
-    if (match($0, /"[^"]+"/)) {
-      print substr($0, RSTART + 1, RLENGTH - 2)
-      found = 1
-      exit
-    }
-  }
-  END { if (!found) exit 1 }
-'); then
-  fail "java version is unreadable
-$java_guide"
-fi
-java_major=$(printf '%s\n' "$java_found" | awk -F. '{ if ($1 == "1" && NF >= 2) print $2 + 0; else print $1 + 0 }')
-[ "$java_major" -ge 25 ] || fail "java $java_found is older than 25
-$java_guide"
 home=${HISTOS_HOME:-$HOME/.histos}
 shim=$home/bin/histos
 if [ ! -x "$shim" ] || [ "$(hash_of "$shim")" != "$shim_sha" ]; then
+  java_text=$("$java_bin" -version 2>&1 || true)
+  if ! java_found=$(printf '%s\n' "$java_text" | awk '
+    /version "/ {
+      if (match($0, /"[^"]+"/)) {
+        print substr($0, RSTART + 1, RLENGTH - 2)
+        found = 1
+        exit
+      }
+    }
+    END { if (!found) exit 1 }
+  '); then
+    fail "java version is unreadable
+$java_guide"
+  fi
+  java_major=$(printf '%s\n' "$java_found" | awk -F. '{ if ($1 == "1" && NF >= 2) print $2 + 0; else print $1 + 0 }')
+  [ "$java_major" -ge 25 ] || fail "java $java_found is older than 25
+$java_guide"
   dist=${HISTOS_DIST:-https://github.com/early-effect/histos/releases/download/dist}
   case $dist in
     https://*) ;;

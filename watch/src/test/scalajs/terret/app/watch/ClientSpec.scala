@@ -67,6 +67,158 @@ object ClientSpec extends ZIOSpecDefault:
         )
       }
     },
+    test("choosing a suggestion fills the field and closes the list") {
+      mounted { root =>
+        val combo = el("div")
+        combo.setAttribute("data-combo", "upstream")
+        val input = document.createElement(HtmlTag.input)
+        input.setAttribute("data-combo-input", "upstream")
+        val list = el("div")
+        list.setAttribute("data-combo-list", "upstream")
+        list.setAttribute("hidden", "")
+        val option = document.createElement(HtmlTag.button)
+        option.setAttribute("data-combo-option", "global.amazon.ergo-1.0")
+        option.textContent = Some("global.amazon.ergo-1.0")
+        val _ = list.appendChild(option)
+        val _ = combo.appendChild(input)
+        val _ = combo.appendChild(list)
+        val _ = root.appendChild(combo)
+      }.map { _ =>
+        document.querySelector("[data-watch-chrome]").foreach { chrome =>
+          document.querySelector("[data-combo]").foreach { combo =>
+            val _ = chrome.appendChild(combo)
+          }
+        }
+        document.querySelector("[data-combo-input]").foreach { field =>
+          val _ = field.dispatchEvent(
+            new Event(
+              "focusin",
+              new EventInit:
+                bubbles = true,
+            )
+          )
+        }
+        val opened = document.querySelector("[data-combo-list]").exists(list => !list.hasAttribute("hidden"))
+        document.querySelector("[data-combo-option]").foreach { option =>
+          val _ = option.dispatchEvent(
+            new Event(
+              "click",
+              new EventInit:
+                bubbles = true,
+            )
+          )
+        }
+        val value = document.querySelector("[data-combo-input]") match
+          case Some(field: HTMLInputElement) => field.value
+          case _                             => ""
+        val closed = document.querySelector("[data-combo-list]").exists(_.hasAttribute("hidden"))
+        assertTrue(opened, closed, value == "global.amazon.ergo-1.0")
+      }
+    },
+    test("a workspace suggestion submits its path") {
+      mounted { root =>
+        val combo = el("div")
+        combo.setAttribute("data-combo", "workspace")
+        val input = document.createElement(HtmlTag.input)
+        input.setAttribute("data-combo-input", "workspace")
+        val list = el("div")
+        list.setAttribute("data-combo-list", "workspace")
+        list.setAttribute("hidden", "")
+        val option = document.createElement(HtmlTag.button)
+        option.setAttribute("data-combo-option", "/work/histos")
+        option.textContent = Some("histos")
+        val _ = list.appendChild(option)
+        val _ = combo.appendChild(input)
+        val _ = combo.appendChild(list)
+        val _ = root.appendChild(combo)
+      }.map { _ =>
+        document.querySelector("[data-watch-chrome]").foreach { chrome =>
+          document.querySelector("[data-combo]").foreach { combo =>
+            val _ = chrome.appendChild(combo)
+          }
+        }
+        document.querySelector("[data-combo-option]").foreach { option =>
+          val _ = option.dispatchEvent(
+            new Event(
+              "click",
+              new EventInit:
+                bubbles = true,
+            )
+          )
+        }
+        val value = document.querySelector("[data-combo-input]") match
+          case Some(field: HTMLInputElement) => field.value
+          case _                             => ""
+        assertTrue(value == "/work/histos")
+      }
+    },
+    test("leaving the field or pressing escape closes the combo list") {
+      mounted { root =>
+        val combo = el("div")
+        combo.setAttribute("data-combo", "upstream")
+        val input = document.createElement(HtmlTag.input)
+        input.setAttribute("data-combo-input", "upstream")
+        val list = el("div")
+        list.setAttribute("data-combo-list", "upstream")
+        list.setAttribute("hidden", "")
+        val option = document.createElement(HtmlTag.button)
+        option.setAttribute("data-combo-option", "global.amazon.ergo-1.0")
+        option.textContent = Some("global.amazon.ergo-1.0")
+        val _ = list.appendChild(option)
+        val _ = combo.appendChild(input)
+        val _ = combo.appendChild(list)
+        val _ = root.appendChild(combo)
+      }.map { _ =>
+        document.querySelector("[data-watch-chrome]").foreach { chrome =>
+          document.querySelector("[data-combo]").foreach { combo =>
+            val _ = chrome.appendChild(combo)
+          }
+        }
+        def hidden: Boolean =
+          document.querySelector("[data-combo-list]").exists(_.hasAttribute("hidden"))
+        def open(): Unit =
+          document.querySelector("[data-combo-input]").foreach { field =>
+            val _ = field.dispatchEvent(
+              new Event(
+                "focusin",
+                new EventInit:
+                  bubbles = true,
+              )
+            )
+          }
+        open()
+        val opened = !hidden
+        document.querySelector("[data-combo-input]").foreach { field =>
+          val _ = field.dispatchEvent(
+            new Event(
+              "focusout",
+              new EventInit:
+                bubbles = true,
+            )
+          )
+        }
+        val left = hidden
+        open()
+        document.querySelector("[data-combo-option]").foreach { option =>
+          val _ = option.dispatchEvent(
+            new Event(
+              "mousedown",
+              new EventInit:
+                bubbles = true
+                cancelable = true,
+            )
+          )
+        }
+        val kept = !hidden
+        document.querySelector("[data-combo-input]").foreach {
+          case field: HTMLInputElement =>
+            field.focus()
+            press(field, "Escape")
+          case _ => ()
+        }
+        assertTrue(opened, left, kept, hidden)
+      }
+    },
     test("the pin is the bottom 48 pixels") {
       assertTrue(
         Client.atBottom(scrollHeight = 200, scrollTop = 160, clientHeight = 40),
@@ -301,6 +453,38 @@ object ClientSpec extends ZIOSpecDefault:
         val row = document.querySelector("[data-row]").flatMap(_.getAttribute("data-row"))
         ZIO.succeed(assertTrue(row.contains("stay")))
       }
+    },
+    test("a catalog body fills the model list and the role") {
+      val raw =
+        """{"models":["us.xai.grok-4.7"],"regions":["us-west-2"],"role":"Dev","session":"SignedIn","note":"Models this role can invoke in this region.","unavailable":"","checking":false}"""
+      val root = el("div")
+      val role = el("p")
+      role.setAttribute("data-role", "")
+      val note = el("p")
+      note.setAttribute("data-models", "access")
+      val list = el("div")
+      list.setAttribute("data-combo-list", "upstream")
+      val button = el("button")
+      button.setAttribute("data-sso", "SignedOut")
+      button.textContent = Some("Sign in")
+      val _ = root.appendChild(role)
+      val _ = root.appendChild(note)
+      val _ = root.appendChild(list)
+      val _ = root.appendChild(button)
+      document.body.foreach(body => body.appendChild(root))
+      val parsed = Client.readModelBody(raw)
+      parsed.foreach(Client.showModels)
+      val models = document.querySelector("[data-combo-option]").flatMap(_.getAttribute("data-combo-option"))
+      val shown  = document.querySelector("[data-role]").flatMap(_.textContent)
+      val label  = document.querySelector("[data-sso]").flatMap(_.textContent)
+      document.body.foreach(_.removeChild(root))
+      assertTrue(
+        parsed.exists(_.checking == false),
+        Client.readModelBody("nope").isEmpty,
+        models.contains("us.xai.grok-4.7"),
+        shown.contains("Dev"),
+        label.contains("Refresh session"),
+      )
     },
   )
 

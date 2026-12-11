@@ -1,6 +1,6 @@
 package terret.app.watch
 
-import heddle.http.Request
+import heddle.http.{Body, Form, Request, Status}
 import heddle.sse.SseCodec
 import terret.Terret
 import terret.app.AuthLog
@@ -16,7 +16,7 @@ import zio.json.ast.Json
 import zio.stream.ZStream
 import zio.test.*
 import zio.durationInt
-import zio.{Chunk, Queue, Ref, Scope, ZIO}
+import zio.{Chunk, Queue, Ref, Scope, ZIO, ZLayer}
 
 import java.time.Instant
 
@@ -193,6 +193,46 @@ object WatchSpec extends ZIOSpecDefault:
           phone(body).contains("data-chrome-part=\"picker\""),
         ) && assertTrue(
           !phone(body).contains("data-composer")
+        )
+      }
+    },
+    test("a completed session can be deleted from the list") {
+      ZIO.scoped {
+        for
+          memory  <- InMemory.make(Script.echo)
+          terret  <- Terret.make(memory, TerretConfig.closed, Hooks.identity)
+          space   <- ZIO.fromEither(Workspace.from("/work")).mapError(_.toString)
+          session <- terret.open(space).mapError(_.toString)
+          _       <- terret.start(session.id, Prompt("go")).mapError(_.toString)
+          _       <- terret
+            .status(session.id)
+            .mapError(_.toString)
+            .repeatUntil(_.state == SessionState.Settled(TurnOutcome.Completed))
+          streams <- WatchStreams.make
+          csrf    <- CsrfTokens.make
+          token   <- csrf.issue("viewer")
+          steer   <- Steer.make(terret, Chunk(space))
+          routes = WatchRoutes.routes(terret, streams, steer, csrf)
+          page <- routes(Request.get(s"/watch/${session.id.value}"))
+            .provide(AuthLog.live, viewer)
+            .map(_.body.text.getOrElse(""))
+          running <- WatchPage.render(
+            Chunk(Listed(session.copy(state = SessionState.Running), Instant.EPOCH)),
+            Some(session.id.value),
+            Chunk.empty,
+            WatchQuery.default,
+            None,
+            "token",
+            Chunk.empty,
+          )
+          deleted <- routes(posted(s"/watch/${session.id.value}/delete", token)).provide(AuthLog.live, viewer)
+          left    <- terret.list
+        yield assertTrue(
+          page.contains("data-control=\"delete-session\""),
+          page.contains(s"""action="/watch/${session.id.value}/delete""""),
+          !running.contains("data-control=\"delete-session\""),
+          deleted.status == Status.SeeOther,
+          left.isEmpty,
         )
       }
     },
@@ -429,6 +469,16 @@ object WatchSpec extends ZIOSpecDefault:
       ),
       Event.TurnFinished(TurnOutcome.Completed),
     )
+
+  private val viewer = ZLayer.succeed[WatchViewer](WatchViewer.Access("viewer"))
+
+  private def posted(path: String, token: String): Request =
+    Request
+      .post(path, Body.form(Form("csrf" -> token)))
+      .withHeader("Host", "127.0.0.1:8081")
+      .withHeader("Origin", "http://127.0.0.1:8081")
+      .withHeader("Sec-Fetch-Site", "same-origin")
+      .withHeader("Content-Type", "application/x-www-form-urlencoded")
 
   private def started(script: Script): ZIO[Scope, String, Terret] =
     for

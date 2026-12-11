@@ -522,6 +522,38 @@ object TerretSpec extends ZIOSpecDefault:
         )
       }
     },
+    test("discard removes a settled session and refuses a running turn") {
+      ZIO.scoped {
+        for
+          dir       <- scratch
+          index     <- SessionIndex.file(dir.resolve(SessionIndex.FileName))
+          entered   <- Promise.make[Nothing, Unit]
+          release   <- Promise.make[Nothing, Unit]
+          memory    <- InMemory.make(holding(entered, release))
+          terret    <- Terret.make(memory, TerretConfig.closed, Hooks.identity, index = index)
+          root      <- workspace("/work")
+          running   <- terret.open(root)
+          _         <- terret.start(running.id, Prompt("stay"))
+          _         <- entered.await
+          busy      <- terret.discard(running.id).either
+          during    <- terret.list
+          _         <- release.succeed(())
+          _         <- terret.status(running.id).repeatUntil(_.state == SessionState.Settled(TurnOutcome.Completed))
+          _         <- terret.discard(running.id)
+          gone      <- index.get(running.id)
+          listed    <- terret.list
+          again     <- InMemory.make(Script.echo)
+          restarted <- Terret.make(again, TerretConfig.closed, Hooks.identity, index = index)
+          refused   <- restarted.open(root, resume = Some(running.id.value)).either
+        yield assertTrue(
+          busy == Left(TerretError.Busy(running.id)),
+          during.exists(_.id == running.id),
+          gone.isEmpty,
+          listed.isEmpty,
+          refused == Left(TerretError.BadResume),
+        )
+      }
+    },
     test("close stays closed across restart and releases the continuation once") {
       ZIO.scoped {
         for
@@ -653,7 +685,7 @@ object TerretSpec extends ZIOSpecDefault:
           index = new SessionIndex:
             def publish(row: SessionRow)(onCommit: CheckpointReceipt => UIO[Unit]): IO[SessionIndexError, Unit] =
               staging.succeed(row.session) *> ZIO.never
-            export SessionIndex.empty.{checkpoint, end, forget, get}
+            export SessionIndex.empty.{checkpoint, drop, end, forget, get}
           terret  <- Terret.make(memory, TerretConfig.closed, Hooks.identity, index = index)
           root    <- workspace("/work")
           attempt <- terret.open(root).forkScoped

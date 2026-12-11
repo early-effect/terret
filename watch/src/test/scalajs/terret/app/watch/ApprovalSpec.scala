@@ -176,6 +176,41 @@ object ApprovalSpec extends ZIOSpecDefault:
         )
       }
     },
+    test("deleting a session is a watch mutation") {
+      val base = "http://127.0.0.1:8081/watch"
+      assertTrue(
+        Approval.action("/watch/9a0b1484-e82d-4730-bec2-2d8d5da09975/delete", base).isDefined,
+        Approval.action("/watch/delete", base).isEmpty,
+      )
+    },
+    test("a models sign-in follows a finished response without a passkey") {
+      val base = "http://127.0.0.1:8081/watch?view=models&source=bedrock"
+      for
+        allowed <- ZIO.succeed(
+          List("/watch/models/login", "/watch/models", "/watch/models/delete").flatMap(Approval.action(_, base))
+        )
+        fixture <- mounted("/watch/models/login", None)
+        (page, form, browser) = fixture
+        prevented <- ZIO.succeed(submit(form, None))
+        first     <- browser.first.await
+        _         <- ZIO.succeed(
+          browser.initial.resolve(json(200, """{"location":"/watch?view=models&source=bedrock&profile=us-dev"}"""))
+        )
+        _    <- page.awaitIdle
+        gone <- browser.navigation.await
+      yield assertTrue(
+        allowed == List(
+          "http://127.0.0.1:8081/watch/models/login",
+          "http://127.0.0.1:8081/watch/models",
+          "http://127.0.0.1:8081/watch/models/delete",
+        ),
+        prevented,
+        first.url.endsWith("/watch/models/login"),
+        browser.requestCount() == 1,
+        browser.ceremonyCount() == 0,
+        gone.contains("/watch?view=models&source=bedrock&profile=us-dev"),
+      )
+    },
     test("GET forms stay native and a POST submitter cannot bypass interception with GET") {
       for
         fixture <- mounted("/watch/open", None)
@@ -315,6 +350,23 @@ object ApprovalSpec extends ZIOSpecDefault:
           }
         }
         .map(results => results.foldLeft(assertTrue(true))(_ && _))
+    },
+    test("an html refusal shows the notice heading and does not start a ceremony") {
+      val heading = "us.zai.glm-5.4 is not a model key this harness opens"
+      val body    = s"""<!DOCTYPE html><html><body><main><h1>$heading</h1></main></body></html>"""
+      for
+        fixture <- mounted("/watch/open", None)
+        (page, form, browser) = fixture
+        _ <- ZIO.succeed(dispatch(form, None))
+        _ <- browser.first.await
+        _ <- ZIO.succeed(browser.initial.resolve(html(400, body)))
+        _ <- page.awaitIdle
+      yield assertTrue(
+        browser.requestCount() == 1,
+        browser.ceremonyCount() == 0,
+        message(form).contains(heading),
+        Approval.noticeText("<h1>a &amp; b</h1>") == "a & b",
+      )
     },
     test("expiry while the ceremony is pending prevents an approved retry") {
       for
@@ -801,6 +853,13 @@ next</textarea><input type="checkbox" name="check" value="yes" checked><input ty
   private def prompt(form: HTMLFormElement): Option[String] =
     form.querySelector("textarea").collect { case area: HTMLTextAreaElement => area.value }
   private def headers(options: RequestInit): Headers  = new Headers(options.headers.getOrElse(js.undefined))
+  private def html(code: Int, body: String): Response = new Response(
+    body,
+    new ResponseInit:
+      status = code
+      this.headers = js.Dictionary("Content-Type" -> "text/html; charset=utf-8"),
+  )
+
   private def json(code: Int, body: String): Response = new Response(
     body,
     new ResponseInit:

@@ -44,7 +44,7 @@ retired, or revoked. An ended session stays listed while
 sessions from the list and leaves the journal alone.
 
 View controls are GET links. The query is the shareable view. Absent keys mean the defaults.
-An unknown key, a value past its cap, or more than 16 keys is status 400, body `bad query`, and
+An unknown key, a value past its cap, or more than 17 keys is status 400, body `bad query`, and
 the value is not echoed. `after` and `datastar` are reserved for the live feed and are not view
 keys.
 
@@ -61,11 +61,16 @@ keys.
 | `open` | empty | Row ids whose details are expanded. |
 | `gone` | empty | Closed, retired, or revoked session ids hidden from the list. |
 | `row` | unset | The row the page scrolls to. |
-| `view` | `sessions` | `sessions`, `models`, or `account`. Sessions is the feed. Models is the alias editor. Account is passkeys and sign out. |
+| `view` | `sessions` | `sessions`, `tools`, `models`, or `account`. Sessions is the feed. Tools is the catalog of every MCP tool Terret exposes, including tools no session has called. Models is the alias editor. Account is passkeys and sign out. |
+| `code` | unset | On the tools view, the tool whose generated Scala is shown. Letters, digits, and underscores. A name that is not in the catalog still loads the list. |
 | `source` | `xai` | On the models view: `xai`, `bedrock`, or `other`. |
 | `region` | unset | Bedrock region, such as `us-west-2`. One token, no spaces. A partition such as `us` is refused. Absent uses a region from that role's allowlist, then the profile's region. |
 | `profile` | unset | An SSO profile from `~/.aws/config`. One token, no spaces, and not a leading dash. Absent uses `DSH_BEDROCK_PROFILE`, then `AWS_PROFILE`, then `us-dev`, when that name is an SSO profile. |
 | `host` | unset | The host named for any other OpenAI-compatible server. |
+
+`GET /watch?view=tools` lists every MCP tool Terret exposes. Choosing one sets `code` and shows
+two texts: the Scala generated from that tool's schema, and the implementation that runs the tool.
+`layout=tools` is the feed of tool calls a session has already made.
 
 A row's details control is a GET link that adds or removes that id in `open`. Child rows stay
 under their parent. Text, tool names, and statuses are redacted before they are written into the
@@ -177,9 +182,10 @@ process exits. Reading and the live feed remain available without passkeys. See
 
 | Path | What it does |
 | --- | --- |
-| `POST /watch/open` | Open a session. Fields are `workspace`, `model`, `allow`, and `mcp`. There is no worktree field. A path that leaves a configured root is refused. |
+| `POST /watch/open` | Open a session. Fields are `workspace`, `model`, `allow`, and `mcp`. `workspace` lists the configured root and each directory inside it. `model` is a harness model key. A saved alias is refused as an alias, and a key the harness does not have is refused. An empty model field keeps the harness default. There is no worktree field. A path that leaves a configured root is refused. |
 | `POST /watch/{id}/run` | `prompt`, and `mode` `send` or `stop`. The buttons are Send and Stop and send. `send` starts the prompt, or queues it while a turn is running. `stop` cancels the running turn and starts this prompt ahead of the queue. |
 | `POST /watch/{id}/cancel` | Stop the turn. |
+| `POST /watch/{id}/delete` | Remove a settled or ended session from the list. A running turn is refused. The session is closed when it was still open, and its saved row is dropped. |
 | `POST /watch/{id}/resume` | Resume. It does not send a prompt. |
 | `POST /watch/{id}/queue/{item}` | Replace that queued prompt. |
 | `POST /watch/{id}/queue/{item}/drop` | Drop that queued prompt. |
@@ -253,8 +259,8 @@ origins, no browser permissions, and a script pinned by the published hash.
     section("Models")(
       md"""
 `GET /watch?view=models` is the alias editor. `GET /watch` is the session list and does not include that form.
-`POST /watch/models` saves one alias. The profile, model, worker, region, and host controls are combos: focusing the field opens the list, typing filters the suggestions, and a value that is not suggested is posted when the same parser accepts it.
-xAI lists `GET https://api.x.ai/v1/models` with a key already stored for an xAI alias. Bedrock lists the models one SSO profile may invoke in one region. The list is the role allowlist intersected with the inference-profile catalog. `POST /watch/models/login` is Sign in or Refresh session. `openai.*` saves the mantle OpenAI base. `us.xai.*` and `us.amazon.*` save the runtime OpenAI base. An Anthropic Messages id is listed and is not saved. Any other OpenAI-compatible host is named in `host`, then listed at `GET <base>/models`. A loopback host is `http`. Any other host is `https`. A 401 uses a secret or env already stored for that base. The alias name is the model id when that id is one segment.
+`POST /watch/models` saves one alias. The profile, model, region, and host controls are combos: focusing the field opens the list, typing filters the suggestions, and a value that is not suggested is posted when the same parser accepts it. The watch editor leaves the worker unset, so the harness keeps its default.
+xAI lists `GET https://api.x.ai/v1/models` with a key already stored for an xAI alias. Bedrock paints the profile and region from `~/.aws/config` before any AWS call. The model list then fills from the role allowlist intersected with the inference-profile catalog. A policy that allows every model is checked with `get-foundation-model-availability` after that list is on the page. A model the role is not authorized to invoke, or that the account cannot use in the region, is left out. If that check cannot be read, the page says so and keeps the regional catalog. `POST /watch/models/login` is Sign in or Refresh session. `openai.*` saves the mantle OpenAI base. `us.xai.*` and `us.amazon.*` save the runtime OpenAI base. An Anthropic Messages id is listed and is not saved. Any other OpenAI-compatible host is named in `host`, then listed at `GET <base>/models`. A loopback host is `http`. Any other host is `https`. A 401 uses a secret or env already stored for that base. The alias name is the model id when that id is one segment.
 `POST /watch/models/delete` deletes one alias and leaves the credential it named. The login post is the same class of form. All three are
 form posts. They use the same CSRF token as the other watch forms, and they do not ask for a
 passkey. The page lists `sol`, `drive/sol`, and `drive/run/sol` for an alias named `sol`. It

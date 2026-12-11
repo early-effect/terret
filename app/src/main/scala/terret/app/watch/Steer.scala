@@ -49,6 +49,7 @@ trait Steer:
   def edit(id: SessionId, item: String, text: String, actor: String): IO[SteerError, Unit]
   def drop(id: SessionId, item: String, actor: String): IO[SteerError, Unit]
   def cancel(id: SessionId, actor: String): IO[SteerError, Unit]
+  def discard(id: SessionId, actor: String): IO[SteerError, Unit]
   def resume(id: SessionId, actor: String): IO[SteerError, Unit]
   def open(request: OpenRequest, actor: String): IO[SteerError, Session]
   def queue(id: SessionId): UIO[Chunk[Queued]]
@@ -144,6 +145,12 @@ private final class SteerLive(
       }
       _ <- pump(id)
     yield ()
+
+  def discard(id: SessionId, actor: String): IO[SteerError, Unit] =
+    val _ = actor
+    exclusive(id) { _ =>
+      terret.discard(id).mapError(lift).as((Steer.Lane.empty, ()))
+    } *> armed.update(_ - id)
 
   def resume(id: SessionId, actor: String): IO[SteerError, Unit] =
     terret.resume(id).runDrain.mapError(lift) *>

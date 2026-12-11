@@ -206,6 +206,22 @@ final class Terret private (
       }
     }
 
+  /** Removes a session that has no running turn. An open session is closed first. The index row goes with it. */
+  def discard(id: SessionId): IO[TerretError, Unit] =
+    accepting *> sessions.get.flatMap { rows =>
+      rows.get(id) match
+        case None                                               => ZIO.fail(TerretError.UnknownSession(id))
+        case Some(Resident.Opening(_))                          => ZIO.fail(TerretError.Busy(id))
+        case Some(Resident.Ready(held)) if held.active.nonEmpty => ZIO.fail(TerretError.Busy(id))
+        case Some(Resident.Ready(held))                         =>
+          val sealedSession = if held.session.closure.isEmpty then close(id).unit else ZIO.unit
+          sealedSession *>
+            index.drop(id).mapError(TerretError.Sessions(_)) *>
+            held.lifetime.close(Exit.unit) *>
+            sessions.update(_.removed(id)) *>
+            activityLine.update(_.removed(id))
+    }
+
   /** The host `close` tool. Revokes the bearer through `bindCloser` and refuses later work. The journal stays. */
   def close(id: SessionId): IO[TerretError, (Session, SessionClosure)] =
     accepting *> markClosed(id).flatMap { (held, closure) =>

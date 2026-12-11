@@ -203,6 +203,22 @@ private[mcp] object GhJobs:
       )
       .mcp("gh_push")
 
+  private[mcp] def toolPages: zio.Chunk[ToolPage] =
+    zio.Chunk(
+      ToolCode.page(prList),
+      ToolCode.page(prView),
+      ToolCode.page(prChecks),
+      ToolCode.page(issueList),
+      ToolCode.page(issueView),
+      ToolCode.page(runView),
+      ToolCode.page(prCreate),
+      ToolCode.page(prComment),
+      ToolCode.page(prMerge),
+      ToolCode.page(issueCreate),
+      ToolCode.page(issueComment),
+      ToolCode.page(push),
+    )
+
   private def invoke(
       terret: Terret,
       gh: Gh,
