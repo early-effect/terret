@@ -27,7 +27,7 @@ jobs:
           fetch-tags: "true"
           persist-credentials: false
       - run: git remote set-head origin --auto
-      - uses: early-effect/histos/.github/actions/setup@0136bcc85d64aed31c18d38440bc2618c8c9a72f # 0136bcc85d64aed31c18d38440bc2618c8c9a72f
+      - uses: early-effect/histos/.github/actions/setup@c2fa7ddd56568401a00f6cbf49892104eaee42c2 # c2fa7ddd56568401a00f6cbf49892104eaee42c2
       - run: ./histos doctor --preflight histos-deps
         env:
           GH_TOKEN: ${{ github.token }}
