@@ -209,10 +209,10 @@ object build extends HistosBuild:
         ScalacFlag.ImplicitConversions,
       )
       .libraryDependencies(
-        dep"rocks.earlyeffect::specular-core:0.21.5",
-        dep"rocks.earlyeffect::specular-zio-test:0.21.5",
-        dep"rocks.earlyeffect::specular-site:0.21.5",
-        dep"rocks.earlyeffect::early-effect-docs-theme:0.21.5",
+        dep"rocks.earlyeffect::specular-core:0.22.0",
+        dep"rocks.earlyeffect::specular-zio-test:0.22.0",
+        dep"rocks.earlyeffect::specular-site:0.22.0",
+        dep"rocks.earlyeffect::early-effect-docs-theme:0.22.0",
         dep"rocks.earlyeffect::heddle:0.16.0-SNAPSHOT",
         zio,
         zioJson,
