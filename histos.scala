@@ -10,11 +10,11 @@ object build extends HistosBuild:
     val ship       = Ship("terret")
     val library    = ship.next(0, 0, 1)
     val scala3     = scala"3.10.1"
-    val zio        = dep"dev.zio::zio:2.1.27"
-    val zioStreams = dep"dev.zio::zio-streams:2.1.27"
+    val zio        = dep"dev.zio::zio:2.1.28"
+    val zioStreams = dep"dev.zio::zio-streams:2.1.28"
     val zioJson    = dep"dev.zio::zio-json:1.1.3"
-    val zioTest    = dep"dev.zio::zio-test:2.1.27"
-    val zioTestSbt = dep"dev.zio::zio-test-sbt:2.1.27"
+    val zioTest    = dep"dev.zio::zio-test:2.1.28"
+    val zioTestSbt = dep"dev.zio::zio-test-sbt:2.1.28"
     // zio's Scala.js artifacts pull scalajs-scalalib 3.9.0. The linker keeps the first scala.Char$, and 3.9.0 has no
     // isLetterOrDigit. Pin 3.10.1 so heddle's origin check links. javalib 1.22 shadows 1.23 the same way.
     val scalaJsLibrary  = dep"org.scala-js:scalajs-library_2.13:1.23.0".on(Js)
@@ -209,10 +209,10 @@ object build extends HistosBuild:
         ScalacFlag.ImplicitConversions,
       )
       .libraryDependencies(
-        dep"rocks.earlyeffect::specular-core:0.21.5",
-        dep"rocks.earlyeffect::specular-zio-test:0.21.5",
-        dep"rocks.earlyeffect::specular-site:0.21.5",
-        dep"rocks.earlyeffect::early-effect-docs-theme:0.21.5",
+        dep"rocks.earlyeffect::specular-core:0.22.0",
+        dep"rocks.earlyeffect::specular-zio-test:0.22.0",
+        dep"rocks.earlyeffect::specular-site:0.22.0",
+        dep"rocks.earlyeffect::early-effect-docs-theme:0.22.0",
         dep"rocks.earlyeffect::heddle:0.16.0-SNAPSHOT",
         zio,
         zioJson,
