@@ -55,8 +55,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.workflow_run.head_sha || github.sha }}
-      - uses: early-effect/histos/.github/actions/setup@c2fa7ddd56568401a00f6cbf49892104eaee42c2 # c2fa7ddd56568401a00f6cbf49892104eaee42c2
-      - run: ./histos doctor --preflight snapshots
+      - uses: early-effect/histos/.github/actions/setup@395f44e68f2e1bc26c4833da558ce36dcac66ce9 # 395f44e68f2e1bc26c4833da558ce36dcac66ce9
+      - run: "./histos doctor --preflight snapshots"
       - id: authorized
         env:
           GH_TOKEN: ${{ github.token }}
