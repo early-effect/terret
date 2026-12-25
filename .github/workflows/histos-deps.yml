@@ -27,16 +27,17 @@ jobs:
           fetch-tags: "true"
           persist-credentials: false
       - run: git remote set-head origin --auto
-      - uses: early-effect/histos/.github/actions/setup@c2fa7ddd56568401a00f6cbf49892104eaee42c2 # c2fa7ddd56568401a00f6cbf49892104eaee42c2
-      - run: ./histos doctor --preflight histos-deps
+      - uses: early-effect/histos/.github/actions/setup@b16694fe5aff5422f11eaf4585b676e2b6e853c9 # b16694fe5aff5422f11eaf4585b676e2b6e853c9
+      - run: "./histos doctor --preflight histos-deps"
         env:
           GH_TOKEN: ${{ github.token }}
-      - run: ./histos deps update --yes
-      - run: ./histos resolve --update
-      - run: ./histos workflow --update
-      - run: ./histos deps audit --report
+      - run: "./histos deps update --yes"
+      - run: "./histos resolve --update"
+      - run: "./histos workflow --update"
+      - run: "./histos deps audit --report"
       - if: inputs.dry-run != true
-        run: ./histos deps pr
+        run: |
+          ./histos deps pr
         env:
           GH_TOKEN: ${{ github.token }}
           HISTOS_DRY_RUN: ${{ inputs.dry-run }}
