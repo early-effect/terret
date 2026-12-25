@@ -341,12 +341,16 @@ object ApprovalSpec extends ZIOSpecDefault:
               }
               _     <- page.awaitIdle
               shown <- ZIO.succeed(message(form))
-            yield assertTrue(
-              browser.requestCount() == 1,
-              browser.ceremonyCount() == 0,
-              shown.nonEmpty,
-              form.querySelector("img").isEmpty,
-            )
+            yield
+              val finished =
+                if kind == "success" then browser.navigationCount() == 1 && shown.isEmpty
+                else browser.navigationCount() == 0 && shown.nonEmpty
+              assertTrue(
+                browser.requestCount() == 1,
+                browser.ceremonyCount() == 0,
+                finished,
+                form.querySelector("img").isEmpty,
+              )
           }
         }
         .map(results => results.foldLeft(assertTrue(true))(_ && _))
